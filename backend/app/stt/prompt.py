@@ -11,15 +11,27 @@ hallucination on short clips.  ``max_chars=800`` sits comfortably under that lim
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
-__all__ = ["DEFAULT_PLACES", "build_hotwords", "build_prompt"]
+__all__ = ["DEFAULT_PLACES", "build_hotwords", "build_prompt", "split_terms"]
 
 #: The places every deployment shares: none.  A site's own place names come from the
 #: ``STT_PLACES`` setting (:attr:`app.config.Settings.stt_places`), which the worker appends.
 DEFAULT_PLACES: tuple[str, ...] = ()
 
 _LEAD = "public safety radio traffic"
+
+_TERM_SEPARATORS = re.compile(r"[,;\n]")
+
+
+def split_terms(raw: str | None) -> list[str]:
+    """An operator's term list — ``systems.stt_vocabulary`` / ``stt_hotwords`` — as items.
+
+    Commas, semicolons and newlines all separate, so a list pasted from anywhere works;
+    whitespace inside a term is kept (``holding short`` is one term), blanks are dropped.
+    """
+    return [term for term in (" ".join(part.split()) for part in _TERM_SEPARATORS.split(raw or "")) if term]
 
 
 def _clean(values: Iterable[str] | None) -> list[str]:
@@ -64,26 +76,37 @@ def build_prompt(
     places: Iterable[str] | None = None,
     extra: str = "",
     max_chars: int = 800,
+    lead: str | None = None,
+    talkgroup_label: str = "Talkgroups",
 ) -> str:
     """Assemble the domain prompt sent as ``prompt`` / ``initial_prompt``.
 
     Sections are added in order of value — the lead sentence and the talkgroups that name the
     agencies on air matter most, the place list least — and each is fitted to whatever budget
     is left, so the result never exceeds ``max_chars``.
+
+    ``lead`` replaces the words "public safety radio traffic" (a system's
+    ``stt_prompt_lead``); blank means those words.  ``talkgroup_label`` names the first
+    list — a system with its own vocabulary mixes its terms into it, and calls it
+    ``Vocabulary``.
     """
     if max_chars <= 0:
         return ""
 
-    lead = f"{system_name.strip()} {_LEAD}." if system_name.strip() else f"{_LEAD.capitalize()}."
-    if len(lead) > max_chars:
-        return lead[:max_chars].rstrip()
+    phrase = " ".join((lead or "").split()).rstrip(".") or _LEAD
+    if system_name.strip():
+        opening = f"{system_name.strip()} {phrase}."
+    else:
+        opening = f"{phrase[:1].upper()}{phrase[1:]}."
+    if len(opening) > max_chars:
+        return opening[:max_chars].rstrip()
 
-    sections: list[str] = [lead]
-    remaining = max_chars - len(lead)
+    sections: list[str] = [opening]
+    remaining = max_chars - len(opening)
 
     extra_text = " ".join(extra.split())
     ordered: list[tuple[str, list[str]]] = [
-        ("Talkgroups", _clean(talkgroup_aliases)),
+        (talkgroup_label, _clean(talkgroup_aliases)),
         ("Units", _clean(unit_aliases)),
         ("Places", _clean(places if places is not None else DEFAULT_PLACES)),
     ]

@@ -38,7 +38,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import repair
-from app.models import Call, Site, System, Talkgroup
+from app.models import AudioProfile, Call, Site, System, Talkgroup
 from app.schemas import SystemOut
 
 log = logging.getLogger("app.services.systems")
@@ -50,6 +50,7 @@ __all__ = [
     "system_blockers",
     "system_out",
     "system_outs",
+    "calls_capable_ids",
     "trunked_ids",
 ]
 
@@ -99,6 +100,23 @@ def system_out(
         description=row.description,
         rr_system_id=row.rr_system_id,
         rr_synced_at=row.rr_synced_at,
+        stt_prompt_lead=row.stt_prompt_lead,
+        stt_vocabulary=row.stt_vocabulary,
+        stt_global_vocabulary=row.stt_global_vocabulary is not False,
+        stt_hotwords=row.stt_hotwords,
+        default_audio_profile_id=row.default_audio_profile_id,
+        default_audio_profile_name=(
+            db.scalar(select(AudioProfile.name).where(AudioProfile.id == row.default_audio_profile_id))
+            if row.default_audio_profile_id is not None
+            else None
+        ),
+        # The two keys are write-only: whether one is set, never what it is.
+        bcfy_system_id=row.bcfy_system_id,
+        bcfy_api_key_set=bool((row.bcfy_api_key or "").strip()),
+        has_bcfy_destination=row.has_bcfy_destination,
+        openmhz_short_name=row.openmhz_short_name,
+        openmhz_api_key_set=bool((row.openmhz_api_key or "").strip()),
+        has_openmhz_destination=row.has_openmhz_destination,
         call_count=call_count,
         site_count=site_count,
         deletable=not blocking,
@@ -210,18 +228,33 @@ def trunked_ids(db: Session, system_ids: Iterable[int]) -> set[int]:
     return {row.id for row in rows if row.is_trunked}
 
 
-def hold_calls_flag(db: Session, rows: Sequence[Talkgroup]) -> int:
-    """Force ``export_bcfy_calls`` false on any talkgroup whose system is not trunked.
+def calls_capable_ids(db: Session, system_ids: Iterable[int]) -> set[int]:
+    """Which of those ``systems.id`` Broadcastify Calls could publish at all.
 
-    Broadcastify **Calls** publishes trunked systems only, and the gate refuses such a call
-    whatever the checkbox says.  Rather than leave a ticked box that cannot publish — which
-    every screen showing it would then have to explain — the write paths hold the column at
-    false, and the UI renders it disabled with the reason.  Returns how many rows it had to
-    correct, which is what the copy endpoint reports as ``skipped_not_trunked``.
+    A trunked system (through the global account or its own), or a conventional one that
+    carries a Calls account of its own (:attr:`app.models.System.has_bcfy_destination`).
+    """
+    wanted = {int(value) for value in system_ids if value is not None}
+    if not wanted:
+        return set()
+    rows = db.scalars(select(System).where(System.id.in_(sorted(wanted)))).all()
+    return {row.id for row in rows if row.is_trunked or row.has_bcfy_destination}
+
+
+def hold_calls_flag(db: Session, rows: Sequence[Talkgroup]) -> int:
+    """Force ``export_bcfy_calls`` false on any talkgroup Calls could never publish.
+
+    Broadcastify **Calls** takes a conventional system's calls only through that system's
+    own account, and the gate refuses them otherwise whatever the checkbox says.  Rather
+    than leave a ticked box that cannot publish — which every screen showing it would then
+    have to explain — the write paths hold the column at false on a system that is neither
+    trunked nor carries an account of its own (:func:`calls_capable_ids`), and the UI
+    renders it disabled with the reason.  Returns how many rows it had to correct, which is
+    what the copy endpoint reports as ``skipped_not_trunked``.
     """
     if not rows:
         return 0
-    allowed = trunked_ids(db, {row.system_id for row in rows})
+    allowed = calls_capable_ids(db, {row.system_id for row in rows})
     held = 0
     for row in rows:
         if row.system_id not in allowed and row.export_bcfy_calls:

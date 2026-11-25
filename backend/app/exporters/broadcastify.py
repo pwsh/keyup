@@ -211,7 +211,7 @@ def environment_name(settings: Settings) -> str:
     return raw if raw in ENVIRONMENTS else "production"
 
 
-def endpoint(settings: Settings) -> Endpoint:
+def endpoint(settings: Settings, facts: CallFacts | None = None) -> Endpoint:
     """The URL, key and system id for the configured environment — never a mixture.
 
     The development branch reads *only* the ``broadcastify_dev_*`` fields and the
@@ -219,8 +219,25 @@ def endpoint(settings: Settings) -> Endpoint:
     from one to the other: a development environment with no development key is
     unconfigured and sends nothing, which is the right answer, whereas quietly borrowing
     the production key would send real credentials to a test host.
+
+    With ``facts``, the answer is for *that call*: under production a system with an
+    account of its own (:attr:`~app.exporters.base.CallFacts.bcfy_own`) is sent with its
+    own key and system id, against the same production URL.  A conventional call whose
+    system has none gets an **unconfigured** endpoint — never the global account, which is
+    the trunked system's — and so is never sent.  Per-system accounts are production
+    credentials; under development none is used.
     """
     name = environment_name(settings)
+    if facts is not None and name == "production" and facts.bcfy_own is not None:
+        api_key, system_id = facts.bcfy_own
+        return Endpoint(
+            name="production",
+            url=str(getattr(settings, "broadcastify_url", "") or "").strip(),
+            api_key=api_key,
+            system_id=system_id,
+        )
+    if facts is not None and facts.conventional:
+        return Endpoint(name=name, url="", api_key="", system_id="")
     if name == "development":
         return Endpoint(
             name=name,
@@ -252,7 +269,7 @@ def monitoring_url(settings: Settings, page: str = "status") -> str:
     return url
 
 
-def redact(text: str, settings: Settings) -> str:
+def redact(text: str, settings: Settings, *extra: str) -> str:
     """Blank every configured API key out of a string before it is logged or returned.
 
     Stage 1 does not echo the key — that has been checked against the response shapes, and
@@ -263,11 +280,13 @@ def redact(text: str, settings: Settings) -> str:
 
     Both environments' keys are redacted regardless of which one is in use, because the
     reason to redact is that the string is a secret, not that it is the *active* secret.
+    ``extra`` adds any other key in play — a system's own account key.
     """
     out = text or ""
     for value in (
         getattr(settings, "broadcastify_api_key", ""),
         getattr(settings, "broadcastify_dev_api_key", ""),
+        *extra,
     ):
         key = str(value or "").strip()
         if len(key) >= 4:
@@ -355,18 +374,28 @@ def metadata_fields(facts: CallFacts, settings: Settings) -> dict[str, str]:
     (string), ``src`` (int, source unit id, decimal), ``freq`` (float, MHz) and the optional
     ``enc``.  ``src`` is ``"0"`` when the recorder never resolved a transmitting unit —
     sdrtrunk's own fallback.  ``apiKey`` and ``systemId`` come from :func:`endpoint`, so
-    they always match the URL this form is about to be posted to.
+    they always match the URL this form is about to be posted to — the call's own
+    system's account when it has one.
+
+    ``tg`` for a **conventional** call is the channel's own frequency-slot id
+    (``talkgroups.bcfy_slot``), which is how a conventional Calls system identifies a
+    channel; the global ``broadcastify_slot`` is never applied to one, because it belongs
+    to the global account.  A trunked call is unchanged: the global slot when one is set,
+    otherwise the talkgroup.
     """
-    where = endpoint(settings)
-    slot = (getattr(settings, "broadcastify_slot", "") or "").strip()
+    where = endpoint(settings, facts)
+    if facts.conventional:
+        slot = (facts.bcfy_slot or "").strip()
+    else:
+        slot = (getattr(settings, "broadcastify_slot", "") or "").strip()
     fields = {
         "apiKey": where.api_key,
         "systemId": where.system_id,
         "callDuration": f"{facts.duration_s:.1f}",
         "ts": str(facts.start_epoch),
         # A conventional system identifies the channel by a predefined Frequency Slot ID
-        # instead of a talkgroup (spec, "conventional"); this deployment is trunked P25 and
-        # leaves BROADCASTIFY_SLOT blank, so ``tg`` is the talkgroup.
+        # instead of a talkgroup (spec, "conventional"): the channel's own slot for a
+        # conventional call, the (normally blank) global slot for a trunked one.
         "tg": slot or format_talkgroup(facts),
         "src": str(facts.radio_id if facts.radio_id else 0),
         "freq": format_frequency(facts),
@@ -383,7 +412,9 @@ def metadata_fields(facts: CallFacts, settings: Settings) -> dict[str, str]:
     return fields
 
 
-def stage1_record(body: str, settings: Settings | None = None) -> tuple[int | None, str]:
+def stage1_record(
+    body: str, settings: Settings | None = None, *, secrets: tuple[str, ...] = ()
+) -> tuple[int | None, str]:
     """The ``(response_code, response)`` pair to store for one stage-1 answer.
 
     The published table is four lines wide and every one of them is worth keeping, because
@@ -424,11 +455,13 @@ def stage1_record(body: str, settings: Settings | None = None) -> tuple[int | No
         segment = message.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
         text = f"0 {segment}" if segment else "0"
     if settings is not None:
-        text = redact(text, settings)
+        text = redact(text, settings, *secrets)
     return number, text[:MAX_RESPONSE_CHARS]
 
 
-def parse_stage1(body: str, settings: Settings | None = None) -> str:
+def parse_stage1(
+    body: str, settings: Settings | None = None, *, secrets: tuple[str, ...] = ()
+) -> str:
     """Turn one line of stage-1 response into the stage-2 URL, or raise.
 
     The response is ``<code><SPACE><message>``.  ``0`` means the message is the single-use,
@@ -448,7 +481,7 @@ def parse_stage1(body: str, settings: Settings | None = None) -> str:
     without it the line is not redacted.
     """
     text = (body or "").strip()
-    number, stored = stage1_record(text, settings)
+    number, stored = stage1_record(text, settings, secrets=secrets)
     if not text:
         raise ExportError("empty response from the call-upload endpoint")
     code, _, message = text.partition(" ")
@@ -714,7 +747,18 @@ class BroadcastifyClient:
         Returns the URL alongside the ``(code, line)`` the answer is recorded as, because
         the ledger keeps what the service said on a success as well as on a refusal.
         """
-        where = self.endpoint
+        where = endpoint(self.settings, facts)
+        # Defence in depth: the gate already refused both of these, but a row claimed
+        # before a system's destination or a channel's slot was removed must still not go.
+        if facts.conventional and not where.configured():
+            from .gate import NOT_TRUNKED  # noqa: PLC0415 - the gate imports the ingest flow
+
+            raise SkipCall(NOT_TRUNKED)
+        if facts.conventional and not (facts.bcfy_slot or "").strip():
+            from .gate import NO_SLOT  # noqa: PLC0415
+
+            raise SkipCall(NO_SLOT)
+        secrets = (where.api_key,)
         fields = metadata_fields(facts, self.settings)
         sent_at = time.time()
         try:
@@ -729,7 +773,9 @@ class BroadcastifyClient:
                 headers={"Accept": "*/*"},
             )
         except httpx.HTTPError as exc:
-            raise ExportError(f"call-upload unreachable: {redact(str(exc), self.settings)}") from exc
+            raise ExportError(
+                f"call-upload unreachable: {redact(str(exc), self.settings, *secrets)}"
+            ) from exc
         # Step 1 again, for free: this response's ``Date`` is a clock reading we already
         # have.  Sampled at most once a minute and never allowed to raise, so a burst of
         # uploads costs one header parse.
@@ -752,8 +798,8 @@ class BroadcastifyClient:
                 f"call-upload returned HTTP {response.status_code}",
                 response=f"HTTP {response.status_code}",
             )
-        url = parse_stage1(response.text, self.settings)
-        code, stored = stage1_record(response.text, self.settings)
+        url = parse_stage1(response.text, self.settings, secrets=secrets)
+        code, stored = stage1_record(response.text, self.settings, secrets=secrets)
         return url, code, stored
 
     def _put_audio(self, client: httpx.Client, url: str, audio: bytes) -> None:

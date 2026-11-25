@@ -1987,6 +1987,27 @@ def test_the_talkgroup_selection_is_resolved_to_a_list(client, upload_token, cal
     assert _desired(client, upload_token)["recorder"]["broadcastify"]["talkgroups"] == [1401]
 
 
+def test_a_system_with_its_own_calls_account_is_left_to_keyup(client, upload_token, calls_configured, session) -> None:  # noqa: ANN001
+    """The recorder only ever holds the global account, so a trunked system that carries
+    its own (docs/EXPORTERS.md, "Per-system destinations") is not handed to it — even in
+    `all` mode, which then comes down as the list of the remaining systems' talkgroups."""
+    from app.models import System, Talkgroup
+
+    shared = System(name="Example System", protocol="P25 Phase 1", trunked=True)
+    own = System(
+        name="Example Other", protocol="P25 Phase 1", bcfy_api_key="own", bcfy_system_id="9001"
+    )
+    session.add_all([shared, own])
+    session.flush()
+    session.add_all(
+        [Talkgroup(system_id=shared.id, tgid=1401), Talkgroup(system_id=own.id, tgid=2201)]
+    )
+    session.commit()
+
+    calls_configured(broadcastify_upload_at="recorder")
+    assert _desired(client, upload_token)["recorder"]["broadcastify"]["talkgroups"] == [1401]
+
+
 # ------------------------------------------------------------------------ the claim ---
 
 

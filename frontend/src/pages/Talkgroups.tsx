@@ -43,7 +43,7 @@ import {
   type TriFilterName as TriName,
   useTalkgroupFilters,
 } from "../components/directory/TalkgroupFilters";
-import { NOT_TRUNKED_TIP, useTrunkedSystemIds } from "../components/directory/trunked";
+import { NOT_TRUNKED_TIP, useCallsSystemIds } from "../components/directory/trunked";
 import { InfoDot } from "../components/help/InfoDot";
 import { PageHeader } from "../components/layout/PageHeader";
 import { Button } from "../components/ui/Button";
@@ -318,7 +318,7 @@ export function Talkgroups() {
   const pickedIds = useMemo(() => [...picked], [picked]);
   // Which systems Broadcastify Calls may publish, so the Calls column can be shown fixed
   // off — with the reason — on the ones it never could.
-  const trunkedSystems = useTrunkedSystemIds(canWrite);
+  const trunkedSystems = useCallsSystemIds(canWrite);
   // The columns this viewer can actually act on. See `COLUMNS`.
   const columns = useMemo(() => COLUMNS.filter((column) => canWrite || !column.write), [canWrite]);
   // What is being asked, as removable chips. Built from the state rather than from the
@@ -984,7 +984,7 @@ export function Talkgroups() {
                             <Tip label={NOT_TRUNKED_TIP}>
                               <span
                                 className="cursor-help text-[11px] text-muted"
-                                title={`Broadcastify Calls is unavailable for ${name}: its system is not trunked`}
+                                title={`Broadcastify Calls is unavailable for ${name}: its system is conventional, with no Calls account of its own`}
                               >
                                 not trunked
                               </span>

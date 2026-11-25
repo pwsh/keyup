@@ -159,13 +159,14 @@ CallExportStatusEnum = Enum(*CALL_EXPORT_STATUSES, name="call_export_status")
 CALL_EXPORT_SERVICES = ("broadcastify", "openmhz")
 
 #: The events an outbound webhook may subscribe to (:mod:`app.webhooks`,
-#: docs/WEBHOOKS.md).  Deliberately four and not "everything on the live bus":
+#: docs/WEBHOOKS.md).  Deliberately five and not "everything on the live bus":
 #: each one is a fact a consumer can act on rather than a state change it would have to
 #: interpret, and a vocabulary a subscriber can enumerate is one they can build against.
 #: ``call.stored`` fires when a recording is in the archive and playable — *before* it is
 #: transcribed, because a consumer that wants the audio should not wait on an engine;
-#: ``call.transcribed`` fires when text exists for it.
-WEBHOOK_EVENTS = ("call.stored", "call.transcribed", "link.created", "link.deleted")
+#: ``call.transcribed`` fires when text exists for it; ``call.paged`` when the audio pass
+#: matches a live call's tones to the tone plan (docs/TONE_PAGES.md), before transcription.
+WEBHOOK_EVENTS = ("call.stored", "call.transcribed", "call.paged", "link.created", "link.deleted")
 
 #: One outbound delivery's fate.  ``pending`` is due or backing off; ``delivered`` got a
 #: 2xx exactly once; ``failed`` is parked after ``WEBHOOK_MAX_ATTEMPTS`` and never retried
@@ -186,7 +187,8 @@ RetentionScopeEnum = Enum(*RETENTION_SCOPES, name="retention_scope")
 #: ``health`` is the worker's once-a-minute health check (:mod:`app.health`): a recorder
 #: gone silent, ingest stalled, transcription stalled, a backup overdue — raised and
 #: cleared once each.  ``emergency`` fires on ``call.new`` for a call whose P25 emergency
-#: flag is set.
+#: flag is set.  ``page`` fires on ``call.paged`` — the audio pass matched a call's tones
+#: against the tone plan (:mod:`app.services.pages`, docs/TONE_PAGES.md).
 ALERT_KINDS = (
     "talkgroup",
     "radio",
@@ -198,6 +200,7 @@ ALERT_KINDS = (
     "disk_low",
     "health",
     "emergency",
+    "page",
 )
 AlertKindEnum = Enum(*ALERT_KINDS, name="alert_kind")
 
@@ -528,9 +531,48 @@ class System(Base):
     #: either in ``RR_SYSTEMS`` or through ``PUT /api/admin/systems/{id}/radioreference``.
     rr_system_id: Mapped[int | None] = mapped_column(Integer)
     rr_synced_at: Mapped[datetime | None] = mapped_column(TZ)
+    #: Per-system transcription settings (docs/STT.md, "Per-system prompts").  All unset
+    #: (NULL, NULL, true, NULL) is the archive-wide prompt every system got before these
+    #: existed, byte for byte.  ``stt_prompt_lead`` replaces "public safety radio traffic"
+    #: in the lead sentence; ``stt_vocabulary`` is the system's own terms, comma- or
+    #: newline-separated; ``stt_global_vocabulary`` false keeps the archive-wide vocabulary
+    #: (other systems' talkgroups, the roster, radio aliases, places, the extra prompt) out;
+    #: ``stt_hotwords`` goes to a backend whose ``use_hotwords`` is on.
+    stt_prompt_lead: Mapped[str | None] = mapped_column(Text)
+    stt_vocabulary: Mapped[str | None] = mapped_column(Text)
+    stt_global_vocabulary: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true")
+    )
+    stt_hotwords: Mapped[str | None] = mapped_column(Text)
+    #: The audio profile a call on this system is processed through when its talkgroup
+    #: names none (§5.5).  The talkgroup's own profile always wins.
+    default_audio_profile_id: Mapped[int | None] = mapped_column(
+        ForeignKey("audio_profiles.id", ondelete="SET NULL")
+    )
+    #: A Broadcastify **Calls** destination of this system's own (docs/EXPORTERS.md,
+    #: "Per-system destinations").  Both set is a destination; either blank is not, and the
+    #: system then uses the global account.  A *conventional* system reaches Calls only
+    #: through one of these — never through the global (trunked) account.  The key is a
+    #: secret stored the way the global ``broadcastify_api_key`` setting is, and the API
+    #: never returns it, only whether it is set.
+    bcfy_api_key: Mapped[str | None] = mapped_column(Text)
+    bcfy_system_id: Mapped[str | None] = mapped_column(Text)
+    #: …and the same for OpenMHz: the system's own ``shortName`` and API key.
+    openmhz_short_name: Mapped[str | None] = mapped_column(Text)
+    openmhz_api_key: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
 
     sites: Mapped[list[Site]] = relationship(back_populates="system")
+
+    @property
+    def has_bcfy_destination(self) -> bool:
+        """Does this system carry a whole Broadcastify Calls account of its own?"""
+        return bool((self.bcfy_api_key or "").strip() and (self.bcfy_system_id or "").strip())
+
+    @property
+    def has_openmhz_destination(self) -> bool:
+        """Does this system carry a whole OpenMHz destination of its own?"""
+        return bool((self.openmhz_api_key or "").strip() and (self.openmhz_short_name or "").strip())
 
     @property
     def is_trunked(self) -> bool:
@@ -543,6 +585,20 @@ class System(Base):
         if self.trunked is not None:
             return bool(self.trunked)
         return infer_trunked(self.protocol)
+
+    @property
+    def has_stt_settings(self) -> bool:
+        """Has an operator given this system a prompt of its own?
+
+        False is the archive-wide prompt, exactly as it was before per-system settings
+        existed; any lead, vocabulary or a switched-off global vocabulary makes it true.
+        Hotwords alone do not: they are a separate request field, not part of the prompt.
+        """
+        return bool(
+            (self.stt_prompt_lead or "").strip()
+            or (self.stt_vocabulary or "").strip()
+            or self.stt_global_vocabulary is False
+        )
 
 
 class Site(Base):
@@ -668,6 +724,12 @@ class Talkgroup(Base):
     #: systems only (docs/EXPORTERS.md).
     export_bcfy_calls: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     export_openmhz: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    #: The Broadcastify Calls **frequency-slot id** a conventional channel is filed under —
+    #: sent as ``tg`` in place of the channel number.  Read only for a call from a
+    #: conventional system (or one the recorder marked analog); a trunked talkgroup sends
+    #: its own number as ever.  NULL on a conventional channel means it is not uploaded to
+    #: Calls (ledger reason ``no_bcfy_slot``).
+    bcfy_slot: Mapped[str | None] = mapped_column(Text)
     retention_days: Mapped[int | None] = mapped_column(Integer)  # NULL → global policy
     #: Which filter chain this channel's audio is processed through (:class:`AudioProfile`).
     #: NULL — the shipped state for every talkgroup — means the global ``audio_*`` settings,
@@ -706,6 +768,33 @@ class Talkgroup(Base):
     )
 
 
+#: Where a radio's stored alias (``radios.alias``) came from, strongest claim first.
+#: ``manual`` is typed in by an operator; ``talker`` is the unit's own on-air talker alias,
+#: promoted from the calls it made; ``import`` is a radio list loaded into the archive;
+#: ``playlist`` is a recorder playlist (an sdrtrunk ``default.xml`` or a trunk-recorder unit
+#: tag file) imported by ``keyup playlist import``; ``recorder`` is the alias a recorder sent
+#: with a call and ingest stored as-is.  NULL is a value written before provenance existed
+#: and not yet backfilled.  Text plus this tuple rather than a native enum, as with
+#: :data:`AGENCY_SOURCES`, so a new source is a code change, not an ``ALTER TYPE``.  Only
+#: ``talker`` (and, by an operator's choice, ``manual``) is ever shown to a guest
+#: (:func:`app.services.visibility.guest_alias`).
+ALIAS_SOURCES = ("manual", "talker", "import", "playlist", "recorder")
+
+#: How sure the archive is that ``radios.alias`` is the whole alias.  ``full``: the complete
+#: field (an operator's entry, or a talker alias trunkd only publishes once all of it has been
+#: received); ``head7``: the first seven characters only, from a list format known to cut
+#: aliases there; ``unknown``: everything else, including every alias stored before
+#: provenance existed.
+ALIAS_CONFIDENCES = ("full", "head7", "unknown")
+
+#: Where a :class:`RadioSighting` came from.  ``call`` and ``event`` are the archive's own
+#: hearing (a stored call, a control-channel event); ``import`` is an outside list's report
+#: that a radio was somewhere — never heard here, so it never moves ``radios.last_seen_at``,
+#: ``last_site_id``, ``last_tgid`` or ``call_count`` (:mod:`app.services.sightings`).  Text
+#: plus this tuple, as with :data:`ALIAS_SOURCES`.
+SIGHTING_SOURCES = ("call", "event", "import")
+
+
 class Radio(Base):
     """A radio (subscriber unit).  ``radio_id`` is the number sdrtrunk put in ``TPE1``.
 
@@ -737,6 +826,15 @@ class Radio(Base):
     wacn: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
     home_system_id: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     alias: Mapped[str | None] = mapped_column(Text)
+    #: the alias's provenance (:data:`ALIAS_SOURCES`, :data:`ALIAS_CONFIDENCES`): who set
+    #: it, how complete it is, when it last changed, and the import batch that wrote it (no
+    #: foreign key; ``radio_import_batches`` once imports are recorded).  All NULL for a
+    #: radio with no alias; an alias stored before provenance existed was backfilled as
+    #: ``recorder`` / ``unknown`` with no timestamp.  Staff-only: never sent to a guest.
+    alias_source: Mapped[str | None] = mapped_column(Text)  # ALIAS_SOURCES
+    alias_confidence: Mapped[str | None] = mapped_column(Text)  # ALIAS_CONFIDENCES
+    alias_updated_at: Mapped[datetime | None] = mapped_column(TZ)
+    alias_batch_id: Mapped[int | None] = mapped_column(BigInteger)
     unit_id: Mapped[str | None] = mapped_column(Text)  # 'E1', 'A21' — the apparatus a CAD system names
     agency_code: Mapped[str | None] = mapped_column(ForeignKey("agencies.code", ondelete="SET NULL"))
     kind: Mapped[str] = mapped_column(RadioKindEnum, nullable=False, server_default=text("'unknown'"))
@@ -747,6 +845,25 @@ class Radio(Base):
     #: NULL for a radio only ever seen talking.
     last_registered_at: Mapped[datetime | None] = mapped_column(TZ)
     last_deregistered_at: Mapped[datetime | None] = mapped_column(TZ)
+    #: where and on what the archive last *heard* this radio: the site and talkgroup number
+    #: of the newest call or control-channel event, moved by ingest in the same statement
+    #: as ``last_seen_at``.  An import never sets them (:data:`SIGHTING_SOURCES`).  NULL until
+    #: first heard after they existed.  Staff-only.
+    last_site_id: Mapped[int | None] = mapped_column(
+        ForeignKey("sites.id", ondelete="SET NULL", name="fk_radios_last_site_id_sites")
+    )
+    last_tgid: Mapped[int | None] = mapped_column(Integer)
+    #: What :mod:`app.services.radio_inference` *suggests* (P4): an agency, a kind, a home
+    #: P25 system, each filling a gap (``agency_code`` NULL, ``kind`` unknown,
+    #: ``home_system_id`` 0) and none of them applied until an admin accepts it.
+    #: ``suggestion_meta`` says why — per field ``{rule_id, rule, evidence, confidence, at}``
+    #: — and keeps the ``rejected`` list the inference never suggests again.  Staff-only.
+    agency_suggested: Mapped[str | None] = mapped_column(
+        ForeignKey("agencies.code", ondelete="SET NULL", name="fk_radios_agency_suggested_agencies")
+    )
+    kind_suggested: Mapped[str | None] = mapped_column(Text)  # RADIO_KINDS minus unknown
+    home_system_suggested: Mapped[int | None] = mapped_column(Integer)
+    suggestion_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     call_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
     notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
@@ -952,6 +1069,184 @@ class Patch(Base):
         UniqueConstraint("system_id", "patch_id", "member_tgids", name="uq_patches_system_id_members"),
         Index("ix_patches_member_tgids", "member_tgids", postgresql_using="gin"),
     )
+
+
+#: The kinds an alias prefix rule may suggest: every :data:`RADIO_KINDS` but ``unknown``.
+PREFIX_RULE_KINDS = ("console", "portable", "mobile")
+
+
+class AliasPrefixRule(Base):
+    """"An alias starting with ``prefix`` belongs to ``agency_code`` / is a ``kind`` radio" (P4).
+
+    Deployment data, entered by an admin (Admin -> Radios): which agency a unit-numbering
+    prefix means is a local convention, never code.  ``system_id`` NULL applies the rule in
+    every system; a rule for one system wins over a global one with the same prefix length.
+    :mod:`app.services.radio_inference` evaluates the rules into the ``radios.*_suggested``
+    columns; nothing here writes ``radios.agency_code`` or ``kind``.  An agency deleted takes
+    its rules with it (there is nothing left for them to suggest).  Admin-only.
+    """
+
+    __tablename__ = "alias_prefix_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    system_id: Mapped[int | None] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"))
+    prefix: Mapped[str] = mapped_column(Text, nullable=False)
+    agency_code: Mapped[str | None] = mapped_column(ForeignKey("agencies.code", ondelete="CASCADE"))
+    kind: Mapped[str | None] = mapped_column(Text)  # PREFIX_RULE_KINDS
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IS NULL OR kind IN ('console', 'portable', 'mobile')", name="ck_alias_prefix_rules_kind"
+        ),
+        CheckConstraint("agency_code IS NOT NULL OR kind IS NOT NULL", name="ck_alias_prefix_rules_suggests"),
+        CheckConstraint("length(btrim(prefix)) > 0", name="ck_alias_prefix_rules_prefix"),
+        Index(
+            "uq_alias_prefix_rules_scope_prefix",
+            text("COALESCE(system_id, 0)"),
+            text("lower(prefix)"),
+            unique=True,
+        ),
+    )
+
+
+class RadioAliasCandidate(Base):
+    """Every alias anything has proposed for a radio, whether or not it is the one stored.
+
+    ``radios.alias`` holds the winner; this keeps the rest, so a value that lost to a
+    stronger source (an operator's entry over an import, say) is never thrown away and the
+    radio page can show where the sources disagree.  One row per ``(radio, source, value)``,
+    counted up on each sighting.  ``source`` and ``confidence`` take the values of
+    :data:`ALIAS_SOURCES` and :data:`ALIAS_CONFIDENCES`; ``batch_id`` is the import batch
+    that proposed it (no foreign key, as with ``radios.alias_batch_id``).  Staff-only.
+    """
+
+    __tablename__ = "radio_alias_candidates"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    radio_pk: Mapped[int] = mapped_column(ForeignKey("radios.id", ondelete="CASCADE"), nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)  # ALIAS_SOURCES
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'unknown'"))
+    first_seen_at: Mapped[datetime | None] = mapped_column(TZ)
+    last_seen_at: Mapped[datetime | None] = mapped_column(TZ)
+    sightings: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    batch_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("radio_pk", "source", "value", name="uq_radio_alias_candidates_radio_source_value"),
+        Index("ix_radio_alias_candidates_radio_last_seen", "radio_pk", text("last_seen_at DESC")),
+    )
+
+
+class RadioSighting(Base):
+    """Rolling "this radio was heard (or reported) at that site" row (P5).
+
+    One row per ``(radio, source, site)``, like :class:`RadioAffiliation`: bounded by radios
+    x sites, never by calls.  The site is ``site_id`` when keyup knows it, ``site_text`` when
+    only a name was reported (an import); the unique index coalesces both so a row with
+    neither still has one slot.  ``source`` takes the values of :data:`SIGHTING_SOURCES`;
+    ``import`` rows are an outside list's report, not something heard here, and carry the
+    ``batch_id`` that wrote them (no foreign key, as with ``radios.alias_batch_id``).
+    ``system_p25``/``wacn``/``nac``/``control_frequency_hz`` are what the report said about
+    the site.  Written through :func:`app.services.sightings.upsert_sighting`.  Staff-only.
+    """
+
+    __tablename__ = "radio_sightings"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    radio_pk: Mapped[int] = mapped_column(ForeignKey("radios.id", ondelete="CASCADE"), nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)  # SIGHTING_SOURCES
+    batch_id: Mapped[int | None] = mapped_column(BigInteger)
+    site_id: Mapped[int | None] = mapped_column(ForeignKey("sites.id", ondelete="SET NULL"))
+    site_text: Mapped[str | None] = mapped_column(Text)
+    system_p25: Mapped[int | None] = mapped_column(Integer)
+    wacn: Mapped[int | None] = mapped_column(BigInteger)
+    nac: Mapped[int | None] = mapped_column(Integer)
+    tgid: Mapped[int | None] = mapped_column(Integer)
+    control_frequency_hz: Mapped[int | None] = mapped_column(BigInteger)
+    first_at: Mapped[datetime | None] = mapped_column(TZ)
+    last_at: Mapped[datetime | None] = mapped_column(TZ)
+    count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+
+    __table_args__ = (
+        Index(
+            "uq_radio_sightings_rolling",
+            "radio_pk",
+            "source",
+            text("COALESCE(site_id, 0)"),
+            text("COALESCE(site_text, '')"),
+            unique=True,
+        ),
+        Index("ix_radio_sightings_radio_last", "radio_pk", text("last_at DESC")),
+        Index("ix_radio_sightings_site_last", "site_id", text("last_at DESC")),
+        Index("ix_radio_sightings_batch", "batch_id"),
+    )
+
+
+#: A radio list import's life: a dry run is stored first; committing applies it, reverting
+#: undoes what it applied.  Text plus this tuple and a CHECK, as with :data:`ALIAS_SOURCES`.
+IMPORT_BATCH_STATUSES = ("dry_run", "committed", "reverted")
+
+
+class RadioImportBatch(Base):
+    """One uploaded radio alias list (P3), from its dry run onward.
+
+    ``origin`` is the operator's free-text note of where the list came from ("external
+    monitor, neighbouring county"); ``system_map`` the list-system -> keyup-system map it was planned
+    with; ``report`` the dry-run report (:func:`app.ingest.radio_alias_import.build_report`).
+    ``sha256`` is the file's digest, for spotting a re-import.  Admin-only.
+    """
+
+    __tablename__ = "radio_import_batches"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+    created_by: Mapped[str | None] = mapped_column(Text)
+    origin: Mapped[str | None] = mapped_column(Text)
+    source_format: Mapped[str] = mapped_column(Text, nullable=False)
+    filename: Mapped[str | None] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    system_map: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    options: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'dry_run'"))  # IMPORT_BATCH_STATUSES
+    rows: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    committed_at: Mapped[datetime | None] = mapped_column(TZ)
+    reverted_at: Mapped[datetime | None] = mapped_column(TZ)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('dry_run', 'committed', 'reverted')", name="ck_radio_import_batches_status"
+        ),
+        Index("ix_radio_import_batches_sha256", "sha256"),
+        Index("ix_radio_import_batches_created_at", text("created_at DESC")),
+    )
+
+
+class RadioImportChange(Base):
+    """One value a committed import batch changed, kept so the batch can be reverted.
+
+    ``field`` names the column (``alias``, ``alias_source``, …) of radio ``radio_pk`` (no
+    foreign key: a radio merged away later simply has nothing to revert).
+    """
+
+    __tablename__ = "radio_import_changes"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    batch_id: Mapped[int] = mapped_column(
+        ForeignKey("radio_import_batches.id", ondelete="CASCADE"), nullable=False
+    )
+    radio_pk: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    field: Mapped[str] = mapped_column(Text, nullable=False)
+    old_value: Mapped[str | None] = mapped_column(Text)
+    new_value: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+
+    __table_args__ = (Index("ix_radio_import_changes_batch", "batch_id"),)
 
 
 class RadioAffiliation(Base):
@@ -2390,6 +2685,109 @@ class Notification(Base):
     )
 
 
+#: How a tone-plan entry is recognised (:mod:`app.audioproc.pages`): ``two_tone`` an ordered
+#: A-then-B pair, ``warble`` two tones alternating in either order, ``single`` one long tone.
+TONE_PLAN_KINDS = ("two_tone", "warble", "single")
+#: ``department`` names who was paged; ``general`` is an all-call or alert tone that names
+#: nobody (a warble ahead of an ambulance dispatch, say).
+TONE_PLAN_ROLES = ("department", "general")
+#: ``manual`` was typed in; ``suggested`` was accepted from the transcript suggestions.
+TONE_PLAN_SOURCES = ("manual", "suggested")
+
+
+class TonePlanEntry(Base):
+    """One line of the tone plan: these tones mean *this* was paged (docs/TONE_PAGES.md).
+
+    The tones are what the encoder sends; ``tolerance_hz`` is how far a recording may drift
+    from them and still match, because a P25 vocoder moves a tone by 5-10 Hz.  ``system_id``
+    and ``talkgroup_id`` narrow where the entry applies; NULL is anywhere.
+    """
+
+    __tablename__ = "tone_plan_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'two_tone'"))
+    a_hz: Mapped[float] = mapped_column(Float, nullable=False)
+    #: NULL exactly when ``kind`` is ``single``
+    b_hz: Mapped[float | None] = mapped_column(Float)
+    tolerance_hz: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("15"))
+    system_id: Mapped[int | None] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"))
+    talkgroup_id: Mapped[int | None] = mapped_column(ForeignKey("talkgroups.id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'department'"))
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    notes: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'manual'"))
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        TZ, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('two_tone', 'warble', 'single')", name="ck_tone_plan_kind"),
+        CheckConstraint("role IN ('department', 'general')", name="ck_tone_plan_role"),
+        CheckConstraint("source IN ('manual', 'suggested')", name="ck_tone_plan_source"),
+        CheckConstraint("(kind = 'single') = (b_hz IS NULL)", name="ck_tone_plan_b_hz"),
+        CheckConstraint("tolerance_hz > 0", name="ck_tone_plan_tolerance"),
+    )
+
+
+class CallPage(Base):
+    """One page heard in one call: which tone-plan entry its tones matched, and when.
+
+    Written by the audio pass right after tone detection (:func:`app.services.pages.record_pages`)
+    and by ``keyup pages rematch``.  ``entry_id`` NULL is a two-tone pair (or warble) no
+    enabled entry matched — what the suggestions are built from; deleting an entry turns
+    its rows into exactly that.
+
+    ``event_id`` groups the copies of one page heard on several channels (a P25 talkgroup
+    and a VHF channel carrying the same dispatch): it is the id of the call the page was
+    first stored for, and every twin found within ``page_twin_window_s`` adopts it.  It is
+    deliberately not a foreign key — the first call may age out and the grouping must not.
+    ``page_at`` is the call's start plus ``start_s``, the instant twins are compared on.
+    """
+
+    __tablename__ = "call_pages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id", ondelete="CASCADE"), nullable=False)
+    entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tone_plan_entries.id", ondelete="SET NULL")
+    )
+    #: order within the call, from 0
+    seq: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("0"))
+    #: what was heard: ``two_tone`` | ``warble`` | ``single``
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    start_s: Mapped[float] = mapped_column(Float, nullable=False)
+    end_s: Mapped[float] = mapped_column(Float, nullable=False)
+    #: the frequencies as measured, not as the plan says them
+    a_hz: Mapped[float] = mapped_column(Float, nullable=False)
+    b_hz: Mapped[float | None] = mapped_column(Float)
+    page_at: Mapped[datetime] = mapped_column(TZ, nullable=False)
+    #: denormalized from the call, for the twin search and the per-channel counts
+    system_id: Mapped[int | None] = mapped_column(Integer)
+    talkgroup_id: Mapped[int | None] = mapped_column(Integer)
+    event_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    #: a scheduled test page — inside a test window, or a transcript that says so
+    is_test: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+
+    entry: Mapped[TonePlanEntry | None] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint("call_id", "seq", name="uq_call_pages_call_seq"),
+        Index("ix_call_pages_entry_call", "entry_id", "call_id"),
+        Index("ix_call_pages_page_at", text("page_at DESC")),
+        Index("ix_call_pages_event", "event_id"),
+        # the suggestions read only the pairs nobody has named yet
+        Index(
+            "ix_call_pages_unmatched",
+            text("page_at DESC"),
+            postgresql_where=text("entry_id IS NULL"),
+        ),
+    )
+
+
 class ExportJob(Base):
     """An asynchronous audio+metadata bundle (``POST /api/exports``, §4.1).
 
@@ -2647,7 +3045,7 @@ class WebhookDelivery(Base):
     __tablename__ = "webhook_deliveries"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    #: one of :data:`WEBHOOK_EVENTS`; Text rather than an enum so adding a fifth event is
+    #: one of :data:`WEBHOOK_EVENTS`; Text rather than an enum so adding an event is
     #: a code change and not a migration
     event: Mapped[str] = mapped_column(Text, nullable=False)
     #: the call or link the event is about, for the admin list and for a targeted retry.

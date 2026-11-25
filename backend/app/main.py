@@ -42,6 +42,9 @@ from app import log_redact
 from app.api import activity as activity_api
 from app.api import admin as admin_api
 from app.api import admin_config as admin_config_api
+from app.api import admin_radio_inference as admin_radio_inference_api
+from app.api import admin_radio_quality as admin_radio_quality_api
+from app.api import admin_radios as admin_radios_api
 from app.api import agencies as agencies_api
 from app.api import auth as auth_api
 from app.api import bcfy_stats as bcfy_stats_api
@@ -56,6 +59,7 @@ from app.api import live as live_api
 from app.api import observations as observations_api
 from app.api import prefs as prefs_api
 from app.api import radio_events as radio_events_api
+from app.api import radio_sightings as radio_sightings_api
 from app.api import recorder_stream as recorder_stream_api
 from app.api import recorders as recorders_api
 from app.api import roster as roster_api
@@ -63,6 +67,7 @@ from app.api import search as search_api
 from app.api import stats as stats_api
 from app.api import status as status_api
 from app.api import status_activity as status_activity_api
+from app.api import tone_plan as tone_plan_api
 from app.api import transcripts as transcripts_api
 from app.api.uploads import body_size_guard
 from app.auth import mutation_guard
@@ -155,6 +160,13 @@ OPENAPI_TAGS = [
     {
         "name": "alerts",
         "description": "Alert rules, the delivery log, saved searches and favorite talkgroups.",
+    },
+    {
+        "name": "tone plan",
+        "description": (
+            "Which pager tones mean who was paged: the tone plan, its suggestions from "
+            "transcripts, and the re-match that applies it to stored calls (docs/TONE_PAGES.md)."
+        ),
     },
     {
         "name": "admin",
@@ -395,6 +407,7 @@ ROUTERS = [
     live_api.router,
     observations_api.router,
     radio_events_api.router,
+    radio_sightings_api.router,
     stats_api.router,
     stats_api.timeline_router,
     links_api.links_router,
@@ -404,12 +417,16 @@ ROUTERS = [
     admin_api.router,
     admin_api.metrics_router,
     admin_config_api.router,
+    admin_radios_api.router,
+    admin_radio_quality_api.router,
+    admin_radio_inference_api.router,
     agencies_api.router,
     edge_api.router,
     bcfy_stats_api.router,
     activity_api.router,
     status_api.router,
     status_activity_api.router,
+    tone_plan_api.router,
     recorders_api.router,
     recorders_api.admin_router,
     recorder_stream_api.router,

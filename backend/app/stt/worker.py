@@ -40,6 +40,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,7 @@ from app.models import (
     Call,
     Person,
     Radio,
+    System,
     Talkgroup,
     Transcript,
     TranscriptionJob,
@@ -77,7 +79,7 @@ from .postprocess import (
     compile_patterns,
     hallucination_phrase,
 )
-from .prompt import DEFAULT_PLACES, build_prompt
+from .prompt import DEFAULT_PLACES, build_hotwords, build_prompt, split_terms
 from .router import (
     BackendRouter,
     NoBackendAvailableError,
@@ -178,6 +180,17 @@ VOCAB_TTL_S = 600.0
 
 #: how many aliases/units the prompt query pulls; ``build_prompt`` trims to its char budget
 _VOCAB_LIMIT = 200
+
+
+@dataclass(frozen=True)
+class _PromptEntry:
+    """One cached prompt: the archive-wide one (key ``None``) or one system's."""
+
+    prompt: str
+    hotwords: str | None
+    at: float
+    extra: tuple[str, str]
+
 
 #: How long an idle transcription thread sleeps when nothing rings it (:mod:`app.wake`).
 #: New calls ring the bell through the worker's LISTEN connection, so this is only the
@@ -408,9 +421,8 @@ class SttWorker:
         self.audio_root = Path(audio_root) if audio_root is not None else Path(self.settings.audio_root)
         self.name = worker_name or f"{socket.gethostname()}:{threading.get_ident()}"
         self._vocab_lock = threading.Lock()
-        self._prompt: str | None = None
-        self._prompt_at = 0.0
-        self._prompt_extra: tuple[str, str] | None = None
+        #: keyed by system id; ``None`` is the archive-wide prompt (docs/STT.md)
+        self._prompts: dict[int | None, _PromptEntry] = {}
         # Fairness (§5.2): how many of this process' threads may be inside a backlog-band
         # job at once, and which job ids are currently holding one of those slots.
         self.worker_count = max(
@@ -556,6 +568,7 @@ class SttWorker:
                     Call.file_path,
                     Call.duration_s,
                     Call.talkgroup_alias_at_record,
+                    Call.system_id,
                     Call.audio_state,
                     Call.processed_path,
                     Call.audio_meta,
@@ -671,6 +684,7 @@ class SttWorker:
                 talkgroup_alias=call.talkgroup_alias_at_record,
                 duration_s=float(call.duration_s) if call.duration_s is not None else None,
                 prefer=getattr(row, "backend_name", None) or None,
+                system_id=call.system_id,
                 processed=processed,
                 claimed_at=row.started_at,
                 without_prompt=_failed_on_the_recording(row.attempts, row.last_error),
@@ -734,29 +748,123 @@ class SttWorker:
         finally:
             session.close()
 
-    def prompt(self, settings: Settings | None = None) -> str:
-        """The domain prompt, rebuilt from the directory at most every ``VOCAB_TTL_S``."""
-        settings = settings or self.settings
+    def _system_vocabulary(self, system_id: int) -> list[str]:
+        """One system's own talkgroup names, busiest first — the head of its vocabulary."""
+        session = self.session_factory()
+        try:
+            names: list[str] = []
+            for alias, group in session.execute(
+                select(Talkgroup.alias, Talkgroup.group_name)
+                .where(Talkgroup.system_id == system_id, Talkgroup.is_hidden.is_(False))
+                .order_by(Talkgroup.call_count.desc())
+                .limit(_VOCAB_LIMIT)
+            ).all():
+                names.extend(v for v in (alias, group) if v)
+            return names
+        finally:
+            session.close()
+
+    def _system_row(self, system_id: int) -> System | None:
+        session = self.session_factory()
+        try:
+            row = session.get(System, system_id)
+            if row is not None:
+                session.expunge(row)
+            return row
+        finally:
+            session.close()
+
+    def _archive_prompt(self, settings: Settings) -> str:
+        """The archive-wide prompt: every system's talkgroups, the roster, the places."""
+        try:
+            talkgroups, units = self._vocabulary()
+        except Exception:  # noqa: BLE001 - a prompt is a nicety, not a reason to stop
+            log.exception("stt: could not read the vocabulary; using places only")
+            talkgroups, units = [], []
+        return build_prompt(
+            talkgroup_aliases=talkgroups,
+            unit_aliases=units,
+            places=prompt_places(settings),
+            extra=settings.stt_prompt_extra,
+        )
+
+    def _system_prompt(self, settings: Settings, system: System, archive: str) -> str:
+        """One system's own prompt (docs/STT.md, "Per-system prompts").
+
+        Its talkgroups first, then its own terms, then — only while
+        ``stt_global_vocabulary`` is on — everything the archive-wide prompt carries.  The
+        order is the priority: ``build_prompt`` trims from the end.
+        """
+        if not system.has_stt_settings:
+            return archive
+        try:
+            own = self._system_vocabulary(system.id)
+            talkgroups, units = self._vocabulary() if system.stt_global_vocabulary else ([], [])
+        except Exception:  # noqa: BLE001 - a prompt is a nicety, not a reason to stop
+            log.exception("stt: could not read system %s's vocabulary", system.id)
+            own, talkgroups, units = [], [], []
+        mixed = system.stt_global_vocabulary
+        return build_prompt(
+            system_name=system.name,
+            lead=system.stt_prompt_lead,
+            talkgroup_aliases=[*own, *split_terms(system.stt_vocabulary), *talkgroups],
+            unit_aliases=units,
+            places=prompt_places(settings) if mixed else [],
+            extra=settings.stt_prompt_extra if mixed else "",
+            talkgroup_label="Vocabulary",
+        )
+
+    def _entry(self, settings: Settings, system_id: int | None) -> _PromptEntry:
+        """The cached prompt (and hotwords) for one system, rebuilt every ``VOCAB_TTL_S``.
+
+        A system with nothing set shares the archive-wide prompt, so every job on the P25
+        system is sent exactly what it was before per-system settings existed.
+        """
         extra = (settings.stt_prompt_extra, settings.stt_places)
         with self._vocab_lock:
             now = time.monotonic()
-            fresh = now - self._prompt_at < VOCAB_TTL_S and self._prompt_extra == extra
-            if self._prompt is not None and fresh:
-                return self._prompt
+            cached = self._prompts.get(system_id)
+            if cached is not None and now - cached.at < VOCAB_TTL_S and cached.extra == extra:
+                return cached
+            archive = self._prompts.get(None)
+            if archive is None or now - archive.at >= VOCAB_TTL_S or archive.extra != extra:
+                archive = _PromptEntry(self._archive_prompt(settings), None, now, extra)
+                self._prompts[None] = archive
+            if system_id is None:
+                return archive
             try:
-                talkgroups, units = self._vocabulary()
-            except Exception:  # noqa: BLE001 - a prompt is a nicety, not a reason to stop
-                log.exception("stt: could not read the vocabulary; using places only")
-                talkgroups, units = [], []
-            self._prompt = build_prompt(
-                talkgroup_aliases=talkgroups,
-                unit_aliases=units,
-                places=prompt_places(settings),
-                extra=settings.stt_prompt_extra,
-            )
-            self._prompt_at = now
-            self._prompt_extra = extra
-            return self._prompt
+                system = self._system_row(system_id)
+            except Exception:  # noqa: BLE001 - fall back to the archive-wide prompt
+                log.exception("stt: could not read system %s; using the archive-wide prompt", system_id)
+                system = None
+            if system is None:
+                entry = _PromptEntry(archive.prompt, None, now, extra)
+            else:
+                terms = split_terms(system.stt_hotwords)
+                entry = _PromptEntry(
+                    self._system_prompt(settings, system, archive.prompt),
+                    build_hotwords(extra_terms=terms) if terms else None,
+                    now,
+                    extra,
+                )
+            self._prompts[system_id] = entry
+            return entry
+
+    def prompt(self, settings: Settings | None = None, system_id: int | None = None) -> str:
+        """The domain prompt for ``system_id`` (the archive-wide one for ``None``).
+
+        Rebuilt from the directory at most every ``VOCAB_TTL_S``.
+        """
+        return self._entry(settings or self.settings, system_id).prompt
+
+    def hotwords(self, settings: Settings | None = None, system_id: int | None = None) -> str | None:
+        """``system_id``'s ``stt_hotwords`` as the request field, or ``None``.
+
+        Only a backend whose ``use_hotwords`` is on sends them (docs/STT.md).
+        """
+        if system_id is None:
+            return None
+        return self._entry(settings or self.settings, system_id).hotwords
 
     def runtime(self) -> Settings:
         """This worker's settings with the ``settings`` table layered on top.
@@ -776,7 +884,7 @@ class SttWorker:
             session.close()
 
     def options_for(self, job: Job) -> TranscribeOptions:
-        """The per-request options.  One prompt for every job; the filter is per job.
+        """The per-request options.  The prompt is per system; the filter is per job.
 
         A job running on a processed copy gets **no** normalize filter: the stored file has
         already been trimmed, gated and normalized to a target, and running ``speechnorm``
@@ -797,7 +905,8 @@ class SttWorker:
             log.info("stt: job %s (call %s) retries without the prompt", job.id, job.call_id)
         return TranscribeOptions(
             language=settings.stt_language or None,
-            prompt=None if job.without_prompt else (self.prompt(settings) or None),
+            prompt=None if job.without_prompt else (self.prompt(settings, job.system_id) or None),
+            hotwords=None if job.without_prompt else self.hotwords(settings, job.system_id),
             vad=settings.stt_vad,
             word_timestamps=settings.stt_word_timestamps,
             normalize_filter=None if skip else ffmpeg_audio_filter(settings),
@@ -910,7 +1019,9 @@ class SttWorker:
                 compression_ratio=_mean(s.compression_ratio for s in result.segments),
                 quality=str(quality.quality),
                 quality_reasons=list(quality.reasons),
-                prompt_used=None if job.without_prompt else (self.prompt(settings) or None),
+                prompt_used=(
+                    None if job.without_prompt else (self.prompt(settings, job.system_id) or None)
+                ),
                 vad_used=settings.stt_vad,
                 processing_ms=result.processing_ms,
                 is_primary=becomes_primary,
@@ -927,6 +1038,12 @@ class SttWorker:
                 status = "done"  # the call already has text a person stands behind
                 values["transcript_status"] = status
             session.execute(update(Call).where(Call.id == job.call_id).values(**values))
+            if becomes_primary and cleaned:
+                # A transcript that says "pager test" labels the call's pages a test after
+                # the fact (docs/TONE_PAGES.md); no match costs no query.
+                from app.services.pages import mark_test_from_transcript  # noqa: PLC0415
+
+                mark_test_from_transcript(session, job.call_id, cleaned, settings)
             notify(
                 session,
                 "call.transcribed",

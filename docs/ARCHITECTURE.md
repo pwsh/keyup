@@ -380,6 +380,13 @@ exchange" rather than one 3-second key-up.
 - **saved_searches** (per user, shareable), **favorites** (user↔talkgroup, with mute flag), **alert_rules**
   (`kind: 'talkgroup'|'radio'|'keyword'|'regex'`, filters, `channels: webhook/discord/ntfy/email`, cooldown),
   **notifications** (delivery log).
+- **tone_plan_entries** (docs/TONE_PAGES.md) — `label, kind ('two_tone'|'warble'|'single'), a_hz, b_hz,
+  tolerance_hz (15), system_id?, talkgroup_id?, role ('department'|'general'), enabled, notes, source
+  ('manual'|'suggested')`. **call_pages** — one row per page heard in a call: `call_id, entry_id? (NULL = a pair
+  nobody named), seq, kind, start_s, end_s, a_hz, b_hz, page_at, system_id, talkgroup_id, event_id, is_test`.
+  `event_id` is shared by the copies of one page heard on two channels (the first-stored call's id); written by
+  the audio pass in the §5.5 transaction and by `keyup pages rematch`. `alert_rules.kind` gains `page`, fired on
+  the `call.paged` bus event.
 
 ### 3.5 Site channel audit (docs/CHANNEL_AUDIT.md)
 
@@ -540,7 +547,7 @@ while talkgroups and radios are what the recorder discovers; nothing here is eve
   its upkeep: [OPERATIONS.md §4](OPERATIONS.md).
 
 ### 4.4 Live
-- `WS /live` — JSON events `call.new`, `call.transcribed`, `call.updated`, `ingest.status`; client sends a filter
+- `WS /live` — JSON events `call.new`, `call.transcribed`, `call.updated`, `call.paged`, `ingest.status`; client sends a filter
   object identical to `GET /calls` params. `GET /live/sse` — same over Server-Sent Events for simple clients.
 - `GET /transcripts/recent` — the embeddable live-transcript page's first screen: the last `minutes` (≤ 240) of
   displayable transcripts under any `GET /calls` filter or a built-in feed preset, with the filter it resolved (to
@@ -1221,6 +1228,11 @@ Three things follow, and **only from `content = "none"` or `"static"`** (`app.au
 deliberately *not* the P25 `emergency` flag: emergency is what the radio asserted, alert is what the audio
 sounds like, and neither ever overwrites the other.
 
+**Who was paged.** In the same transaction the stored segments are matched against the tone plan
+(`app/audioproc/pages.py`, `app/services/pages.py`; docs/TONE_PAGES.md) into `call_pages`, linked to a twin on
+another channel within `page_twin_window_s`, and — for a live call paged for the first time — announced as
+`call.paged`, which the `page` alert kind fires on.
+
 **Consumers.** `calls.processed_path` and `calls.audio_meta` (levels before/after, trim, gain, tones, pipeline
 `version`) are written by the pass. The audio route serves the processed copy by default and answers
 `X-Keyup-Audio: processed|raw`; the waveform is computed from it (its cache is keyed by the decoded file's
@@ -1325,7 +1337,7 @@ one `help.ts` map so they are consistent and testable. Mobile: filter rail colla
 | Group | Capabilities |
 |---|---|
 | Capture & ingest | watch/scan sdrtrunk and trunk-recorder folders, HTTP push from trunkd/trunk-recorder/sdrtrunk, parse filename/ID3/JSON sidecar, per-transmission keying radios, dedupe and cross-recorder reconciliation with best-copy selection (each recorder's `source_quality` report; a better copy from another instance replaces the audio), patch awareness, failure ledger, rescan/retry, gap detection |
-| Directory | systems, sites, talkgroups (alias/category/agency/priority/policy), radios & units (aliases, kind, agency, home WACN/system from LC 9), the identity roster (units, personnel and
+| Directory | systems, sites, talkgroups (alias/category/agency/priority/policy), radios & units (aliases with their provenance, the on-air talker alias consensus promoted by the worker, kind, agency, home WACN/system from LC 9), the identity roster (units, personnel and
 dated radio assignments, CSV import/export — filled by hand or import; talker aliases do not propose entries yet), patches, affiliations (from calls *and* from the control channel), radio presence and its event timeline, playlist import |
 | Transcription | GPU or CPU backends, failover, per-TG policy, VAD, domain prompt, hallucination scoring, re-run, human correction, multiple transcripts per call |
 | Search & discovery | FTS with highlights, spelling variants (trigram vocabulary, on request or when nothing matches exactly), time-of-day/dow filters, facets, saved searches, conversation threads |

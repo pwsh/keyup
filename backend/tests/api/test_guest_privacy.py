@@ -258,3 +258,186 @@ def test_signed_in_can_read_a_radios_assignment_history(
 ) -> None:
     radio_pk = linked_radio(session, archive)
     assert len(client.get(f"/api/radios/{radio_pk}/assignments", headers=bearer(read_token)).json()) == 2
+
+
+# ---- alias provenance (P1): what a guest is never sent ---------------------------------
+
+IMPORTED_ALIAS = "IMPORT_A1"
+
+
+def _set(session: Session, key: str, value: str) -> None:
+    from app.models import Setting
+    from app.runtime_settings import invalidate
+
+    row = session.get(Setting, key)
+    if row is None:
+        session.add(Setting(key=key, value=value, updated_by="tests"))
+    else:
+        row.value = value
+    session.commit()
+    invalidate()
+
+
+def imported_radio(session: Session, archive: Archive) -> int:
+    from app.models import Radio
+
+    call = session.get(Call, archive.transcribed_id)
+    radio = session.get(Radio, call.radio_id)
+    # No unit id, so nothing else outranks the alias in a label.
+    radio.unit_id = None
+    radio.alias, radio.alias_source, radio.alias_confidence = IMPORTED_ALIAS, "import", "head7"
+    session.commit()
+    return radio.id
+
+
+def test_an_imported_alias_never_reaches_a_guest(
+    client: TestClient, session: Session, archive: Archive, read_token: str
+) -> None:
+    from app.runtime_settings import invalidate
+
+    pk = imported_radio(session, archive)
+    # Even with every source the setting can name switched on.
+    _set(session, "guest_alias_sources", "talker,manual")
+    try:
+        for policy in ("on_air_only", "hidden"):
+            _set(session, "guest_radio_visibility", policy)
+            for path in (
+                "/api/calls",
+                f"/api/calls/{archive.transcribed_id}",
+                "/api/search?q=structure",
+                "/api/transcripts/recent",
+                "/api/stats/radios",
+            ):
+                guest = client.get(path)
+                assert guest.status_code == 200, (policy, path, guest.text)
+                assert IMPORTED_ALIAS not in guest.text, (policy, path)
+            assert client.get(f"/api/radios/{pk}").status_code == 401
+            # Signed in, the same alias is there.
+            assert IMPORTED_ALIAS in client.get(f"/api/calls/{archive.transcribed_id}", headers=bearer(read_token)).text
+    finally:
+        invalidate()
+
+
+def test_guest_never_reads_alias_candidates_or_filters_by_source(
+    client: TestClient, session: Session, archive: Archive, read_token: str
+) -> None:
+    from app.runtime_settings import invalidate
+
+    pk = imported_radio(session, archive)
+    try:
+        for policy in ("public", "on_air_only", "hidden"):
+            _set(session, "guest_radio_visibility", policy)
+            assert client.get(f"/api/radios/{pk}/aliases").status_code == 401
+            assert client.get("/api/radios", params={"alias_source": "import"}).status_code == 401
+            accepted = client.post(f"/api/radios/{pk}/aliases/accept", json={"value": IMPORTED_ALIAS})
+            assert accepted.status_code in (401, 403)
+        # Under ``public`` the radio record itself is sent, without its provenance.
+        _set(session, "guest_radio_visibility", "public")
+        detail = client.get(f"/api/radios/{pk}").json()
+        assert (detail["alias_source"], detail["alias_confidence"], detail["alias_candidates"]) == (None, None, [])
+        assert client.get(f"/api/radios/{pk}/aliases", headers=bearer(read_token)).status_code == 200
+    finally:
+        invalidate()
+
+
+def test_guest_alias_sources_admits_only_talker_and_manual() -> None:
+    from types import SimpleNamespace
+
+    from app.config import Settings
+    from app.services.visibility import guest_alias, guest_alias_sources
+
+    assert Settings(guest_alias_sources="talker, manual, import").guest_alias_sources == "talker,manual"
+    assert Settings(guest_alias_sources=["import", "recorder"]).guest_alias_sources == "talker"
+    assert Settings().guest_alias_sources == "talker"
+
+    default = SimpleNamespace(guest_radio_visibility="on_air_only", guest_alias_sources="talker")
+    wider = SimpleNamespace(guest_radio_visibility="on_air_only", guest_alias_sources="talker,manual,import,playlist")
+    assert guest_alias_sources(default) == {"talker"}
+    assert guest_alias_sources(wider) == {"talker", "manual"}
+    for settings in (default, wider):
+        assert guest_alias("TALKER_A1", "talker", settings) == "TALKER_A1"
+        for source in ("import", "playlist", "recorder", None):
+            assert guest_alias("UNIT_A1", source, settings) is None
+    assert guest_alias("UNIT_A1", "manual", default) is None
+    assert guest_alias("UNIT_A1", "manual", wider) == "UNIT_A1"
+    hidden = SimpleNamespace(guest_radio_visibility="hidden", guest_alias_sources="talker,manual")
+    assert guest_alias("TALKER_A1", "talker", hidden) is None
+
+
+# ---- stored aliases on a guest's call views (guest_alias_sources reaches the labels) ---
+
+MANUAL_ALIAS = "MANUAL_A1"
+TALKER_STORED_ALIAS = "TALKER_A1"
+
+
+def _stored_alias(session: Session, archive: Archive, alias: str, source: str) -> int:
+    from app.models import Radio
+
+    call = session.get(Call, archive.transcribed_id)
+    radio = session.get(Radio, call.radio_id)
+    radio.unit_id = None  # nothing outranks the alias in the label
+    radio.alias, radio.alias_source, radio.alias_confidence = alias, source, "full"
+    session.commit()
+    return call.id
+
+
+def _guest_labels(client: TestClient, call_id: int) -> list[str | None]:
+    """The talking radio's label on every guest call view that carries it."""
+    listed = next(r for r in client.get("/api/calls").json()["items"] if r["id"] == call_id)
+    detail = client.get(f"/api/calls/{call_id}").json()
+    embed = [r for r in client.get("/api/transcripts/recent").json()["items"] if r["id"] == call_id]
+    return [listed["radio_label"], detail["radio_label"], *(r["radio_label"] for r in embed)]
+
+
+def test_a_manual_alias_reaches_guest_call_labels_only_when_the_setting_admits_it(
+    client: TestClient, session: Session, archive: Archive
+) -> None:
+    from app.runtime_settings import invalidate
+
+    call_id = _stored_alias(session, archive, MANUAL_ALIAS, "manual")
+    try:
+        _set(session, "guest_radio_visibility", "on_air_only")
+        _set(session, "guest_alias_sources", "talker")
+        labels = _guest_labels(client, call_id)
+        assert MANUAL_ALIAS not in labels and all(labels), labels  # the on-air id instead
+        listed = client.get("/api/calls").text
+        assert MANUAL_ALIAS not in listed
+
+        _set(session, "guest_alias_sources", "talker,manual")
+        assert set(_guest_labels(client, call_id)) == {MANUAL_ALIAS}
+        # The provenance itself never travels.
+        assert "alias_source" not in client.get(f"/api/calls/{call_id}").json()
+
+        _set(session, "guest_radio_visibility", "hidden")
+        assert MANUAL_ALIAS not in client.get("/api/calls").text
+    finally:
+        invalidate()
+
+
+def test_a_talker_alias_stored_on_the_radio_labels_guest_calls_under_either_setting(
+    client: TestClient, session: Session, archive: Archive
+) -> None:
+    from app.runtime_settings import invalidate
+
+    call_id = _stored_alias(session, archive, TALKER_STORED_ALIAS, "talker")
+    try:
+        _set(session, "guest_radio_visibility", "on_air_only")
+        for sources in ("talker", "talker,manual"):
+            _set(session, "guest_alias_sources", sources)
+            assert set(_guest_labels(client, call_id)) == {TALKER_STORED_ALIAS}, sources
+    finally:
+        invalidate()
+
+
+def test_public_guests_keep_seeing_every_stored_alias_on_calls(
+    client: TestClient, session: Session, archive: Archive
+) -> None:
+    from app.runtime_settings import invalidate
+
+    call_id = _stored_alias(session, archive, IMPORTED_ALIAS, "import")
+    try:
+        _set(session, "guest_radio_visibility", "public")
+        _set(session, "guest_alias_sources", "talker")
+        assert set(_guest_labels(client, call_id)) == {IMPORTED_ALIAS}
+    finally:
+        invalidate()

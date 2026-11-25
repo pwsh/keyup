@@ -1091,6 +1091,8 @@ def store_upload(
         # the same adopt-or-create path the source is.
         target_radio_id=record.target_radio_id if record.kind == "unit" else None,
         resolve_primary=True,
+        site_id=site_id,
+        tgid=record.tgid if primary_tg is not None else None,
     )
     radio_pk = radios.primary
     target_pk = radios.target
@@ -2404,6 +2406,25 @@ def _file_and_store(  # noqa: PLR0913 - one call site; it needs every one of the
     this raises before the move.
     """
     audioName = form.get("audioName")  # noqa: N806 - the wire spells it so
+
+    # A conventional channel with Record and Transcribe both off and no export selecting it:
+    # the recorder cannot be told to skip it (``skip_talkgroups`` is keyed by tgid, and a
+    # conventional tgid is only unique inside its system), so the push is acknowledged —
+    # "imported", or the recorder would spool and retry it — and nothing is kept.
+    from app.api.recorders import conventional_upload_unwanted  # noqa: PLC0415 - avoids a cycle
+
+    if record.kind != "unit" and conventional_upload_unwanted(session, settings, record.system, record.tgid):
+        _drop_upload(target, settings)
+        activity.record(
+            session,
+            source="upload",
+            level="info",
+            kind="call.not_recorded",
+            message=f"not recorded (record and transcribe off): {record.system} tg {record.tgid}",
+            meta={"system": record.system, "talkgroup": record.tgid},
+        )
+        session.commit()
+        return PlainTextResponse(OK_BODY, status_code=200, headers=head)
 
     if record.time_basis == TIME_BASIS_ARRIVAL:
         # Nothing in this push says when the call happened, so the row would be filed under

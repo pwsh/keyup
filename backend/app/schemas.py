@@ -57,6 +57,9 @@ QualityName = Literal["good", "suspect", "noise"]
 IngestSourceName = Literal["file", "upload", "trunk_recorder", "trunkd"]
 TimeSourceName = Literal["file_write", "upload", "event_log", "sidecar"]
 RadioKindName = Literal["console", "portable", "mobile", "unknown"]
+#: ``app.models.ALIAS_SOURCES`` / ``ALIAS_CONFIDENCES`` (kept equal by a test).
+AliasSourceName = Literal["manual", "talker", "import", "playlist", "recorder"]
+AliasConfidenceName = Literal["full", "head7", "unknown"]
 UnitKindName = Literal["vehicle", "station", "team", "other"]
 AssignmentKindName = Literal["unit", "person"]
 JobStatusName = Literal["queued", "running", "done", "failed", "cancelled"]
@@ -75,6 +78,7 @@ AlertKindName = Literal[
     "disk_low",
     "health",
     "emergency",
+    "page",
 ]
 SiteFrequencyRoleName = Literal["primary_control", "alternate_control", "voice", "unknown"]
 SiteFrequencySourceName = Literal["observed", "radioreference", "configured"]
@@ -94,6 +98,9 @@ RadioEventKindName = Literal[
     "other",
 ]
 RadioAffiliationSourceName = Literal["call", "affiliation"]
+#: :data:`app.models.SIGHTING_SOURCES`: heard here (a call, a control-channel event), or
+#: reported by an imported list and not heard here
+SightingSourceName = Literal["call", "event", "import"]
 ScopeName = Literal["read", "write", "admin", "stream", "upload"]
 RetentionScopeName = Literal["global", "system", "talkgroup"]
 
@@ -182,6 +189,79 @@ class SystemOut(ORMModel):
     rr_synced_at: datetime | None = Field(
         default=None, description="Last successful RadioReference sync of this system"
     )
+    stt_prompt_lead: str | None = Field(
+        default=None,
+        description=(
+            "Replaces the words \"public safety radio traffic\" in this system's transcription "
+            "prompt, e.g. `air traffic control radio`. `null` keeps them."
+        ),
+    )
+    stt_vocabulary: str | None = Field(
+        default=None,
+        description=(
+            "This system's own transcription vocabulary, comma- or newline-separated. Placed "
+            "after its talkgroup names and before the archive-wide vocabulary."
+        ),
+    )
+    stt_global_vocabulary: bool = Field(
+        default=True,
+        description=(
+            "Whether the archive-wide vocabulary — every system's talkgroups, the unit roster, "
+            "radio aliases, `STT_PLACES`, `STT_PROMPT_EXTRA` — is mixed into this system's "
+            "prompt. Off for a system that shares nothing with the others (an airband system)."
+        ),
+    )
+    stt_hotwords: str | None = Field(
+        default=None,
+        description=(
+            "Terms sent as `hotwords` with this system's calls, comma- or newline-separated. "
+            "Only a backend whose `use_hotwords` is on sends them."
+        ),
+    )
+    default_audio_profile_id: int | None = Field(
+        default=None,
+        description="The audio profile a call gets when its talkgroup names none",
+    )
+    default_audio_profile_name: str | None = Field(
+        default=None, description="Name of `default_audio_profile_id`"
+    )
+    bcfy_system_id: str | None = Field(
+        default=None,
+        description=(
+            "Broadcastify's numeric Calls system id for this system's **own** account "
+            "(docs/EXPORTERS.md, \"Per-system destinations\"). Null: the global account."
+        ),
+    )
+    bcfy_api_key_set: bool = Field(
+        default=False,
+        description=(
+            "Whether this system's own Broadcastify Calls API key is set. "
+            "The key itself is never returned."
+        ),
+    )
+    has_bcfy_destination: bool = Field(
+        default=False,
+        description=(
+            "Key and system id both set: this system's calls go to its own Calls account. "
+            "A conventional system is published to Calls only when this is true."
+        ),
+    )
+    openmhz_short_name: str | None = Field(
+        default=None, description="This system's own OpenMHz `shortName`, or null"
+    )
+    openmhz_api_key_set: bool = Field(
+        default=False,
+        description=(
+            "Whether this system's own OpenMHz API key is set. The key itself is never returned."
+        ),
+    )
+    has_openmhz_destination: bool = Field(
+        default=False,
+        description=(
+            "Short name and key both set: this system's calls go to its own OpenMHz system. "
+            "A conventional system is published to OpenMHz only when this is true."
+        ),
+    )
     call_count: int = 0
     site_count: int = 0
     deletable: bool = Field(
@@ -206,7 +286,8 @@ class SystemPatch(BaseModel):
 
     As narrow as :class:`SitePatch` and for the same reason: ``wacn``, ``system_id``,
     ``nac`` and ``protocol`` are what the air announced about itself and were filled from
-    what the recorder heard.  The name and the description are the two an operator owns.
+    what the recorder heard.  The name and the description are the two an operator owns,
+    beside the transcription settings and the default audio profile (docs/STT.md).
     """
 
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
@@ -220,6 +301,64 @@ class SystemPatch(BaseModel):
             "Broadcastify Calls takes trunked systems only, and a decoder's free-text "
             "protocol name is not always enough to tell. Send `null` to go back to the "
             "guess derived from `protocol`."
+        ),
+    )
+    stt_prompt_lead: str | None = Field(
+        default=None,
+        description=(
+            "Replaces the words \"public safety radio traffic\" in this system's transcription "
+            "prompt, e.g. `air traffic control radio`. `null` keeps them."
+        ),
+    )
+    stt_vocabulary: str | None = Field(
+        default=None,
+        description=(
+            "This system's own transcription vocabulary, comma- or newline-separated. Placed "
+            "after its talkgroup names and before the archive-wide vocabulary."
+        ),
+    )
+    stt_global_vocabulary: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the archive-wide vocabulary — every system's talkgroups, the unit roster, "
+            "radio aliases, `STT_PLACES`, `STT_PROMPT_EXTRA` — is mixed into this system's "
+            "prompt. Off for a system that shares nothing with the others (an airband system)."
+        ),
+    )
+    stt_hotwords: str | None = Field(
+        default=None,
+        description=(
+            "Terms sent as `hotwords` with this system's calls, comma- or newline-separated. "
+            "Only a backend whose `use_hotwords` is on sends them."
+        ),
+    )
+    default_audio_profile_id: int | None = Field(
+        default=None,
+        description="The audio profile a call gets when its talkgroup names none",
+    )
+    bcfy_api_key: str | None = Field(
+        default=None,
+        description=(
+            "This system's own Broadcastify **Calls** API key (admin only). Write-only: "
+            "never returned. An empty string keeps the stored key; `null` clears it."
+        ),
+    )
+    bcfy_system_id: str | None = Field(
+        default=None,
+        description=(
+            "Broadcastify's Calls system id for that account (admin only); empty or `null` "
+            "clears it."
+        ),
+    )
+    openmhz_short_name: str | None = Field(
+        default=None,
+        description="This system's own OpenMHz `shortName` (admin only); empty or `null` clears it.",
+    )
+    openmhz_api_key: str | None = Field(
+        default=None,
+        description=(
+            "This system's own OpenMHz API key (admin only). Write-only: never returned. An "
+            "empty string keeps the stored key; `null` clears it."
         ),
     )
 
@@ -635,6 +774,15 @@ class TalkgroupOut(ORMModel):
         default=True,
         description=_EXPORT_FLAG_DOC.format(service="OpenMHz", key="export_openmhz_talkgroup_mode"),
     )
+    bcfy_slot: str | None = Field(
+        default=None,
+        description=(
+            "The Broadcastify Calls **frequency-slot id** this channel is filed under when "
+            "its system is conventional (sent as `tg` in place of the channel number). "
+            "Read only for a conventional system with a Calls account of its own; a "
+            "conventional channel without one is not uploaded (`no_bcfy_slot`)."
+        ),
+    )
     audio_profile_id: int | None = Field(
         default=None,
         description=(
@@ -690,6 +838,7 @@ class TalkgroupIn(BaseModel):
     export_broadcastify: bool = True
     export_bcfy_calls: bool = True
     export_openmhz: bool = True
+    bcfy_slot: str | None = None
     audio_profile_id: int | None = None
     is_hidden: bool = False
     notes: str | None = None
@@ -718,6 +867,9 @@ class TalkgroupPatch(BaseModel):
     export_broadcastify: bool | None = None
     export_bcfy_calls: bool | None = None
     export_openmhz: bool | None = None
+    bcfy_slot: str | None = Field(
+        default=None, description="Broadcastify Calls frequency-slot id; null clears it"
+    )
     audio_profile_id: int | None = Field(
         default=None,
         description="Audio profile row id, or null to fall back to the global audio settings",
@@ -775,6 +927,13 @@ class PersonRef(BaseModel):
 
     id: int
     name: str = Field(examples=["J. Smith"])
+
+
+class RosterNames(BaseModel):
+    """``GET /roster`` — the roster by name only: what a guest may be shown of it (P6b)."""
+
+    units: list[UnitRef] = Field(default_factory=list, description="Callsign and name, by callsign")
+    personnel: list[PersonRef] = Field(default_factory=list, description="Names, alphabetical")
 
 
 class UnitOut(ORMModel):
@@ -976,6 +1135,70 @@ class RadioOut(ORMModel):
     wacn: int | None = None
     home_system_id: int | None = None
     alias: str | None = None
+    #: The alias's provenance.  Staff-only: always null for a guest, whatever the guest
+    #: policy (:func:`app.services.visibility.guest_radio_out`).
+    alias_source: AliasSourceName | None = Field(
+        default=None,
+        description=(
+            "Who set `alias`: `manual` (an operator), `talker` (the radio's own on-air alias), "
+            "`import` (a radio list), `playlist` (a recorder playlist), `recorder` (sent with a call). "
+            "Null when there is no alias, and always for a reader who is not signed in."
+        ),
+    )
+    alias_confidence: AliasConfidenceName | None = Field(
+        default=None,
+        description=(
+            "`full`: the whole alias; `head7`: only its first seven characters (a list format "
+            "that cuts them); `unknown`. Null for a reader who is not signed in."
+        ),
+    )
+    alias_updated_at: datetime | None = Field(
+        default=None,
+        description="When `alias` last changed; null when not known, and for a reader who is not signed in",
+    )
+    #: Where and on what the archive last *heard* the radio.  Staff-only, like the
+    #: provenance above (:data:`app.services.visibility.STAFF_RADIO_FIELDS`).
+    last_site_id: int | None = Field(
+        default=None,
+        description=(
+            "The site of the newest call or control-channel event from this radio (never an "
+            "imported list's report). Null when not known, and for a reader who is not signed in."
+        ),
+    )
+    last_tgid: int | None = Field(
+        default=None,
+        description=(
+            "The talkgroup number of that newest call or event. Null when not known, and for a "
+            "reader who is not signed in."
+        ),
+    )
+    #: What the inference suggests (P4), not applied until an admin accepts it.  Staff-only,
+    #: like the provenance above (:data:`app.services.visibility.STAFF_RADIO_FIELDS`).
+    agency_suggested: str | None = Field(
+        default=None,
+        description=(
+            "An agency an alias prefix rule suggests for a radio with none (not applied until an "
+            "admin accepts it). Null for a reader who is not signed in."
+        ),
+    )
+    kind_suggested: RadioKindName | None = Field(
+        default=None,
+        description="A kind an alias prefix rule suggests for an `unknown` radio. Null for a guest.",
+    )
+    home_system_suggested: int | None = Field(
+        default=None,
+        description=(
+            "A home P25 system the county-prefix convention suggests for a radio filed without "
+            "one. Null for a guest."
+        ),
+    )
+    suggestion_meta: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Why: per field (`agency`, `kind`, `home_system`) `{rule_id, rule, evidence, "
+            "confidence, at}`, and `rejected`: the values an admin turned down. Null for a guest."
+        ),
+    )
     unit_id: str | None = Field(default=None, description="Apparatus id, e.g. E1 / A21", examples=["E1"])
     agency_code: str | None = None
     kind: RadioKindName = "unknown"
@@ -991,6 +1214,25 @@ class RadioOut(ORMModel):
     current_person: PersonRef | None = None
 
 
+class AliasCandidateOut(ORMModel):
+    """One alias proposed for a radio by one source (``radio_alias_candidates``)."""
+
+    id: int
+    source: AliasSourceName
+    value: str
+    confidence: AliasConfidenceName = "unknown"
+    first_seen_at: datetime | None = None
+    last_seen_at: datetime | None = None
+    sightings: int = 0
+    batch_id: int | None = None
+
+
+class AliasAcceptIn(BaseModel):
+    """``POST /radios/{id}/aliases/accept``: which candidate to make the radio's alias."""
+
+    value: str = Field(min_length=1, description="A candidate's `value`, exactly as listed")
+
+
 class RadioDetail(RadioOut):
     system_name: str | None = None
     agency_name: str | None = None
@@ -1002,10 +1244,24 @@ class RadioDetail(RadioOut):
     presence: RadioPresence = Field(default_factory=RadioPresence)
     events: list[RadioEventOut] = Field(default_factory=list, description="The 50 most recent")
     event_count: int = 0
+    alias_candidates: list[AliasCandidateOut] = Field(
+        default_factory=list,
+        description=(
+            "Every alias a source has proposed for this radio, newest sighting first. "
+            "Empty for a reader who is not signed in."
+        ),
+    )
 
 
 class RadioPatch(BaseModel):
-    alias: str | None = None
+    alias: str | None = Field(
+        default=None,
+        description=(
+            "Set by hand: source `manual`, which no automated source (on-air alias, import, "
+            "playlist, recorder) replaces. `null` or an empty string clears the alias and its "
+            "source, so the automated sources may fill it again."
+        ),
+    )
     unit_id: str | None = None
     agency_code: str | None = None
     kind: RadioKindName | None = None
@@ -1026,6 +1282,96 @@ class RadioAffiliationOut(BaseModel):
     call_count: int
     source: RadioAffiliationSourceName = "call"
     last_affiliated_at: datetime | None = None
+
+
+class RadioSightingOut(BaseModel):
+    """One rolling "this radio was heard at that site" row (``radio_sightings``, P5).
+
+    ``source`` ``call`` / ``event`` rows are the archive's own hearing; an ``import`` row is
+    an outside list's report that the radio was there, **not heard here**, and carries the
+    batch that reported it.  Staff-only.
+    """
+
+    id: int
+    source: SightingSourceName
+    heard: bool = Field(
+        description="True for a call or control-channel event heard here; false for an imported list's report"
+    )
+    site_id: int | None = None
+    site_name: str | None = None
+    system_id: int | None = None
+    system_name: str | None = None
+    site_text: str | None = Field(
+        default=None, description="The site as an imported list named it, when it did"
+    )
+    tgid: int | None = Field(default=None, description="Talkgroup number of the newest sighting")
+    talkgroup_id: int | None = None
+    talkgroup_alias: str | None = None
+    system_p25: int | None = None
+    wacn: int | None = None
+    nac: int | None = None
+    control_frequency_hz: int | None = None
+    first_at: datetime | None = None
+    last_at: datetime | None = None
+    count: int = 0
+    batch_id: int | None = None
+    origin: str | None = Field(
+        default=None,
+        description="Where the imported list came from, as recorded on its batch; null for a heard row",
+    )
+
+
+class SiteRoamerGroupOut(BaseModel):
+    """The radios heard at a site, counted by the home system their ids carry."""
+
+    wacn: int | None = None
+    home_system_id: int | None = None
+    home_system_name: str | None = Field(
+        default=None, description="The keyup system with that P25 system id (and WACN), when there is one"
+    )
+    kind: Literal["home", "local", "roaming"] = Field(
+        description=(
+            "`home`: homed on the site's own system; `local`: heard only in the plain (local) "
+            "form, so its home is not on the air; `roaming`: homed on another system"
+        )
+    )
+    radios: int
+    sightings: int
+    last_at: datetime | None = None
+
+
+class SiteRoamerOut(BaseModel):
+    """One radio from another system heard at the site."""
+
+    radio_pk: int
+    radio_id: int
+    label: str | None = Field(default=None, description="Unit id, else alias")
+    wacn: int | None = None
+    home_system_id: int | None = None
+    home_system_name: str | None = None
+    tgid: int | None = None
+    count: int
+    first_at: datetime | None = None
+    last_at: datetime | None = None
+
+
+class SiteRoamersOut(BaseModel):
+    """``GET /sites/{id}/roamers``: who is heard at a site from somewhere else."""
+
+    site_id: int
+    site_name: str
+    system_id: int
+    system_name: str | None = None
+    system_p25: int | None = Field(default=None, description="The site's system's P25 system id")
+    days: int
+    radios: int = Field(description="Radios heard at the site in the window")
+    home: int
+    local: int
+    roaming: int
+    groups: list[SiteRoamerGroupOut] = Field(default_factory=list)
+    roamers: list[SiteRoamerOut] = Field(
+        default_factory=list, description="The roaming radios, most recently heard first"
+    )
 
 
 class RadioHistoryOut(BaseModel):
@@ -1235,6 +1581,50 @@ class ConversationOut(ORMModel):
 # calls (§3.2)
 # --------------------------------------------------------------------------------------
 
+TonePlanKindName = Literal["two_tone", "warble", "single"]
+TonePlanRoleName = Literal["department", "general"]
+TonePlanSourceName = Literal["manual", "suggested"]
+
+
+class CallPageOut(BaseModel):
+    """One page heard in a call: the tone-plan entry its tones matched (docs/TONE_PAGES.md)."""
+
+    entry_id: int | None = Field(
+        default=None, description="The tone-plan entry; null for a pair no entry names yet"
+    )
+    label: str | None = Field(default=None, examples=["Riverbend FD"])
+    role: TonePlanRoleName | None = Field(
+        default=None,
+        description="`department`, or `general` for an all-call/alert tone that names nobody",
+    )
+    kind: TonePlanKindName
+    start_s: float = Field(description="Seconds into the recording the page starts")
+    a_hz: float = Field(description="Measured A tone (the low tone of a warble)")
+    b_hz: float | None = Field(default=None, description="Measured B tone; null for a single tone")
+    is_test: bool = Field(
+        default=False,
+        description="A scheduled pager test: inside a test window, or the transcript said so",
+    )
+    event_id: int | None = Field(
+        default=None,
+        description=(
+            "Shared by the copies of one page heard on several channels (a P25 talkgroup and "
+            "a VHF channel carrying the same dispatch); count events, not rows"
+        ),
+    )
+
+
+class PageTwinOut(BaseModel):
+    """Another channel the same page was heard on."""
+
+    id: int = Field(description="The twin call's id")
+    started_at: datetime
+    system_id: int
+    system_name: str | None = None
+    talkgroup_id: int | None = None
+    tgid: int | None = None
+    talkgroup_alias: str | None = None
+
 
 class CallOut(ORMModel):
     """One recorded transmission, denormalized for the table and the live feed.
@@ -1373,6 +1763,13 @@ class CallOut(ORMModel):
     notes: str = ""
     tags: list[str] = Field(default_factory=list)
     starred: bool = False
+    pages: list[CallPageOut] = Field(
+        default_factory=list,
+        description=(
+            "Who was paged: the call's tones matched against the tone plan, in order "
+            "(docs/TONE_PAGES.md). Filter with `?paged=true` or `?paged_entry=<id>`."
+        ),
+    )
     audio_url: str = Field(description="Relative URL of the MP3", examples=["/api/calls/42/audio"])
     ingested_at: datetime | None = None
     updated_at: datetime | None = None
@@ -1574,6 +1971,20 @@ class CallDetail(CallOut):
     #: the far end of a `unit` call — the radio it was addressed to.  Null on a group call,
     #: which is the whole of what `kind` distinguishes.
     target_radio: RadioOut | None = None
+    radio_unit: UnitRef | None = Field(
+        default=None,
+        description=(
+            "The unit the roster says holds the talking radio now (callsign and name). "
+            "Shown to a guest unless `guest_radio_visibility` is `hidden`."
+        ),
+    )
+    radio_person: PersonRef | None = Field(
+        default=None,
+        description=(
+            "The person the roster says holds the talking radio now (name). "
+            "Shown to a guest unless `guest_radio_visibility` is `hidden`."
+        ),
+    )
     patch: PatchOut | None = None
     sources: list[CallSourceOut] = Field(
         default_factory=list, description="Every radio that keyed up, in order (§1.7)"
@@ -1591,6 +2002,10 @@ class CallDetail(CallOut):
     next_call_id: int | None = None
     conversation: ConversationOut | None = None
     conversation_call_ids: list[int] = Field(default_factory=list)
+    page_twins: list[PageTwinOut] = Field(
+        default_factory=list,
+        description="Other channels the same page was heard on (one page event, linked by time and tones)",
+    )
     links: list[ExternalLinkOut] = Field(default_factory=list)
     duplicates: list[CallCopyOut] = Field(
         default_factory=list,
@@ -2811,7 +3226,7 @@ class WebhookDeliveryOut(ORMModel):
     """One queued or finished outbound webhook (``webhook_deliveries``)."""
 
     id: int
-    event: str = Field(description="call.stored, call.transcribed, link.created, link.deleted")
+    event: str = Field(description="call.stored, call.transcribed, call.paged, link.created, link.deleted")
     subject_id: int | None = Field(
         default=None, description="The call the event is about, when it is about one"
     )
@@ -3060,6 +3475,20 @@ class TrunkedSystem(BaseModel):
     name: str
 
 
+class ExportSystem(BaseModel):
+    """One system and what each export service could do with it, for the Exports pickers."""
+
+    id: int
+    name: str
+    trunked: bool = Field(description="`systems.is_trunked`")
+    bcfy_destination: bool = Field(
+        default=False, description="The system carries its own Broadcastify Calls account"
+    )
+    openmhz_destination: bool = Field(
+        default=False, description="The system carries its own OpenMHz destination"
+    )
+
+
 class ExportStatusOut(BaseModel):
     """``GET /admin/exports`` — both services, plus the last few ledger rows."""
 
@@ -3077,6 +3506,14 @@ class ExportStatusOut(BaseModel):
             "(`systems.is_trunked`). An empty list means the Calls uploader has nothing it "
             "could ever send, whatever its switch says, and the page offers the switch "
             "disabled rather than letting it be turned on against a conventional archive."
+        ),
+    )
+    export_systems: list[ExportSystem] = Field(
+        default_factory=list,
+        description=(
+            "Every system, with whether it is trunked and whether it carries a destination "
+            "of its own per service. Calls and OpenMHz can publish a trunked system, or a "
+            "conventional one with its own destination; the live Feed can stream any."
         ),
     )
 
@@ -3189,6 +3626,18 @@ class MeResponse(BaseModel):
     scopes: list[str] = Field(default_factory=list)
     auth_kind: str | None = Field(default=None, description="'session', 'token' or null")
     auth_required_read: bool = Field(description="False while reads are open to anonymous visitors")
+    radio_visibility: Literal["public", "on_air_only", "hidden"] = Field(
+        default="public",
+        description=(
+            "What this caller is shown of the radios: `public` for any signed-in caller, "
+            "otherwise the deployment's `guest_radio_visibility`. Anything but `public` "
+            "means the radio directory and the radio pages answer 401."
+        ),
+    )
+    guest_radio_visibility: Literal["public", "on_air_only", "hidden"] | None = Field(
+        default=None,
+        description="The deployment's `guest_radio_visibility`: what a guest is shown, whoever asks",
+    )
 
 
 class DiskStatusOut(BaseModel):
@@ -3309,6 +3758,99 @@ class AlertRuleIn(BaseModel):
     enabled: bool | None = None
 
 
+class TonePlanEntryOut(ORMModel):
+    """One line of the tone plan (docs/TONE_PAGES.md)."""
+
+    id: int
+    label: str
+    kind: TonePlanKindName
+    a_hz: float
+    b_hz: float | None = None
+    tolerance_hz: float = 15.0
+    system_id: int | None = None
+    system_name: str | None = None
+    talkgroup_id: int | None = None
+    tgid: int | None = None
+    talkgroup_alias: str | None = None
+    role: TonePlanRoleName = "department"
+    enabled: bool = True
+    source: TonePlanSourceName | None = Field(
+        default="manual", description="`manual` or `suggested`; null for a caller who is not an admin"
+    )
+    notes: str | None = Field(default=None, description="Null for a caller who is not an admin")
+    pages_30d: int = Field(
+        default=0, description="Page events matched in the last 30 days, tests excluded, twins counted once"
+    )
+    last_paged_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class TonePlanEntryIn(BaseModel):
+    """Create or edit a tone-plan entry.  On ``PATCH`` every field is optional."""
+
+    label: str | None = Field(default=None, min_length=1, max_length=200)
+    kind: TonePlanKindName | None = None
+    a_hz: float | None = Field(default=None, gt=0, lt=4000)
+    b_hz: float | None = Field(default=None, gt=0, lt=4000)
+    tolerance_hz: float | None = Field(default=None, gt=0, le=100)
+    system_id: int | None = None
+    talkgroup_id: int | None = None
+    role: TonePlanRoleName | None = None
+    enabled: bool | None = None
+    notes: str | None = None
+    source: TonePlanSourceName | None = None
+
+
+class ToneSuggestionSample(BaseModel):
+    call_id: int
+    page_at: datetime
+    text: str
+
+
+class ToneSuggestionOut(BaseModel):
+    """An unnamed two-tone pair heard often enough to be worth naming."""
+
+    a_hz: float = Field(description="Median measured A tone")
+    b_hz: float = Field(description="Median measured B tone")
+    n: int = Field(description="Page events with this pair in the window (twins once)")
+    named: int = Field(description="How many of them had a transcript naming a unit")
+    label: str | None = Field(
+        default=None, description="The unit most often named after the tones", examples=["Riverbend Fire"]
+    )
+    confidence: float = Field(description="That unit's share among the transcripts that named one")
+    candidates: list[dict[str, Any]] = Field(default_factory=list)
+    samples: list[ToneSuggestionSample] = Field(default_factory=list)
+
+
+class ToneSuggestionAccept(BaseModel):
+    """Turn a suggestion into an entry (``source='suggested'``)."""
+
+    label: str = Field(min_length=1, max_length=200)
+    a_hz: float = Field(gt=0, lt=4000)
+    b_hz: float = Field(gt=0, lt=4000)
+    tolerance_hz: float = Field(default=15.0, gt=0, le=100)
+    role: TonePlanRoleName = "department"
+    system_id: int | None = None
+    talkgroup_id: int | None = None
+
+
+class ToneRematchIn(BaseModel):
+    days: int = Field(
+        default=30, ge=1, le=31, description="How far back to re-match; `keyup pages rematch` for more"
+    )
+    system_id: int | None = None
+
+
+class ToneRematchOut(BaseModel):
+    calls: int
+    pages: int
+    matched: int
+    unmatched: int
+    twins: int
+    batches: int
+
+
 class NotificationOut(ORMModel):
     id: int
     rule_id: int | None = None
@@ -3358,6 +3900,20 @@ class ImportResult(BaseModel):
             "CSV rows whose `agency_code` cell named no agency in this deployment (see "
             "`GET /agencies`). Dropped the same way, and for a harder reason: the column "
             "is a foreign key, so writing one would abort the whole import at that row."
+        ),
+    )
+    kept_manual: int = Field(
+        default=0,
+        description=(
+            "Radios whose alias an operator set by hand: a playlist never replaces it. The "
+            "playlist's name is kept as a candidate on the radio's page (`GET /radios/{id}/aliases`)."
+        ),
+    )
+    radios_not_heard: int = Field(
+        default=0,
+        description=(
+            "Distinct radio ids the playlist names that this archive has never heard on the system. "
+            "They are skipped: a playlist import never creates a radio. `created` counts talkgroups only."
         ),
     )
 

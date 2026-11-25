@@ -491,4 +491,21 @@ BUILTIN_PROFILES: tuple[dict[str, Any], ...] = (
             {"kind": "afftdn", "params": {"nf": -25.0}},
         ],
     },
+    {
+        "name": "AM airband",
+        "description": (
+            "AM voice with carrier hiss behind it: the 300-3000 Hz voice band, a denoise "
+            "aimed at broadband hiss, then a gentle gate so the hiss between transmissions "
+            "is turned down rather than chopped."
+        ),
+        "chain": [
+            {"kind": "highpass", "params": {"f": 300.0}},
+            {"kind": "lowpass", "params": {"f": 3000.0}},
+            {"kind": "afftdn", "params": {"nf": -30.0, "nr": 15.0}},
+            {
+                "kind": "agate",
+                "params": {"threshold": -45.0, "ratio": 2.0, "attack": 5.0, "release": 300.0},
+            },
+        ],
+    },
 )

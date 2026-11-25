@@ -1,7 +1,14 @@
 import { Bell, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
-import { useAlerts, useCurrentUser, useDeleteAlert, useNotifications, useSaveAlert } from "../api/hooks";
+import {
+  useAlerts,
+  useCurrentUser,
+  useDeleteAlert,
+  useNotifications,
+  useSaveAlert,
+  useTonePlan,
+} from "../api/hooks";
 import { ALERT_CHANNELS, ALERT_KINDS, type AlertChannel, type AlertKind, type AlertRule } from "../api/types";
 import { PageHeader } from "../components/layout/PageHeader";
 import { Button } from "../components/ui/Button";
@@ -54,7 +61,17 @@ const KIND_HINT: Record<AlertKind, string> = {
     "Fires once when a hot recorder goes silent, calls stop arriving, live transcription stalls or the database backup is overdue, and once more when it recovers (thresholds in Admin → Settings → Health). Pattern: optionally the checks to hear — recorder_silent, ingest_lag, stt_backlog, backup_stale; blank = all.",
   emergency:
     "Fires on a call whose radio sent the P25 emergency flag. Pattern (optional): talkgroup numbers and categories to watch, a leading minus to exclude — e.g. law, fire, -1507. Blank = every emergency.",
+  page: "Fires seconds after the audio pass recognises a page from the tone plan (Admin → Tone plan), before any transcript. A page heard on two channels fires once. Use a cooldown of 0, or a second department paged inside it is not sent.",
 };
+
+/** A page rule's options, kept in `filters` (docs/TONE_PAGES.md). */
+interface PageFilters {
+  entry_ids?: number[];
+  include_general?: boolean;
+  skip_tests?: boolean;
+}
+
+const pageFilters = (rule: AlertRule): PageFilters => (rule.filters ?? {}) as PageFilters;
 
 const PLACEHOLDER: Partial<Record<AlertKind, string>> = {
   regex: "\\b(pursuit|10-80)\\b",
@@ -130,7 +147,7 @@ export function Alerts() {
                     <td className="px-3 py-2 font-medium text-ink">{rule.name}</td>
                     <td className="px-3 py-2 text-ink-2">{rule.kind}</td>
                     <td className="max-w-64 truncate px-3 py-2 font-mono text-[11px] text-ink-2">
-                      {rule.pattern}
+                      {rule.kind === "page" ? <PageScope rule={rule} /> : rule.pattern}
                     </td>
                     <td className="px-3 py-2">
                       <span className="flex flex-wrap gap-1">
@@ -247,6 +264,17 @@ export function Alerts() {
   );
 }
 
+/** What a page rule watches, in words: its departments, or "any department". */
+function PageScope({ rule }: { rule: AlertRule }) {
+  const plan = useTonePlan();
+  const options = pageFilters(rule);
+  const names = (options.entry_ids ?? []).map(
+    (id) => plan.data?.find((entry) => entry.id === id)?.label ?? `#${id}`,
+  );
+  const scope = names.length ? names.join(", ") : "any department";
+  return <>{options.include_general ? `${scope} + all-call` : scope}</>;
+}
+
 function Th({ help, children }: { help: keyof typeof HELP; children: string }) {
   return (
     <th scope="col" className="px-3 py-2 font-semibold">
@@ -269,6 +297,7 @@ function AlertDialog({
   onSave: (rule: AlertRule) => void;
 }) {
   const [draft, setDraft] = useState<AlertRule>(rule ?? EMPTY);
+  const plan = useTonePlan(open);
   // Re-seed whenever a different rule is opened.
   const [seededFor, setSeededFor] = useState<number | null>(rule?.id ?? null);
   if (rule && seededFor !== rule.id) {
@@ -319,7 +348,15 @@ function AlertDialog({
           {() => (
             <Select
               value={draft.kind}
-              onValueChange={(value) => set("kind", value as AlertKind)}
+              onValueChange={(value) =>
+                // A page rule wants every page, and a cooldown would swallow the second
+                // department paged a minute after the first.
+                setDraft((previous) => ({
+                  ...previous,
+                  kind: value as AlertKind,
+                  ...(value === "page" && previous.kind !== "page" ? { cooldown_s: 0 } : {}),
+                }))
+              }
               options={ALERT_KINDS.map((kind) => ({ value: kind, label: kind }))}
               tip={HELP["alerts.form.kind"]}
               ariaLabel="Alert kind"
@@ -340,22 +377,68 @@ function AlertDialog({
           )}
         </Field>
 
-        <Field
-          label="Pattern"
-          help="alerts.form.pattern"
-          hint={KIND_HINT[draft.kind]}
-          className="sm:col-span-2"
-        >
-          {(id) => (
-            <TextInput
-              id={id}
-              value={draft.pattern ?? ""}
-              className="font-mono text-xs"
-              placeholder={PLACEHOLDER[draft.kind] ?? "structure fire, second alarm"}
-              onChange={(event) => set("pattern", event.target.value)}
-            />
-          )}
-        </Field>
+        {draft.kind === "page" ? (
+          <div className="space-y-2 sm:col-span-2">
+            <p className="text-xs text-ink-2">{KIND_HINT.page}</p>
+            <p className="text-xs font-medium text-ink-2">Departments</p>
+            <div className="flex flex-wrap gap-1.5">
+              {(plan.data ?? []).length === 0 ? (
+                <span className="text-xs text-muted">
+                  No tone plan yet — add entries in Admin → Tone plan.
+                </span>
+              ) : null}
+              {(plan.data ?? []).map((entry) => {
+                const wanted = pageFilters(draft).entry_ids ?? [];
+                const on = wanted.includes(entry.id);
+                return (
+                  <Chip
+                    key={entry.id}
+                    label={entry.label}
+                    tip={HELP["alerts.form.pageEntries"]}
+                    active={on}
+                    onClick={() =>
+                      set("filters", {
+                        ...draft.filters,
+                        entry_ids: on ? wanted.filter((id) => id !== entry.id) : [...wanted, entry.id],
+                      })
+                    }
+                  />
+                );
+              })}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Switch
+                checked={Boolean(pageFilters(draft).include_general)}
+                onCheckedChange={(next) => set("filters", { ...draft.filters, include_general: next })}
+                label="Include all-call tones"
+                tip={HELP["alerts.form.pageGeneral"]}
+              />
+              <Switch
+                checked={pageFilters(draft).skip_tests !== false}
+                onCheckedChange={(next) => set("filters", { ...draft.filters, skip_tests: next })}
+                label="Skip pager tests"
+                tip={HELP["alerts.form.pageTests"]}
+              />
+            </div>
+          </div>
+        ) : (
+          <Field
+            label="Pattern"
+            help="alerts.form.pattern"
+            hint={KIND_HINT[draft.kind]}
+            className="sm:col-span-2"
+          >
+            {(id) => (
+              <TextInput
+                id={id}
+                value={draft.pattern ?? ""}
+                className="font-mono text-xs"
+                placeholder={PLACEHOLDER[draft.kind] ?? "structure fire, second alarm"}
+                onChange={(event) => set("pattern", event.target.value)}
+              />
+            )}
+          </Field>
+        )}
 
         <div className="sm:col-span-2">
           <p className="mb-1 text-xs font-medium text-ink-2">Channels</p>

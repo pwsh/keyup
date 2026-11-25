@@ -85,6 +85,7 @@ def seed_call(
     file_path: str | None = None,
     talker_alias: str | None = None,
     radio_alias: str | None = None,
+    radio_alias_source: str | None = "talker",
 ) -> Call:
     """One system + talkgroup + call, shaped the way the push path leaves it."""
     system = session.scalar(select(System).where(System.name == "Example System"))
@@ -108,6 +109,7 @@ def seed_call(
             radio = Radio(system_id=system.id, radio_id=radio_id)
             session.add(radio)
         radio.alias = radio_alias
+        radio.alias_source = radio_alias_source if radio_alias is not None else None
         session.flush()
 
     # A live call's ``started_at`` is "just now"; the tests that care about the watermark
@@ -1664,9 +1666,39 @@ def test_the_source_alias_is_the_radios_not_the_talkgroups(session, tmp_path) ->
 
 
 def test_the_directory_alias_is_the_fallback_for_the_source_alias(session, tmp_path) -> None:  # noqa: ANN001
-    """No over-the-air talker alias → the alias an operator gave that unit."""
+    """No talker alias on the call → the unit's directory alias, when it came from the air."""
     call = seed_call(session, root=tmp_path, priority="live", radio_alias="ENGINE 1")
     assert facts_for(session, call).radio_alias == "ENGINE 1"
+
+
+@pytest.mark.parametrize(
+    ("source", "guest_sources", "sent"),
+    [
+        ("talker", "talker", True),
+        ("manual", "talker", False),
+        ("manual", "talker,manual", True),
+        ("import", "talker,manual", False),
+        ("playlist", "talker,manual", False),
+        ("recorder", "talker,manual", False),
+        (None, "talker,manual", False),  # unknown origin
+    ],
+)
+def test_only_an_on_air_or_permitted_manual_directory_alias_is_exported(
+    session, tmp_path, export_settings, source, guest_sources, sent
+) -> None:  # noqa: ANN001
+    """The fallback follows the guest alias-source rule: an imported list's, a playlist's or a
+    recorder's alias is never published to Broadcastify / OpenMHz; a hand-set one only when
+    ``guest_alias_sources`` includes ``manual``."""
+    call = seed_call(
+        session, root=tmp_path, priority="live", radio_alias="ENGINE 1", radio_alias_source=source
+    )
+    settings = export_settings.model_copy(update={"guest_alias_sources": guest_sources})
+    assert facts_for(session, call, settings).radio_alias == ("ENGINE 1" if sent else None)
+    # without settings only the air counts
+    assert facts_for(session, call).radio_alias == ("ENGINE 1" if source == "talker" else None)
+    # a talker alias on the call itself is always the one sent
+    call.talker_alias = "MEDIC 12"
+    assert facts_for(session, call, settings).radio_alias == "MEDIC 12"
 
 
 def test_the_talker_alias_wins_over_the_directory_alias(session, tmp_path) -> None:  # noqa: ANN001
@@ -2792,14 +2824,19 @@ def test_broadcastify_refuses_a_call_from_a_conventional_system(session, export_
     )
 
 
-def test_the_feed_and_openmhz_are_not_gated_on_trunked(session, export_settings, tmp_path) -> None:  # noqa: ANN001
-    """Conventional traffic is perfectly fine on the live stream and on OpenMHz."""
+def test_the_feed_is_not_gated_on_trunked_and_openmhz_is(session, export_settings, tmp_path) -> None:  # noqa: ANN001
+    """Conventional traffic is fine on the live stream; OpenMHz's global system is trunked.
+
+    OpenMHz files every call under one ``shortName`` — the trunked system's — so a
+    conventional call goes there only through its own system's destination
+    (tests/test_conventional_exports.py).
+    """
     call = seed_call(session, root=tmp_path, tgid=1701, priority="live")
     _conventional(session, call)
 
-    assert gate.excluded_reason(session, call, export_settings, "openmhz") is None
+    assert gate.excluded_reason(session, call, export_settings, "openmhz") == "not_trunked"
     assert gate.excluded_reason(session, call, export_settings, "broadcastify_feed") is None
-    assert gate.trunked_clause("openmhz") is None
+    assert gate.trunked_clause("openmhz") is not None
     assert gate.trunked_clause("broadcastify_feed") is None
 
 
@@ -2815,7 +2852,10 @@ def test_a_conventional_system_never_gets_a_calls_ledger_row(session, export_set
     mark = datetime.now(UTC) - timedelta(minutes=5)
 
     assert ledger.discover(session, service="broadcastify", watermark=mark, settings=export_settings) == 0
-    # …and it is the trunked rule doing it, not the band, the watermark or the content.
+    # …and it is the trunked rule doing it, not the band, the watermark or the content:
+    # the same call with a destination of its own on OpenMHz is discovered there.
+    system.openmhz_short_name, system.openmhz_api_key = "ownsys", "own-key"
+    session.commit()
     assert ledger.discover(session, service="openmhz", watermark=mark, settings=export_settings) == 1
 
     system.trunked = True
@@ -2880,8 +2920,8 @@ def test_broadcastify_refuses_an_nbfm_call_filed_under_a_trunked_system(
     """Defence in depth: a conventional channel filed under a P25 system's label.
 
     The system passes the trunked rule; the call itself says it is analog NBFM, and Calls
-    refuses it in both halves — never discovered, and ``not_trunked`` if it was claimed.
-    The Feed and OpenMHz, which take conventional traffic, still take it.
+    and OpenMHz refuse it in both halves — never discovered, and ``not_trunked`` if it was
+    claimed.  The Feed, which takes conventional traffic, still takes it.
     """
     call = seed_call(session, root=tmp_path, tgid=1701, priority="live")
     assert session.get(System, call.system_id).is_trunked is True
@@ -2892,10 +2932,10 @@ def test_broadcastify_refuses_an_nbfm_call_filed_under_a_trunked_system(
     assert gate.trunked_ok(session, call, "broadcastify") is False
     assert gate.trunked_ok(None, call, "broadcastify") is False  # no session needed to say no
     assert gate.excluded_reason(session, call, export_settings, "broadcastify") == "not_trunked"
-    assert gate.excluded_reason(session, call, export_settings, "openmhz") is None
+    assert gate.excluded_reason(session, call, export_settings, "openmhz") == "not_trunked"
     assert gate.excluded_reason(session, call, export_settings, "broadcastify_feed") is None
     assert ledger.discover(session, service="broadcastify", watermark=mark, settings=export_settings) == 0
-    assert ledger.discover(session, service="openmhz", watermark=mark, settings=export_settings) == 1
+    assert ledger.discover(session, service="openmhz", watermark=mark, settings=export_settings) == 0
 
     # Even an operator's explicit ``trunked = True`` does not let an analog call through.
     session.get(System, call.system_id).trunked = True

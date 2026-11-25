@@ -93,7 +93,7 @@ optional and, left out, is simply not passed to ffmpeg.
 
 ## The shipped profiles
 
-Three, seeded by the migration and marked `builtin`. Builtins are **editable** — an operator
+Four, seeded by the migrations and marked `builtin`. Builtins are **editable** — an operator
 who wants a different noise floor on `Default` should have it — and **not deletable**, so
 the names this document and the seeds refer to keep existing.
 
@@ -102,6 +102,13 @@ the names this document and the seeds refer to keep existing.
 | **Default** | `highpass=f=300,lowpass=f=3800,afftdn=nf=-35:nr=18,agate=threshold=<from the clip's level>:ratio=4:attack=5:release=250,loudnorm=I=-16:TP=-4:LRA=11,alimiter=limit=0.630957:level=disabled:attack=5:release=50` (`0.003162`, -50 dBFS, on a call that arrived at -20) |
 | **Aircraft cabin** | `highpass=f=250,equalizer=f=1950:w=500:g=-40:t=h,afftdn=nf=-28:nr=12,loudnorm=I=-16:TP=-4:LRA=11,alimiter=limit=0.630957:level=disabled:attack=5:release=50` |
 | **Speech band-pass** | `highpass=f=300,lowpass=f=3000,afftdn=nf=-25,loudnorm=I=-16:TP=-4:LRA=11,alimiter=limit=0.630957:level=disabled:attack=5:release=50` |
+| **AM airband** | `highpass=f=300,lowpass=f=3000,afftdn=nf=-30:nr=15,agate=threshold=0.005623:ratio=2:attack=5:release=300,loudnorm=I=-16:TP=-4:LRA=11,alimiter=limit=0.630957:level=disabled:attack=5:release=50` |
+
+`AM airband` is for AM voice with carrier hiss behind it: the 300–3000 Hz voice band, a
+denoise aimed at broadband hiss, and a gentle gate (-45 dBFS, ratio 2) that turns the hiss
+between words down rather than chopping it. It is not assigned to anything when it is
+installed. `Aircraft cabin` is a different thing: a notch for rotor noise on a medevac
+channel, not a profile for the airband.
 
 `Default` is pinned by a test to render the *same stages the global chain renders*. If it
 ever stops doing so, assigning it to a talkgroup would silently rewrite that channel's whole
@@ -136,13 +143,18 @@ Admin → **Audio** → *Audio profiles*.
    *before* it is a profile at all. At most 60 seconds of audio is rendered per press.
    A call page's **Tune…** link opens the editor with that call already loaded.
 3. **Assign** the profile on the talkgroup — in the talkgroup edit dialog, or to a selection
-   at once in the bulk edit drawer.
+   at once in the bulk edit drawer. Or give a whole system a **default profile** in its
+   dialog on the Sites page (`systems.default_audio_profile_id`): every call whose talkgroup
+   has no profile of its own is processed through it. A talkgroup's own profile always wins.
 4. **Apply** it. Assigning a profile changes what *future* calls sound like; the calls
    already on disk were rendered through whatever chain was current when they arrived.
    `POST /api/admin/audio/profiles/{id}/apply` assigns the profile to the talkgroups named
    and queues their calls from the last `hours` (24 by default) to be re-rendered through
    it. `all_with_profile` skips the assignment and sweeps every channel already on the
-   profile, which is what to press after *editing* one.
+   profile, which is what to press after *editing* one. "On the profile" includes the
+   talkgroups with no profile of their own on a system that defaults to it. Calls are
+   selected by talkgroup **row** (`calls.talkgroup_id`), not by tgid, so a channel on
+   another system that happens to share the number is never re-rendered.
 
 The requeue is **forced** — the calls' processed copies are current by pipeline version, and
 it is the chain that changed, not the pipeline — and runs at the backlog band (600), behind
@@ -170,10 +182,11 @@ alike, which is why the name is stored beside it. The Calls page shows it as
 | `GET /api/admin/audio/profiles` | The profiles, each with its rendered chain and how many talkgroups are on it. |
 | `POST /api/admin/audio/profiles` | Create. 409 on a duplicate name, 422 on a chain the whitelist refuses. |
 | `PATCH /api/admin/audio/profiles/{id}` | Edit. Builtins included; only the keys present are written. Editing does not re-render anything on its own. |
-| `DELETE /api/admin/audio/profiles/{id}` | 409 for a builtin, and 409 **with the count** for a profile any talkgroup is still on: deleting it would quietly move those channels back to the global chain, which is a change to how their audio sounds and should be made by reassigning them. |
+| `DELETE /api/admin/audio/profiles/{id}` | 409 for a builtin, and 409 **with the count** for a profile any talkgroup is still on, or that a system uses as its default: deleting it would quietly move those channels back to the global chain, which is a change to how their audio sounds and should be made by reassigning them. |
 | `POST /api/admin/audio/profiles/preview` | Render a chain over one call's original audio; returns `audio/mpeg` and the chain in `X-Keyup-Filter`. Stores nothing. |
 | `POST /api/admin/audio/profiles/{id}/apply` | Assign and requeue, as above. |
 | `PATCH /api/talkgroups/{id}`, `POST /api/talkgroups/bulk` | Both take `audio_profile_id`; `null` clears it back to the global chain. |
+| `PATCH /api/systems/{id}` | Takes `default_audio_profile_id`, the profile for that system's talkgroups that have none; `null` clears it. |
 
 Everything that mutates needs the `admin` scope. The reads are open, like the rest of the
 archive's diagnostics.

@@ -1,6 +1,13 @@
 import { RotateCcw, X } from "lucide-react";
 import { useMemo } from "react";
-import { useAgencies, useAgencyLabel, useRadios, useTalkgroups } from "../../api/hooks";
+import {
+  useAgencies,
+  useAgencyLabel,
+  useCurrentUser,
+  useRadios,
+  useTalkgroups,
+  useTonePlan,
+} from "../../api/hooks";
 import {
   INGEST_PRIORITY_CLASSES,
   QUALITIES,
@@ -92,9 +99,23 @@ export function FilterRail({
   className?: string;
 }) {
   const talkgroups = useTalkgroups();
-  const radios = useRadios();
+  // Filtering by radio is the radio directory by another route: a guest is offered it only
+  // while the deployment's `guest_radio_visibility` is `public` (the API answers 401).
+  const { radioDirectory } = useCurrentUser();
+  const radios = useRadios({}, radioDirectory);
   const agencies = useAgencies();
   const agencyName = useAgencyLabel();
+  const tonePlan = useTonePlan();
+  const pagedOptions = useMemo(
+    () =>
+      (tonePlan.data ?? []).map((entry) => ({
+        value: String(entry.id),
+        label: entry.label,
+        group: entry.role === "general" ? "All-call tones" : "Departments",
+        count: entry.pages_30d,
+      })),
+    [tonePlan.data],
+  );
 
   const talkgroupOptions = useMemo(
     () =>
@@ -302,14 +323,16 @@ export function FilterRail({
               onChange={(next) => patch({ talkgroup: next.map(Number) })}
               searchPlaceholder="Alias or talkgroup id…"
             />
-            <MultiSelect
-              label="Radios"
-              tip={HELP["calls.filter.radio"]}
-              options={radioOptions}
-              selected={filters.radio.map(String)}
-              onChange={(next) => patch({ radio: next.map(Number) })}
-              searchPlaceholder="Unit or radio id…"
-            />
+            {radioDirectory ? (
+              <MultiSelect
+                label="Radios"
+                tip={HELP["calls.filter.radio"]}
+                options={radioOptions}
+                selected={filters.radio.map(String)}
+                onChange={(next) => patch({ radio: next.map(Number) })}
+                searchPlaceholder="Unit or radio id…"
+              />
+            ) : null}
             <MultiSelect
               label="Agencies"
               tip={HELP["calls.filter.agency"]}
@@ -392,7 +415,26 @@ export function FilterRail({
               label="Any tone"
               tip={HELP["calls.filter.tone"]}
             />
+            <Switch
+              checked={filters.paged}
+              onCheckedChange={(next) => patch({ paged: next })}
+              label="Named pages"
+              tip={HELP["calls.filter.paged"]}
+            />
           </div>
+          {/* Only once a tone plan exists: with no entries there is nobody to pick. */}
+          {pagedOptions.length ? (
+            <div className="mt-3">
+              <MultiSelect
+                label="Paged"
+                tip={HELP["calls.filter.pagedEntry"]}
+                options={pagedOptions}
+                selected={filters.paged_entry.map(String)}
+                onChange={(next) => patch({ paged_entry: next.map(Number) })}
+                searchPlaceholder="Department…"
+              />
+            </div>
+          ) : null}
           <div className="mt-3">
             <DualRange
               min={DURATION_MIN}

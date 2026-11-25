@@ -32,6 +32,12 @@ which is what the **Feeds** page in the app prints, so somebody can tell what is
 before subscribing to it. Those figures cost one grouped query per preset and are cached
 for ten minutes.
 
+Every feed, saved or built in, shows the radios the way a guest sees them:
+`guest_radio_visibility` (docs/OPERATIONS.md §8) applies to the documents whoever made the
+feed, because a feed is read without signing in. With the default `on_air_only` an item
+names its radio by the roster's unit callsign or the on-air ID, never by an alias typed
+into the directory.
+
 They differ from a saved feed in one way that matters:
 
 * **There is no token, and the URL is not a credential.** A built-in feed publishes a

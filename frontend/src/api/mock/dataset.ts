@@ -66,6 +66,7 @@ import type {
   SystemInfo,
   Talkgroup,
   TalkgroupCategory,
+  TonePlanEntry,
   Transcript,
   TranscriptionJob,
   TranscriptQuality,
@@ -131,7 +132,20 @@ export const SYSTEM: SystemInfo = {
   description: "Example statewide network — Example County simulcast",
   rr_system_id: 7804,
   // `NOW` is declared further down, and a mock date does not need to be relative.
+  stt_prompt_lead: null,
+  stt_vocabulary: null,
+  stt_global_vocabulary: true,
+  stt_hotwords: null,
+  default_audio_profile_id: null,
+  default_audio_profile_name: null,
   rr_synced_at: "2026-08-31T04:00:00Z",
+  // Uses the global export accounts: no destination of its own.
+  bcfy_system_id: null,
+  bcfy_api_key_set: false,
+  has_bcfy_destination: false,
+  openmhz_short_name: null,
+  openmhz_api_key_set: false,
+  has_openmhz_destination: false,
   call_count: 0,
   site_count: 2,
   // Held by everything in the archive: the only system row whose delete is refused.
@@ -155,8 +169,20 @@ export const SCHOOL_SYSTEM: SystemInfo = {
   description: "The school district's own system, beside the county network",
   call_count: 0,
   site_count: 1,
+  stt_prompt_lead: null,
+  stt_vocabulary: null,
+  stt_global_vocabulary: true,
+  stt_hotwords: null,
+  default_audio_profile_id: null,
+  default_audio_profile_name: null,
   rr_system_id: null,
   rr_synced_at: null,
+  bcfy_system_id: null,
+  bcfy_api_key_set: false,
+  has_bcfy_destination: false,
+  openmhz_short_name: null,
+  openmhz_api_key_set: false,
+  has_openmhz_destination: false,
   // Nothing but its own North hangs off it, so the merge story has somewhere to start.
   deletable: false,
   blocking: { sites: 1 },
@@ -176,8 +202,23 @@ export const FIRE_SYSTEM: SystemInfo = {
   trunked: null,
   is_trunked: false,
   description: "The VHF fire channels beside the trunked network",
+  stt_prompt_lead: null,
+  stt_vocabulary: null,
+  stt_global_vocabulary: true,
+  stt_hotwords: null,
+  default_audio_profile_id: null,
+  default_audio_profile_name: null,
   rr_system_id: null,
   rr_synced_at: null,
+  // No export destination of its own yet, so neither Calls nor OpenMHz may publish it:
+  // a conventional system never goes to the global (trunked) account.
+  bcfy_system_id: null,
+  bcfy_api_key_set: false,
+  has_bcfy_destination: false,
+  openmhz_short_name: null,
+  openmhz_api_key_set: false,
+  has_openmhz_destination: false,
+
   call_count: 0,
   site_count: 0,
   deletable: true,
@@ -531,6 +572,8 @@ export const TALKGROUPS: Talkgroup[] = TG_SEEDS.map((seed, index) => ({
   // Broadcastify's two products are chosen separately; both default true.
   export_bcfy_calls: true,
   export_openmhz: true,
+  // Trunked channels file under their own number; only a conventional one has a slot.
+  bcfy_slot: null,
   // The interop channels are the shape the real shared flag is for: county-wide, owned
   // by nobody, and the ones an agency filter has to be asked for explicitly.
   shared: seed.category === "interop",
@@ -877,6 +920,17 @@ export const RADIOS: Radio[] = RADIO_SEEDS.map((seed, index) => ({
   wacn: seed.radio_id < 5000000 ? 781824 : null,
   home_system_id: seed.radio_id < 5000000 ? 57 : null,
   alias: seed.alias,
+  alias_source: seed.alias ? "recorder" : null,
+  alias_confidence: seed.alias ? "unknown" : null,
+  alias_updated_at: null,
+  // Where it was last heard (staff-only): most radios at Central or North, a few never placed.
+  last_site_id: index % 4 === 3 ? null : 1 + (index % 2),
+  last_tgid: null,
+  // No inference suggestions in the demo (P4): the mock keeps no prefix rules.
+  agency_suggested: null,
+  kind_suggested: null,
+  home_system_suggested: null,
+  suggestion_meta: null,
   unit_id: seed.unit_id,
   agency_code: seed.agency_code,
   kind: seed.kind,
@@ -1491,6 +1545,9 @@ function buildCalls(): MockCall[] {
       notes: "",
       tags,
       starred: chance(0.03),
+      // Filled in after the generator runs (`assignPages`), so the random stream every
+      // other fixture value is drawn from is unchanged.
+      pages: [],
       audio_url: `/api/calls/${id}/audio`,
       ingested_at: iso(endedAt + 2500),
       updated_at: iso(endedAt + 2500),
@@ -1577,7 +1634,81 @@ function buildCalls(): MockCall[] {
       });
     }
   }
+  assignPages(calls);
   return calls;
+}
+
+/**
+ * The tone plan the mock archive is matched against (docs/TONE_PAGES.md). Fictional
+ * departments; the pairs are the shape of a Quik-Call II plan, not anybody's real one.
+ */
+export const TONE_PLAN: TonePlanEntry[] = [
+  ["Riverbend FD", "two_tone", 620, 850, "department", 14],
+  ["Station 7", "two_tone", 620, 750, "department", 9],
+  ["Hill County FD", "two_tone", 660, 600, "department", 6],
+  ["All-call warble", "warble", 470, 880, "general", 11],
+].map(([label, kind, a_hz, b_hz, role, count], index) => ({
+  id: index + 1,
+  label: label as string,
+  kind: kind as TonePlanEntry["kind"],
+  a_hz: a_hz as number,
+  b_hz: b_hz as number,
+  tolerance_hz: 15,
+  system_id: null,
+  system_name: null,
+  talkgroup_id: null,
+  tgid: null,
+  talkgroup_alias: null,
+  role: role as TonePlanEntry["role"],
+  enabled: true,
+  notes: null,
+  source: index === 2 ? "suggested" : "manual",
+  pages_30d: count as number,
+  last_paged_at: iso(NOW - (index + 1) * 3_600_000),
+  created_at: iso(NOW - 30 * 86_400_000),
+  updated_at: iso(NOW - 30 * 86_400_000),
+}));
+
+/**
+ * Who each mock page paged, chosen from the call id rather than the random stream: every
+ * third page is a pair the plan does not know, which is what the suggestions list is for.
+ */
+function assignPages(calls: MockCall[]): void {
+  for (const call of calls) {
+    if (!call.alert) continue;
+    const pick = call.id % 4;
+    const unknown = call.id % 3 === 0;
+    if (unknown) {
+      call.pages = [
+        {
+          entry_id: null,
+          label: null,
+          role: null,
+          kind: "two_tone",
+          start_s: 0.4,
+          a_hz: 690,
+          b_hz: 752,
+          is_test: false,
+          event_id: call.id,
+        },
+      ];
+      continue;
+    }
+    const entry = TONE_PLAN[pick] as TonePlanEntry;
+    call.pages = [
+      {
+        entry_id: entry.id,
+        label: entry.label,
+        role: entry.role,
+        kind: entry.kind,
+        start_s: 0.4,
+        a_hz: entry.a_hz + 3,
+        b_hz: entry.b_hz === null ? null : entry.b_hz - 4,
+        is_test: false,
+        event_id: call.id,
+      },
+    ];
+  }
 }
 
 export const CALLS: MockCall[] = buildCalls();
@@ -3480,6 +3611,18 @@ export const SETTINGS: SettingDefinition[] = [
     is_default: true,
   },
   {
+    key: "radio_sightings_keep_days",
+    value: "365",
+    kind: "int",
+    options: null,
+    group: "Retention",
+    label: "Keep radio sightings days",
+    description:
+      "How long to keep where each radio was heard, after it was last heard there. Imported lists' rows stay until their import is reverted. 0 = keep forever.",
+    default_value: "365",
+    is_default: true,
+  },
+  {
     key: "auth_require_read",
     value: "false",
     kind: "bool",
@@ -3488,6 +3631,28 @@ export const SETTINGS: SettingDefinition[] = [
     label: "Require sign-in to read",
     description: "Require a sign-in even to read the archive. Uploads and admin actions always require one.",
     default_value: "false",
+    is_default: true,
+  },
+  {
+    key: "guest_radio_visibility",
+    value: "on_air_only",
+    kind: "enum",
+    options: ["public", "on_air_only", "hidden"],
+    group: "Access",
+    label: "Radio identities for guests",
+    description: "What a reader who is not signed in sees of the radios.",
+    default_value: "on_air_only",
+    is_default: true,
+  },
+  {
+    key: "guest_alias_sources",
+    value: "talker",
+    kind: "enum",
+    options: ["talker", "talker,manual"],
+    group: "Access",
+    label: "Stored aliases guests see",
+    description: "Under on_air_only, which stored radio aliases a guest may see, by where they came from.",
+    default_value: "talker",
     is_default: true,
   },
   {
@@ -3569,6 +3734,130 @@ export const SETTINGS: SettingDefinition[] = [
       "The agency code `keyup mark-shared` gives the shared dispatch channels when they have no agency yet. Blank only flags them.",
     default_value: "",
     is_default: false,
+  },
+  {
+    key: "alias_promote_enabled",
+    value: "true",
+    kind: "bool",
+    options: null,
+    group: "Directory",
+    label: "Promote on-air aliases",
+    description:
+      "Every 15 minutes, make the talker alias a radio clearly sends on air its alias. A hand-set alias is never replaced.",
+    default_value: "true",
+    is_default: true,
+  },
+  {
+    key: "alias_promote_window_days",
+    value: "90",
+    kind: "int",
+    options: null,
+    group: "Directory",
+    label: "Consensus window (days)",
+    description: "Only on-air sightings from this many recent days take part in the consensus.",
+    default_value: "90",
+    is_default: true,
+  },
+  {
+    key: "alias_promote_min_sightings",
+    value: "3",
+    kind: "int",
+    options: null,
+    group: "Directory",
+    label: "Minimum sightings",
+    description: "How many calls in the window must carry a value before it can become the radio's alias.",
+    default_value: "3",
+    is_default: true,
+  },
+  {
+    key: "alias_promote_min_share",
+    value: "0.8",
+    kind: "float",
+    options: null,
+    group: "Directory",
+    label: "Minimum share",
+    description: "The share (0-1) of the radio's on-air sightings the top value must have.",
+    default_value: "0.8",
+    is_default: true,
+  },
+  {
+    key: "suspect_shared_alias_min",
+    value: "10",
+    kind: "int",
+    options: null,
+    group: "Directory",
+    label: "Shared alias: more than",
+    description:
+      "The suspect-alias report flags an alias carried by more than this many radio ids in one system.",
+    default_value: "10",
+    is_default: true,
+  },
+  {
+    key: "suspect_test_keywords",
+    value: "TEST",
+    kind: "string",
+    options: null,
+    group: "Directory",
+    label: "Test-radio keywords",
+    description: "Comma-separated words that mark a test radio's alias in the suspect-alias report.",
+    default_value: "TEST",
+    is_default: true,
+  },
+  {
+    key: "page_test_windows",
+    value: "sun 09:50-10:20",
+    kind: "string",
+    options: null,
+    group: "Pages",
+    label: "Pager test windows",
+    description: "When the scheduled pager test runs, local time: comma-separated `<day> HH:MM-HH:MM`.",
+    default_value: "sun 09:50-10:20",
+    is_default: true,
+  },
+  {
+    key: "page_test_pattern",
+    value: "pager test",
+    kind: "string",
+    options: null,
+    group: "Pages",
+    label: "Pager test phrase",
+    description: "A regular expression that marks a page as a test when the call's transcript matches it.",
+    default_value: "pager test",
+    is_default: true,
+  },
+  {
+    key: "page_twin_window_s",
+    value: "5",
+    kind: "float",
+    options: null,
+    group: "Pages",
+    label: "Twin page window",
+    description: "Pages on two channels starting this close together are one page heard twice.",
+    default_value: "5",
+    is_default: true,
+  },
+  {
+    key: "radio_id_county_prefix_enabled",
+    value: "false",
+    kind: "bool",
+    options: null,
+    group: "Directory",
+    label: "County-prefixed radio ids",
+    description:
+      "Seven-digit radio ids start with their home county's P25 system number: suggest that home system, and flag aliases whose county prefix differs.",
+    default_value: "false",
+    is_default: true,
+  },
+  {
+    key: "radio_id_county_prefix_digits",
+    value: "2",
+    kind: "int",
+    options: null,
+    group: "Directory",
+    label: "County prefix digits",
+    description: "How many leading digits of a seven-digit radio id name the county.",
+    default_value: "2",
+    is_default: true,
   },
   {
     key: "webhook_url",
@@ -3791,6 +4080,18 @@ const EXPORT_SETTINGS: SettingDefinition[] = [
     group: "Export",
     label: "Broadcastify systems",
     description: "Comma-separated keyup system ids; empty means every system.",
+    default_value: "",
+    is_default: true,
+  },
+  {
+    key: "export_broadcastify_feed_systems",
+    value: "",
+    kind: "string",
+    options: null,
+    group: "Export",
+    label: "Feed systems",
+    description:
+      "Comma-separated keyup system ids the live Feed streams. Blank follows the Broadcastify Calls list; `all` streams every system, conventional ones included.",
     default_value: "",
     is_default: true,
   },
@@ -4292,6 +4593,25 @@ export const EXPORT_STATUS: ExportStatus = {
   trunked_systems: [
     { id: 1, name: "Example Network" },
     { id: 2, name: "MAPLE VALLEY COMMUNITY SCHOOL DISTRICT" },
+  ],
+  // Every system, for the pickers: the conventional fire system has no destination of its
+  // own, so only the live Feed can choose it.
+  export_systems: [
+    { id: 1, name: "Example Network", trunked: true, bcfy_destination: false, openmhz_destination: false },
+    {
+      id: 2,
+      name: "MAPLE VALLEY COMMUNITY SCHOOL DISTRICT",
+      trunked: true,
+      bcfy_destination: false,
+      openmhz_destination: false,
+    },
+    {
+      id: 3,
+      name: "Example County Fire (conventional)",
+      trunked: false,
+      bcfy_destination: false,
+      openmhz_destination: false,
+    },
   ],
   broadcastify_feed: {
     enabled: false,

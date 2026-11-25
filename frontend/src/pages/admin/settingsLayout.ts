@@ -35,6 +35,7 @@ export const GROUP_ORDER: string[] = [
   "Ingest",
   "Recorders",
   "Directory",
+  "Pages",
   "Upload",
   "Retention",
   "Health",
@@ -48,7 +49,10 @@ export const GROUP_BLURB: Record<string, string> = {
   Transcription: "What reaches the speech engine, what it is told, and what happens to a failed job.",
   Ingest: "How recordings arriving from more than one receiver are matched, merged and threaded.",
   Recorders: "What keyup does on its own when a receiver stops reporting, or two of them overlap.",
-  Directory: "Who the shared dispatch channels belong to when no single agency owns them.",
+  Directory:
+    "Who the shared dispatch channels belong to, and when a radio's on-air alias becomes its name in the directory.",
+  Pages:
+    "When a pager test runs, so it alerts nobody, and how close two channels' copies of one page must be to count once.",
   Upload: "The flow control in front of the push API, so a backfill can never starve live traffic.",
   Retention:
     "How long calls, audio and radio-presence events are kept before the nightly purge, and when a filling disk raises an alert.",
@@ -93,6 +97,24 @@ export const SUBSECTIONS: Record<string, { title: string; keys: string[] }[]> = 
     },
     { title: "Overlapping receivers", keys: ["best_source_enabled"] },
   ],
+  Directory: [
+    { title: "Shared channels", keys: ["shared_agency_code"] },
+    {
+      title: "On-air aliases",
+      keys: [
+        "alias_promote_enabled",
+        "alias_promote_window_days",
+        "alias_promote_min_sightings",
+        "alias_promote_min_share",
+      ],
+    },
+    { title: "Suspect aliases", keys: ["suspect_shared_alias_min", "suspect_test_keywords"] },
+    { title: "Radio inference", keys: ["radio_id_county_prefix_enabled", "radio_id_county_prefix_digits"] },
+  ],
+  Pages: [
+    { title: "Pager tests", keys: ["page_test_windows", "page_test_pattern"] },
+    { title: "Twin pages", keys: ["page_twin_window_s"] },
+  ],
   Upload: [
     { title: "Backlog switch", keys: ["upload_pause_backlog"] },
     { title: "Queue ceilings", keys: ["upload_max_queue_live", "upload_max_queue_backlog"] },
@@ -112,6 +134,7 @@ export const SUBSECTIONS: Record<string, { title: string; keys: string[] }[]> = 
       ],
     },
     { title: "Radio events", keys: ["radio_events_keep_days"] },
+    { title: "Radio sightings", keys: ["radio_sightings_keep_days"] },
     {
       title: "Disk space alert",
       keys: [
@@ -129,6 +152,8 @@ export const SUBSECTIONS: Record<string, { title: string; keys: string[] }[]> = 
   ],
   Access: [
     { title: "Who may read", keys: ["auth_require_read"] },
+    // What a guest is shown of the radios, and which stored aliases among them (P6, P1).
+    { title: "What guests see", keys: ["guest_radio_visibility", "guest_alias_sources"] },
     // The two session deadlines belong together and apart from the read switch: one is
     // "who gets in", these are "how long they stay in" (docs/HTTPS.md, and app/auth.py).
     { title: "How long a sign-in lasts", keys: ["auth_session_days", "auth_idle_hours"] },

@@ -68,6 +68,7 @@ class OpenAICompatibleBackend:
         backoff_max_s: float = 8.0,
         health_timeout_s: float = 5.0,
         client: httpx.Client | None = None,
+        use_hotwords: bool = True,
     ) -> None:
         self.name = name
         self.base_url = base_url.rstrip("/")
@@ -80,6 +81,10 @@ class OpenAICompatibleBackend:
         self.backoff_max_s = backoff_max_s
         self.health_timeout_s = health_timeout_s
         self._client = client
+        #: ``stt_backends.use_hotwords``.  True for a backend built by hand; the router
+        #: passes the row's value, which defaults to off — a system's ``stt_hotwords`` only
+        #: reach a server somebody has said tolerates them (docs/STT.md).
+        self.use_hotwords = bool(use_hotwords)
 
     # ------------------------------------------------------------------ plumbing
 
@@ -122,7 +127,7 @@ class OpenAICompatibleBackend:
             form["prompt"] = options.prompt
         # Omitted entirely when unset: Speaches treats an empty hotwords string as a real
         # (empty) bias list rather than "no hotwords".
-        if options.hotwords:
+        if options.hotwords and self.use_hotwords:
             form["hotwords"] = options.hotwords
         return form
 

@@ -122,6 +122,9 @@ export const HELP_TEXT = {
     "Keep only pages — calls that open with a two-tone or alert sequence. This is what the audio pass heard, not what a radio asserted, so it is not the same set as Emergency and the two rarely overlap",
   "calls.filter.tone":
     "Keep every call with a sustained tone in it — pages, single alert beeps, warbles. Wider than Pages only",
+  "calls.filter.paged":
+    "Keep only calls whose tones the tone plan recognised — a named department or all-call tone. Narrower than Pages only, which includes pairs nobody has named",
+  "calls.filter.pagedEntry": "Keep only calls where one of these departments (tone-plan entries) was paged",
   "calls.filter.duration":
     "Keep only calls in this length range. Raising the floor above a second hides squelch tails, which carry no speech",
   "calls.filter.transcriptStatus": "Where each call stands in the transcription pipeline",
@@ -249,6 +252,10 @@ export const HELP_TEXT = {
   "call.tune":
     "Open this call in the audio-profile editor, where a chain can be tried on it and compared against the original before anything is saved",
   "call.header.emergency": "The radio flagged this transmission as an emergency",
+  "call.header.paged":
+    "Who the tones paged, matched against the tone plan in Admin → Tone plan. The measured tones:",
+  "call.header.pageTwin":
+    "The same page heard on another channel at the same moment — one page event, counted and alerted once",
   "call.header.encrypted":
     "The traffic was encrypted, so there is no audio — the call is kept because it still shows the channel was in use",
   "call.header.audioType": "How the transmission was carried on the air: analog, digital, or digital TDMA",
@@ -447,6 +454,8 @@ export const HELP_TEXT = {
   "talkgroups.edit.shared":
     "Mark this as a shared county channel (dispatch, interop, EVENT). An agency filter skips it by default; a consumer asking for 'shared too' gets it alongside that agency's own channels",
   "talkgroups.edit.group": "The group the playlist files this channel under, shown under the alias",
+  "talkgroups.edit.bcfySlot":
+    "The frequency-slot id Broadcastify Calls issued for this conventional channel. It is sent in place of the channel number, and a conventional channel without one is not uploaded to Calls",
   "talkgroups.edit.notes": "Your own notes about this channel",
   "talkgroups.edit.save": "Save these changes",
   "talkgroups.import": "Load aliases, groups and colors from an sdrtrunk playlist or a CSV",
@@ -518,11 +527,41 @@ export const HELP_TEXT = {
   "radios.table.topTalkgroup": "The channel this radio uses most",
   "radios.activity":
     "Show every radio, only those that have transmitted, or only those seen on the control channel but never heard keying up",
+  "radios.flag.clear": "Show every radio again instead of only those this suspect-alias rule flags",
   "radios.seen":
     "Seen registering or affiliating on the control channel, but this radio has never keyed up a transmission",
   "radios.edit": "Edit this radio's unit number, alias, kind and agency",
   "radios.edit.unit": "The apparatus number, which is what links this radio to units in other systems",
-  "radios.edit.alias": "The name shown everywhere in this app for this radio",
+  "radios.edit.alias":
+    "The name shown everywhere in this app for this radio. A name typed here is marked manual: no on-air alias, import or playlist replaces it afterwards. Clear it to let them fill it again",
+  "radios.alias.source.manual": "Typed in or accepted by an operator. No automated source replaces it",
+  "radios.alias.source.talker":
+    "The radio's own talker alias, decoded from its transmissions. Replaces imported, playlist and recorder names",
+  "radios.alias.source.import":
+    "From an imported radio list. Replaced by an on-air alias or a hand-set name; never shown to guests",
+  "radios.alias.source.playlist":
+    "From a recorder playlist imported here. Replaced by an on-air alias or a hand-set name; never shown to guests",
+  "radios.alias.source.recorder":
+    "The name a recorder sent with a call, or one stored before sources were recorded. The weakest claim; never shown to guests",
+  "radios.alias.head7":
+    "Only the first seven characters may be known: the list it came from cuts names there. A longer name that starts with it replaces it",
+  "radios.detail.alias":
+    "The radio's alias, where it came from and when it last changed, and every other name any source has proposed for it. Signed-in readers only",
+  "radios.detail.aliasUse": "Make this the radio's alias, marked manual so no automated source replaces it",
+  "radios.detail.sightings":
+    "Every site this radio was heard at, from its calls and control-channel messages, with its last talkgroup there and how often. A row from an imported list is that list's report, not heard here. Signed-in readers only",
+  "radios.sightings.source.call": "Heard here: calls from this radio recorded at that site",
+  "radios.sightings.source.event":
+    "Heard here: control-channel messages about this radio (registrations, affiliations) decoded at that site",
+  "radios.sightings.source.import":
+    "Reported by an external list, not heard here: an imported radio list said this radio was at that site. It never changes when the radio was last heard",
+  "radios.table.lastSite":
+    "The site where this radio was last heard — never an imported list's report. Signed-in readers only",
+  "radios.table.suggested":
+    "What Keyup suggests for this radio from its alias or id (an agency, a kind, a home system). Nothing is applied until an admin accepts it. Signed-in readers only",
+  "radios.suggested.clear": "Show every radio again instead of only those carrying this suggestion",
+  "radios.suggested.accept": "Accept this suggestion: it becomes the radio's own value",
+  "radios.suggested.reject": "Reject this suggestion: it is cleared and never suggested for this radio again",
   "radios.edit.kind": "Console, mobile or portable — it changes nothing but makes lists readable",
   "radios.edit.agency": "Which agency this radio belongs to",
   "radios.edit.notes": "Your own notes about this radio",
@@ -544,11 +583,31 @@ export const HELP_TEXT = {
   "systems.edit.name":
     "What this system is called. Recorders file calls under it by name, and it has to be unique",
   "systems.edit.trunked":
-    "Whether this is a trunked system. Broadcastify Calls publishes trunked systems only, so a system marked conventional is never uploaded there — the Feed and OpenMHz are unaffected. Left on 'from the protocol' it is worked out from the decoder's own words",
+    "Whether this is a trunked system. A conventional one reaches Broadcastify Calls or OpenMHz only through an export destination of its own below; the Feed is unaffected. Left on 'from the protocol' it is worked out from the decoder's own words",
   "systems.edit.description": "Your own note about who runs this system and what it covers",
   "systems.edit.rrSystemId":
     "RadioReference's own id for this system — the number in its database URL. It decides what the nightly sync pulls; clear it to unmap",
-  "systems.edit.save": "Save the name, description and RadioReference mapping",
+  "systems.edit.sttPromptLead":
+    "Replaces the words 'public safety radio traffic' at the start of the prompt the transcriber is given for this system's calls — for an airband system, something like 'air traffic control radio'. Blank keeps the default",
+  "systems.edit.sttVocabulary":
+    "Words this system's traffic uses that the transcriber should expect, separated by commas or lines. They follow the system's own talkgroup names in its prompt",
+  "systems.edit.sttGlobalVocabulary":
+    "Whether every system's talkgroup names, the unit roster, radio aliases and the site-wide places and extra prompt are added to this system's prompt too. Turn it off for a system that shares nothing with the others, such as an airband system",
+  "systems.edit.sttHotwords":
+    "Terms sent as hotwords with this system's calls, separated by commas or lines. Only a transcription backend with hotwords switched on sends them",
+  "systems.edit.defaultAudioProfile":
+    "The audio profile this system's calls are processed through when their talkgroup has none of its own. A talkgroup's own profile always wins",
+  "systems.edit.destinations":
+    "This system's own Broadcastify Calls account and OpenMHz system. A conventional system is published to either only through one of these; a trunked system uses the global account unless it sets its own. Admin only",
+  "systems.edit.bcfySystemId":
+    "Broadcastify's numeric Calls system id for this system's own account — not keyup's system id. Needs the API key too",
+  "systems.edit.bcfyApiKey":
+    "The Calls API key for that system id. Write-only: it is never shown again, an empty box keeps the stored key, and Clear removes it",
+  "systems.edit.openmhzShortName": "This system's own OpenMHz shortName. Needs the API key too",
+  "systems.edit.openmhzApiKey":
+    "The OpenMHz API key for that shortName. Write-only: it is never shown again, an empty box keeps the stored key, and Clear removes it",
+  "systems.edit.save":
+    "Save the name, description, transcription settings, export destinations and RadioReference mapping",
   "systems.edit.cancel": "Close without saving anything you have changed",
   "systems.merge":
     "Fold this whole system into another — the fix for a mislabeled recorder that created a second copy of one network",
@@ -565,6 +624,8 @@ export const HELP_TEXT = {
 
   /* -------------------------------------------------------------- sites */
   "sites.pick": "Choose which tower site to audit; the number beside it is how many findings it has",
+  "sites.roamers":
+    "Radios heard at this site in the chosen window, by the home system their ids carry: homed here, roaming from another system, or heard by local id only. Calls and control-channel messages only, never imported lists. Signed-in readers only",
   "sites.profile.expand":
     "Open everything known about this site — its identity, control channels, services, band plan, neighbours and traffic — and what it has never told us",
   "sites.profile.services":
@@ -664,6 +725,11 @@ export const HELP_TEXT = {
   "alerts.delete": "Delete this rule permanently",
   "alerts.form.name": "A short name so you can recognize this rule in the list",
   "alerts.form.kind": "What triggers the rule",
+  "alerts.form.pageEntries":
+    "The departments this rule fires for. None ticked fires on any department's page; all-call tones need the switch below",
+  "alerts.form.pageGeneral":
+    "Also fire on general tones — an all-call or alert warble that names no department",
+  "alerts.form.pageTests": "Stay quiet for a page in a pager-test window (Admin → Settings → Pages)",
   "alerts.form.pattern":
     "What to match: a comma-separated keyword list, or one regular expression when the kind is regex",
   "alerts.form.talkgroups": "Restrict the rule to these channels",
@@ -714,6 +780,81 @@ export const HELP_TEXT = {
   "admin.audio.profiles.cancel": "Close the editor without storing anything",
   "admin.tab.agencies":
     "The agencies a talkgroup, radio, unit or person can belong to: the seeded agency list plus the ones added here",
+  "admin.tab.radios":
+    "Radio directory upkeep: importing a radio alias list, the radios whose alias looks wrong, and the alias prefix rules that suggest an agency or kind",
+  "admin.radios.prefix":
+    "Alias prefix rules: an alias that starts with this prefix suggests that agency or kind. Suggestions wait on the Radios page for an admin to accept; nothing is changed by a rule alone",
+  "admin.radios.prefix.prefix": "The start of an alias, like 52- (case and extra spaces ignored)",
+  "admin.tab.tones":
+    "The tone plan: which pager tones mean which department was paged, suggestions learned from transcripts, and re-matching stored calls",
+  "admin.tones.plan":
+    "Each entry names the tones one department's pager answers to. Calls are labelled 'Paged: …' from it, and page alert rules fire on it",
+  "admin.tones.label": "The name the page is shown under, such as Riverbend FD",
+  "admin.tones.kind":
+    "Two-tone: an A tone then a B tone, in that order. Warble: two tones alternating, either order. Single: one long tone",
+  "admin.tones.a": "The first tone in hertz (the lower one of a warble)",
+  "admin.tones.b": "The second tone in hertz; a single tone has none",
+  "admin.tones.tolerance":
+    "How far a recording may drift from the planned tones and still match. A P25 vocoder moves a tone 5-10 Hz; 15 is the default",
+  "admin.tones.role":
+    "Department names who was paged. General is an all-call or alert tone that names nobody; page rules skip it unless asked",
+  "admin.tones.scope": "Limit the entry to one system, for a pair that means another department elsewhere",
+  "admin.tones.talkgroup":
+    "Narrow the entry further to one talkgroup of that system; Any talkgroup clears it",
+  "admin.tones.add": "Add this entry to the tone plan. Calls already stored pick it up on the next re-match",
+  "admin.tones.enabled": "A disabled entry matches nothing until it is turned back on",
+  "admin.tones.delete":
+    "Remove the entry. The calls it matched keep their pages, unnamed, until the next re-match",
+  "admin.tones.count":
+    "Page events this entry matched in the last 30 days — tests left out, a page heard on two channels counted once",
+  "admin.tones.rematch":
+    "Re-read the tones stored on the last 30 days of paged calls against the plan as it is now. No audio is read and no alert fires",
+  "admin.tones.suggestions":
+    "Pairs no entry names, heard at least five times in 30 days, with the unit the dispatcher most often named right after the tones",
+  "admin.tones.accept":
+    "Create a two-tone entry from this suggestion and relabel the calls that carried the pair",
+  "admin.radios.prefix.system": "Apply the rule in one system only, or in every system",
+  "admin.radios.prefix.agency": "The agency an alias with this prefix suggests",
+  "admin.radios.prefix.kind": "The kind of radio an alias with this prefix suggests",
+  "admin.radios.prefix.add": "Add the rule. Every radio's suggestions are re-evaluated straight away",
+  "admin.radios.prefix.delete": "Delete the rule. Suggestions it made are re-evaluated; accepted values stay",
+  "admin.radios.prefix.matching": "Radios whose alias starts with this prefix, whatever they already hold",
+  "admin.radios.prefix.suggested": "Radios currently carrying this rule's suggestion. Click to review them",
+  "admin.radios.prefix.acceptAll": "Accept every suggestion this rule currently makes",
+  "admin.radios.prefix.county":
+    "County-prefixed radio ids (Admin → Settings → Directory): a seven-digit id's leading digits suggest its home P25 system",
+  "admin.radios.prefix.adminOnly": "The alias prefix rules need an admin sign-in",
+  "admin.radios.import":
+    "Import a radio alias list from another monitor: upload it, map its systems, review the dry run, then commit. Imported aliases rank lowest and guests never see them. Never creates a radio or a system",
+  "admin.radios.import.priority":
+    "An imported alias is the lowest-ranked alias: it never replaces an operator's, on-air or recorder alias, and it is never shown to guests — not under on_air_only, not under any guest policy",
+  "admin.radios.import.file":
+    "The list to import: a sighting CSV, a generic radio_id,alias CSV or an sdrtrunk default.xml",
+  "admin.radios.import.format": "How to read the file. Auto decides from its header",
+  "admin.radios.import.origin":
+    "Where the list came from, e.g. external monitor, neighbouring county. Required; shown on the batch and in its report",
+  "admin.radios.import.readSystems":
+    "A quick dry run that only finds the systems the file names, so each can be mapped. Changes nothing",
+  "admin.radios.import.target":
+    "The keyup system this list system's radios belong to, or skip to leave its rows out. A list row never matches a radio in another system",
+  "admin.radios.import.dryRun":
+    "Plan the list against the archive with this map and show the report. Changes nothing; commit is a separate step",
+  "admin.radios.import.commit":
+    "Apply this dry run: aliases as source import (lowest rank), every value kept as a candidate, an external sighting per radio. Last-heard, call counts and radios themselves are never touched",
+  "admin.radios.import.force":
+    "Commit although the same file with the same map is already committed. It changes nothing a second time but records the batch again",
+  "admin.radios.import.revert":
+    "Take this import back: each alias it set is restored only where the radio still holds it, and its candidates and sightings are removed",
+  "admin.radios.import.csv": "Download the dry run's per-row table: one line per list row and radio it names",
+  "admin.radios.import.controlCsv": "Download the control-channel cross-check findings as CSV",
+  "admin.radios.import.view": "Show this batch's report",
+  "admin.radios.import.batches": "Every list uploaded here: dry runs, commits and reverts, newest first",
+  "admin.radios.import.adminOnly": "Radio list imports need an admin sign-in",
+  "admin.radios.suspect":
+    "Radios whose alias may be wrong — cut to seven characters, unreadable, only a number, shared by many radios, a test radio, or named differently on air. Click a count to open those radios",
+  "admin.radios.suspect.system": "Count only one system's radios, or all of them",
+  "admin.radios.suspect.csv": "Download every flagged radio with the rules it trips, for a spreadsheet",
+  "admin.radios.suspect.adminOnly": "The suspect-alias report needs an admin sign-in",
   "admin.agencies.add": "Add an agency the county's dispatch system has no code for",
   "admin.agencies.add.save":
     "Create the agency. It is marked local, so re-seeding the shared list leaves it alone",

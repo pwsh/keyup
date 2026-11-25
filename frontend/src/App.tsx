@@ -82,6 +82,18 @@ export function RequireAdmin({ children }: { children: ReactNode }) {
   return <RequireAuth admin>{children}</RequireAuth>;
 }
 
+/**
+ * The radio directory and the radio pages. Open to a guest only while the deployment's
+ * `guest_radio_visibility` is `public` (the API answers 401 otherwise); a guest who
+ * arrives by a link or a bookmark is sent to sign in, like `RequireAuth`.
+ */
+export function RequireRadioDirectory({ children }: { children: ReactNode }) {
+  const { radioDirectory, isLoading } = useCurrentUser();
+  if (isLoading) return <SkeletonText lines={6} className="p-6" />;
+  if (radioDirectory) return <>{children}</>;
+  return <RequireAuth>{children}</RequireAuth>;
+}
+
 /** The not-found route: a heading and a tab title of its own. */
 function NotFound() {
   useDocumentTitle("Page not found");
@@ -115,8 +127,22 @@ export function App() {
               <Route path="/live" element={<Live />} />
               <Route path="/talkgroups" element={<Talkgroups />} />
               <Route path="/talkgroups/:id" element={<TalkgroupDetail />} />
-              <Route path="/radios" element={<Radios />} />
-              <Route path="/radios/:id" element={<RadioDetail />} />
+              <Route
+                path="/radios"
+                element={
+                  <RequireRadioDirectory>
+                    <Radios />
+                  </RequireRadioDirectory>
+                }
+              />
+              <Route
+                path="/radios/:id"
+                element={
+                  <RequireRadioDirectory>
+                    <RadioDetail />
+                  </RequireRadioDirectory>
+                }
+              />
               <Route
                 path="/units"
                 element={

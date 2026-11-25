@@ -42,6 +42,7 @@ from app.config import Settings, get_settings
 from app.db import SessionLocal
 from app.models import Call, ExportJob, Transcript
 from app.runtime_settings import effective_settings
+from app.services.visibility import redact_call_mapping
 
 log = logging.getLogger("app.exports")
 
@@ -166,8 +167,10 @@ def _iter_rows(session: Session, f: CallFilters, limit: int | None = None) -> It
     if limit:
         stmt = stmt.limit(limit)
     result = session.execute(stmt.execution_options(yield_per=STREAM_CHUNK, stream_results=True))
+    # A guest's export carries what a guest's call list does (app.services.visibility).
+    guest = effective_settings(session) if f.guest_radio else None
     for row in result:
-        yield row._mapping
+        yield row._mapping if guest is None else redact_call_mapping(dict(row._mapping), guest)
 
 
 def stream_csv(f: CallFilters, settings: Settings | None = None) -> Iterator[bytes]:

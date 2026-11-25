@@ -1,7 +1,7 @@
 import { Pause, Play, Radio, Trash2 } from "lucide-react";
 import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
-import { useCalls, useTalkgroups } from "../api/hooks";
+import { useCalls, useCurrentUser, useTalkgroups } from "../api/hooks";
 import { useLiveFeed } from "../api/live";
 import type { Call } from "../api/types";
 import { compareNewestFirst, isOlderCopy } from "../components/calls/liveCalls";
@@ -42,6 +42,7 @@ export function Live() {
   const { filters, patch, query } = useCallFilters();
   const [paused, setPaused] = useState(false);
   const talkgroups = useTalkgroups();
+  const { radioDirectory } = useCurrentUser();
   const live = usePlayerStore((state) => state.live);
   const autoPlayNew = usePlayerStore((state) => state.autoPlayNew);
   const setLive = usePlayerStore((state) => state.setLive);
@@ -396,11 +397,13 @@ export function Live() {
               ))}
             </ul>
           )}
-          <div className="border-t border-line p-3">
-            <Link to="/radios" className="text-xs text-accent-ink hover:underline">
-              Full radio directory
-            </Link>
-          </div>
+          {radioDirectory ? (
+            <div className="border-t border-line p-3">
+              <Link to="/radios" className="text-xs text-accent-ink hover:underline">
+                Full radio directory
+              </Link>
+            </div>
+          ) : null}
         </Card>
       </div>
     </div>

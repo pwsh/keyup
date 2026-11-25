@@ -117,6 +117,10 @@ default) it works for everybody. With it on, the page says the archive is closed
 sign-in page; a browser that blocks third-party cookies will not send a Keyup session from inside another
 site's frame, so a closed archive is in practice not embeddable.
 
+The radio label on each row follows `guest_radio_visibility` (docs/OPERATIONS.md §8): with the default
+`on_air_only` a guest sees the talking radio's unit callsign from the roster, else its on-air ID, never an
+alias typed into the directory, and with `hidden` no radio at all.
+
 ## Size
 
 The page is its own Vite entry (`frontend/embed.html` → `src/embed/`), not a route of the app: it shares

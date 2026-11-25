@@ -31,7 +31,9 @@ from sqlalchemy.orm import Session, aliased
 from app.models import (
     AdjacentSite,
     Call,
+    Radio,
     RadioEvent,
+    RadioSighting,
     RecorderGap,
     RecorderObservation,
     Site,
@@ -41,6 +43,7 @@ from app.models import (
 from app.refile import site_blockers
 from app.schemas import SiteOut
 from app.services import site_profile
+from app.services.sightings import HEARD_SOURCES
 
 log = logging.getLogger("app.services.sites")
 
@@ -49,6 +52,7 @@ __all__ = [
     "MergeRefused",
     "call_counts",
     "forget_call_counts",
+    "forget_site_sightings",
     "merge_sites",
     "site_out",
     "site_outs",
@@ -283,6 +287,89 @@ def _repoint_calls(db: Session, source_id: int, target_id: int, batch_size: int)
     return moved, batches
 
 
+#: the rival row a source-site sighting collides with at the target
+_SIGHTING_RIVAL = """
+    FROM radio_sightings s
+    WHERE s.site_id = :source
+      AND t.site_id = :target
+      AND t.radio_pk = s.radio_pk
+      AND t.source = s.source
+      AND COALESCE(t.site_text, '') = COALESCE(s.site_text, '')
+"""
+
+
+def _fold_sightings(db: Session, source_id: int, target_id: int) -> int:
+    """Fold the source site's sightings that collide with one at the target; return how many.
+
+    The target row keeps its own values where it is the newer sighting, exactly as
+    :func:`app.services.sightings.upsert_sighting` would have folded the two.
+    """
+    params = {"source": source_id, "target": target_id}
+    db.execute(
+        text(
+            """
+            UPDATE radio_sightings t SET
+                first_at = LEAST(t.first_at, s.first_at),
+                last_at = GREATEST(t.last_at, s.last_at),
+                count = t.count + s.count,
+                tgid = CASE WHEN s.last_at > t.last_at THEN COALESCE(s.tgid, t.tgid) ELSE t.tgid END,
+                batch_id = COALESCE(t.batch_id, s.batch_id)
+            """
+            + _SIGHTING_RIVAL
+        ),
+        params,
+    )
+    return int(
+        db.execute(
+            text(
+                "DELETE FROM radio_sightings s WHERE s.site_id = :source AND EXISTS ("
+                "SELECT 1 FROM radio_sightings t WHERE t.site_id = :target AND t.radio_pk = s.radio_pk "
+                "AND t.source = s.source AND COALESCE(t.site_text, '') = COALESCE(s.site_text, ''))"
+            ),
+            params,
+        ).rowcount
+        or 0
+    )
+
+
+def forget_site_sightings(db: Session, site_id: int) -> int:
+    """Clear ``radio_sightings`` off a site that is about to be deleted; return the rows removed.
+
+    A site is deleted only once nothing heard there remains (:func:`app.refile.site_blockers`),
+    so its heard (``call`` / ``event``) rows describe a place that is going and are removed.
+    An ``import`` row keeps the site's *name* it was reported under (``site_text``) and loses
+    the link; one that would then collide with a row the radio already has with no site is
+    dropped first.  Without this the foreign key's ``SET NULL`` could fold two rows into one
+    unique slot and refuse the delete.
+    """
+    removed = int(
+        db.execute(
+            delete(RadioSighting).where(
+                RadioSighting.site_id == site_id, RadioSighting.source.in_(HEARD_SOURCES)
+            )
+        ).rowcount
+        or 0
+    )
+    removed += int(
+        db.execute(
+            text(
+                "DELETE FROM radio_sightings s WHERE s.site_id = :site AND EXISTS ("
+                "SELECT 1 FROM radio_sightings t WHERE t.site_id IS NULL AND t.radio_pk = s.radio_pk "
+                "AND t.source = s.source AND COALESCE(t.site_text, '') = COALESCE(s.site_text, ''))"
+            ),
+            {"site": site_id},
+        ).rowcount
+        or 0
+    )
+    db.execute(
+        update(RadioSighting)
+        .where(RadioSighting.site_id == site_id)
+        .values(site_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    return removed
+
+
 def merge_sites(
     db: Session, source: Site, target: Site, *, batch_size: int = MERGE_BATCH_SIZE
 ) -> dict[str, Any]:
@@ -343,11 +430,22 @@ def merge_sites(
         if dropped:
             moved[f"{label}_dropped"] = dropped
 
+    # ``radio_sightings`` is one rolling row per (radio, source, site, site text): a row the
+    # target already has for the same radio and source is the same fact, so the source's
+    # row is folded into it (first/last widened, counts added, the newer talkgroup kept)
+    # and dropped; the rest move across below.
+    folded = _fold_sightings(db, source_id, target_id)
+    if folded:
+        moved["radio_sightings_folded"] = folded
+
     for label, model, column in (
         ("site_frequencies", SiteFrequency, SiteFrequency.site_id),
         ("adjacent_sites", AdjacentSite, AdjacentSite.site_id),
         ("recorder_observations", RecorderObservation, RecorderObservation.site_id),
+        ("radio_sightings", RadioSighting, RadioSighting.site_id),
         ("radio_events", RadioEvent, RadioEvent.site_id),
+        # The radio's last-heard site; its foreign key would otherwise null it on delete.
+        ("radios_last_site", Radio, Radio.last_site_id),
     ):
         rows = int(
             db.execute(

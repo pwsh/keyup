@@ -32,7 +32,7 @@ export function TalkgroupDetail() {
   const navigate = useNavigate();
   const mode = useTheme();
   const [editing, setEditing] = useState(false);
-  const { canWrite } = useCurrentUser();
+  const { canWrite, radioDirectory } = useCurrentUser();
   const agencyName = useAgencyLabel();
 
   const talkgroup = useTalkgroup(Number.isFinite(talkgroupId) ? talkgroupId : null);
@@ -133,22 +133,24 @@ export function TalkgroupDetail() {
               rows: hourly.map((point) => [hourLabel(point.hour), point.count]),
             }}
           />
-          <BarChart
-            title="Top radios"
-            tip={HELP["talkgroups.detail.topRadios"]}
-            labels={topRadios.map((radio) => radio.label)}
-            values={topRadios.map((radio) => radio.count)}
-            color={seriesColor("radios", mode)}
-            seriesName="Calls"
-            horizontal
-            isLoading={stats.isLoading}
-            isEmpty={topRadios.length === 0}
-            filename={`${detail.alias}-top-radios`}
-            data={{
-              headers: ["Radio", "Calls"],
-              rows: topRadios.map((radio) => [radio.label, radio.count]),
-            }}
-          />
+          {radioDirectory ? (
+            <BarChart
+              title="Top radios"
+              tip={HELP["talkgroups.detail.topRadios"]}
+              labels={topRadios.map((radio) => radio.label)}
+              values={topRadios.map((radio) => radio.count)}
+              color={seriesColor("radios", mode)}
+              seriesName="Calls"
+              horizontal
+              isLoading={stats.isLoading}
+              isEmpty={topRadios.length === 0}
+              filename={`${detail.alias}-top-radios`}
+              data={{
+                headers: ["Radio", "Calls"],
+                rows: topRadios.map((radio) => [radio.label, radio.count]),
+              }}
+            />
+          ) : null}
         </div>
 
         <Card>

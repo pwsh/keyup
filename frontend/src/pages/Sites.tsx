@@ -20,6 +20,7 @@ import { EditSystemDialog } from "../components/sites/EditSystemDialog";
 import { MergeSiteDialog } from "../components/sites/MergeSiteDialog";
 import { MergeSystemDialog } from "../components/sites/MergeSystemDialog";
 import { MessageKindsPanel } from "../components/sites/MessageKindsPanel";
+import { RoamersCard } from "../components/sites/RoamersCard";
 import { SiteFrequenciesPanel } from "../components/sites/SiteFrequenciesPanel";
 import { ServiceChip, SiteProfilePanel } from "../components/sites/SiteProfilePanel";
 import { Button } from "../components/ui/Button";
@@ -551,6 +552,9 @@ export function Sites() {
             <SiteFrequenciesPanel siteId={selected} />
 
             <MessageKindsPanel siteId={selected} />
+
+            {/* Staff-only: who is heard here is presence data (the API answers a guest 401). */}
+            {canWrite && selected !== null ? <RoamersCard siteId={selected} /> : null}
 
             <ChannelAuditPanel
               siteId={selected}

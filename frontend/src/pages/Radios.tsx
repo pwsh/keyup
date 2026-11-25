@@ -1,11 +1,12 @@
-import { ArrowDown, ArrowUp, Pencil, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, Pencil, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import {
   useAgencyLabel,
   useCurrentUser,
   useRadioStatsList,
   useRadios,
+  useSites,
   useSystems,
   useUpdateRadio,
 } from "../api/hooks";
@@ -16,9 +17,14 @@ import {
   type RadioKind,
   type RadioPatch,
   type RadioStat,
+  SUGGESTION_FIELDS,
+  SUSPECT_RULES,
+  type SuggestionField,
+  type SuspectRule,
 } from "../api/types";
 import { Sparkline } from "../components/charts/Sparkline";
 import { AgencySelect } from "../components/directory/AgencySelect";
+import { AliasSourceBadge } from "../components/directory/AliasSourceBadge";
 import { BulkEditRadiosDrawer } from "../components/directory/BulkEditDrawer";
 import { EditRadioDialog } from "../components/directory/EditRadioDialog";
 import { ImportDialog } from "../components/directory/ImportDialog";
@@ -28,6 +34,7 @@ import {
   SelectRowCheckbox,
   toggleInSet,
 } from "../components/directory/SelectionBar";
+import { SuggestionCell } from "../components/directory/SuggestionCell";
 import { PageHeader } from "../components/layout/PageHeader";
 import { Button } from "../components/ui/Button";
 import { inputClass } from "../components/ui/Field";
@@ -64,13 +71,28 @@ const ACTIVITY_OPTIONS = [
   { value: "seen", label: "Seen only" },
 ];
 
-type ColumnKey = SortKey | "select" | "spark" | "top" | "actions" | "alias" | "kind" | "agency" | "system";
+type ColumnKey =
+  | SortKey
+  | "select"
+  | "spark"
+  | "top"
+  | "actions"
+  | "alias"
+  | "kind"
+  | "agency"
+  | "system"
+  | "suggested"
+  | "lastSite";
 
 /** As many radios as `GET /stats/radios` will rank, so a 200-row page is not mostly "—". */
 const STATS_LIMIT = 500;
 
-/** `write` marks a column that is only a control; a read-only viewer never sees it. */
-const COLUMNS: { key: ColumnKey; label: string; help: keyof typeof HELP; write?: true }[] = [
+/**
+ * `write` marks a column that is only a control; a read-only viewer never sees it. `staff`
+ * marks one whose data the API sends a signed-in reader only (P5's last site), hidden the
+ * same way.
+ */
+const COLUMNS: { key: ColumnKey; label: string; help: keyof typeof HELP; write?: true; staff?: true }[] = [
   { key: "select", label: "", help: "app.bulk.selectPage", write: true },
   { key: "unit", label: "Unit", help: "radios.table.unit" },
   { key: "alias", label: "Alias", help: "radios.edit.alias" },
@@ -78,10 +100,12 @@ const COLUMNS: { key: ColumnKey; label: string; help: keyof typeof HELP; write?:
   { key: "system", label: "System", help: "radios.table.system" },
   { key: "kind", label: "Kind", help: "radios.edit.kind" },
   { key: "agency", label: "Agency", help: "radios.edit.agency" },
+  { key: "suggested", label: "Suggested", help: "radios.table.suggested", staff: true },
   { key: "calls", label: "Calls", help: "radios.table.calls" },
   { key: "spark", label: "Last 24h", help: "radios.table.spark" },
   { key: "top", label: "Most used channel", help: "radios.table.topTalkgroup" },
   { key: "lastHeard", label: "Last heard", help: "radios.table.lastHeard" },
+  { key: "lastSite", label: "Last site", help: "radios.table.lastSite", staff: true },
   { key: "actions", label: "", help: "radios.edit", write: true },
 ];
 
@@ -99,7 +123,20 @@ export function Radios() {
   const [importOpen, setImportOpen] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
-  const { canWrite } = useCurrentUser();
+  const { canWrite, isAdmin } = useCurrentUser();
+  // `?flag=<rule>` (from Admin → Radios): only the radios that suspect-alias rule flags,
+  // optionally `&system=<id>`. Staff-only on the server, so a guest's link is ignored.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const askedFlag = searchParams.get("flag");
+  const flag =
+    canWrite && SUSPECT_RULES.includes(askedFlag as SuspectRule) ? (askedFlag as SuspectRule) : null;
+  const flagSystem = flag ? Number(searchParams.get("system")) || undefined : undefined;
+  // `?suggested=<field>` (from Admin → Radios): only radios carrying that suggestion (P4).
+  const askedSuggested = searchParams.get("suggested");
+  const suggested =
+    canWrite && SUGGESTION_FIELDS.includes(askedSuggested as SuggestionField)
+      ? (askedSuggested as SuggestionField)
+      : null;
   const agencyName = useAgencyLabel();
   const update = useUpdateRadio();
   const mode = useTheme();
@@ -118,6 +155,9 @@ export function Radios() {
     q: debouncedQuery || undefined,
     sort: `${descending ? "-" : ""}${API_SORT[sort]}`,
     activity: activity === "all" ? undefined : activity,
+    flag: flag ? [flag] : undefined,
+    suggested: suggested ? [suggested] : undefined,
+    system: flagSystem,
     page,
     page_size: PAGE_SIZE,
   });
@@ -127,6 +167,12 @@ export function Radios() {
   const systemName = useMemo(
     () => new Map((systems.data ?? []).map((system) => [system.id, system.name])),
     [systems.data],
+  );
+  // The last-heard site is staff-only; a guest's rows carry none, so do not fetch the names.
+  const sites = useSites(canWrite);
+  const siteName = useMemo(
+    () => new Map((sites.data ?? []).map((site) => [site.id, site.name])),
+    [sites.data],
   );
   const statsById = useMemo(
     () => new Map((stats.data ?? []).map((stat: RadioStat) => [stat.radio_id, stat])),
@@ -150,7 +196,7 @@ export function Radios() {
     return empty;
   }, [canWrite, rows, stats.isLoading, statsById]);
   const visibleColumns = COLUMNS.filter(
-    (column) => (canWrite || !column.write) && !emptyColumns.has(column.key),
+    (column) => (canWrite || (!column.write && !column.staff)) && !emptyColumns.has(column.key),
   );
   const shows = (key: ColumnKey) => !emptyColumns.has(key);
   const total = radios.data?.total ?? 0;
@@ -164,7 +210,7 @@ export function Radios() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: clear on the query only
   useEffect(() => {
     setPicked(new Set());
-  }, [debouncedQuery, sort, descending, activity, page]);
+  }, [debouncedQuery, sort, descending, activity, page, flag, flagSystem, suggested]);
 
   /** One field at a time; `exclude_unset` makes the server write exactly that column. */
   const patchField = (radio: Radio, patch: RadioPatch) => update.mutateAsync({ id: radio.id, patch });
@@ -176,6 +222,33 @@ export function Radios() {
         description="Every radio the system has seen — heard talking, or just registering on the control channel — which unit it is, and where it spends its time."
         actions={
           <>
+            {flag ? (
+              <Button
+                tip={HELP["radios.flag.clear"]}
+                size="sm"
+                onClick={() => {
+                  setSearchParams({}, { replace: true });
+                  setPage(1);
+                }}
+              >
+                Suspect: {flag}
+                {flagSystem ? ` · ${systemName.get(flagSystem) ?? `system ${flagSystem}`}` : ""}
+                <X size={14} aria-hidden="true" />
+              </Button>
+            ) : null}
+            {suggested ? (
+              <Button
+                tip={HELP["radios.suggested.clear"]}
+                size="sm"
+                onClick={() => {
+                  setSearchParams({}, { replace: true });
+                  setPage(1);
+                }}
+              >
+                Suggested: {suggested.replace("_", " ")}
+                <X size={14} aria-hidden="true" />
+              </Button>
+            ) : null}
             <Select
               value={activity}
               onValueChange={(value) => {
@@ -223,9 +296,13 @@ export function Radios() {
           <EmptyState
             title="No radios match"
             hint={
-              debouncedQuery || activity !== "all"
-                ? "Clear the search box or set Activity back to All to see every radio."
-                : "No radios have been seen yet."
+              flag
+                ? "No radio trips this suspect-alias rule. Clear the filter to see every radio."
+                : suggested
+                  ? "No radio carries this suggestion. Clear the filter to see every radio."
+                  : debouncedQuery || activity !== "all"
+                    ? "Clear the search box or set Activity back to All to see every radio."
+                    : "No radios have been seen yet."
             }
           />
         ) : !tableFits ? (
@@ -376,15 +453,24 @@ export function Radios() {
                     ) : null}
                     {shows("alias") ? (
                       <td className="min-w-40 px-2 py-1.5">
-                        <InlineText
-                          value={radio.alias}
-                          onSave={(next) => patchField(radio, { alias: next })}
-                          label={`Alias for radio ${radio.radio_id}`}
-                          tip={HELP["radios.edit.alias"]}
-                          disabled={!canWrite}
-                          emptyAsNull
-                          className="max-w-48 text-ink-2"
-                        />
+                        {/* The source badge is signed-in only: a guest is never sent it. */}
+                        <div className="flex items-center gap-1.5">
+                          <InlineText
+                            value={radio.alias}
+                            onSave={(next) => patchField(radio, { alias: next })}
+                            label={`Alias for radio ${radio.radio_id}`}
+                            tip={HELP["radios.edit.alias"]}
+                            disabled={!canWrite}
+                            emptyAsNull
+                            className="max-w-48 text-ink-2"
+                          />
+                          {radio.alias ? (
+                            <AliasSourceBadge
+                              source={radio.alias_source}
+                              confidence={radio.alias_confidence}
+                            />
+                          ) : null}
+                        </div>
                       </td>
                     ) : null}
                     {/* The id is the link to the radio's page: it used to be a separate word
@@ -434,6 +520,11 @@ export function Radios() {
                         )}
                       </td>
                     ) : null}
+                    {canWrite ? (
+                      <td className="max-w-56 px-2 py-1.5 text-xs">
+                        <SuggestionCell radio={radio} isAdmin={isAdmin} agencyName={agencyName} />
+                      </td>
+                    ) : null}
                     <td className="px-2 py-1.5 tabular-nums text-ink-2">
                       {silent ? (
                         <span className="inline-flex items-center gap-1.5">
@@ -465,6 +556,20 @@ export function Radios() {
                       </td>
                     ) : null}
                     <td className="px-2 py-1.5 text-xs text-ink-2">{formatRelative(radio.last_seen_at)}</td>
+                    {canWrite ? (
+                      <td className="max-w-40 truncate px-2 py-1.5 text-xs text-ink-2">
+                        {radio.last_site_id === null ? (
+                          "—"
+                        ) : (
+                          <Link to={`/sites?site=${radio.last_site_id}`} className="hover:underline">
+                            {siteName.get(radio.last_site_id) ?? `Site ${radio.last_site_id}`}
+                            {radio.last_tgid !== null ? (
+                              <span className="text-muted"> · TG {radio.last_tgid}</span>
+                            ) : null}
+                          </Link>
+                        )}
+                      </td>
+                    ) : null}
                     {canWrite ? (
                       <td className="px-2 py-1.5 text-right">
                         <Button

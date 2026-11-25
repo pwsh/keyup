@@ -56,6 +56,9 @@ to `true` before the archive is reachable by anyone you would not show every tra
 - Classifying a channel — agency, category and RadioReference service tag: [docs/TALKGROUPS.md](docs/TALKGROUPS.md)
   — what each value means, where agencies come from and how to add one your dispatch center has no code
   for. The same words appear on the app's own Help page; both render `backend/app/vocabulary.py`.
+- Who was paged: [docs/TONE_PAGES.md](docs/TONE_PAGES.md) — a tone plan turns pager tones into
+  "Paged: Riverbend FD", with a filter, `page` alerts that fire before the transcript, twin pages
+  across a P25 talkgroup and a VHF channel counted once, and suggestions learned from transcripts
 - Presence from the control channel: [docs/RADIO_EVENTS.md](docs/RADIO_EVENTS.md) — registration, affiliation and
   data events pushed by the recorder to `POST /api/recorder/events`, folded into `radios` and `radio_affiliations`
   so a radio that is *there* but never keys up stops being invisible; kept 90 days by default, because it is

@@ -5,6 +5,7 @@ Both carry the same event types:
 ``call.new``          a recording has been ingested
 ``call.transcribed``  a transcript landed on a call
 ``call.updated``      somebody edited a call (notes, tags, star, correction)
+``call.paged``        the audio pass matched the call's tones to the tone plan (docs/TONE_PAGES.md)
 ``call.superseded``   reconciliation demoted a call that was primary; the row a live list
                       is showing must go (2026-09-10)
 ``ingest.status``     a heartbeat every ``LIVE_STATUS_SECONDS`` of wall clock, so a quiet
@@ -35,6 +36,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import Annotated, Any
 
 import orjson
@@ -43,7 +45,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.filters import CallFilters, Filters, filters_from_mapping
+from app.api.filters import CallFilters, Filters, filters_from_mapping, for_guest
 from app.auth import allowed_hosts, authenticate, host_of
 from app.config import get_settings
 from app.db import ReleasedSession, SessionLocal, get_session
@@ -56,7 +58,7 @@ router = APIRouter(tags=["live"])
 DbSession = Annotated[Session, Depends(get_session)]
 
 #: Events whose payload names a call and which therefore get a `call` object attached.
-CALL_EVENTS = {"call.new", "call.transcribed", "call.updated"}
+CALL_EVENTS = {"call.new", "call.transcribed", "call.updated", "call.paged"}
 
 #: The one call event that carries *no* call object.  A superseded row has just been marked
 #: ``duplicate_of`` the winner, so it no longer satisfies any subscriber's filter (the call
@@ -82,7 +84,18 @@ _render_cache: OrderedDict[RenderKey, tuple[float, dict[str, Any] | None]] = Ord
 
 
 def _guest_filters(f: CallFilters, *, is_guest: bool) -> CallFilters:
-    return f.replace(guest_view=True) if is_guest else f
+    """A guest's frame: hidden talkgroups out and radio identities per policy (P6).
+
+    A radio or unit filter from a guest raises the same 401 the REST routes answer, which
+    the receiver turns into an ``error`` frame.
+    """
+    if not is_guest:
+        return f
+    session = SessionLocal()
+    try:
+        return for_guest(f, session)
+    finally:
+        session.close()
 
 
 def _socket_is_guest(websocket: WebSocket) -> bool:
@@ -345,7 +358,9 @@ async def live_socket(websocket: WebSocket, _released: ReleasedSession = None) -
                     if not isinstance(payload, dict):
                         raise TypeError("a filter frame is a JSON object")
                     parsed = await run_in_threadpool(filters_from_mapping, payload)
-                    state["filter"] = _guest_filters(parsed, is_guest=is_guest)
+                    state["filter"] = await run_in_threadpool(
+                        partial(_guest_filters, parsed, is_guest=is_guest)
+                    )
                     frame = {
                         "type": "filter.ok",
                         "filter": state["filter"].echo(),

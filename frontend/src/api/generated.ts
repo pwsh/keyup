@@ -53,7 +53,7 @@ export interface paths {
     };
     /**
      * The current session
-     * @description Answers 200 for anonymous callers too, with `user: null` — the SPA uses it to decide whether to show the editing controls. `auth_required_read` reports whether reading this deployment needs an account at all.
+     * @description Answers 200 for anonymous callers too, with `user: null` — the SPA uses it to decide whether to show the editing controls. `auth_required_read` reports whether reading this deployment needs an account at all, and `radio_visibility` what this caller is shown of the radios (the radio pages are hidden unless it is `public`).
      */
     get: operations["me_api_auth_me_get"];
     put?: never;
@@ -379,7 +379,7 @@ export interface paths {
     };
     /**
      * Prefix suggestions for the search box
-     * @description Talkgroup aliases, roster units and personnel, radio unit ids and aliases, and user tags matching `q`, busiest first. Each carries its `kind`, so the search box can say what it is offering. With `fuzzy=true`, any room left under `limit` is filled with aliases, callsigns and names *spelled like* `q` (pg_trgm word similarity), marked `fuzzy`.
+     * @description Talkgroup aliases, roster units and personnel, radio unit ids and aliases, and user tags matching `q`, busiest first. Under `guest_radio_visibility=on_air_only` a guest is offered talkgroups, tags, unit callsigns and personnel names (no stored radio aliases, no ranks); under `hidden`, talkgroups and tags only. Each carries its `kind`, so the search box can say what it is offering. With `fuzzy=true`, any room left under `limit` is filled with aliases, callsigns and names *spelled like* `q` (pg_trgm word similarity), marked `fuzzy`.
      */
     get: operations["suggest_api_search_suggest_get"];
     put?: never;
@@ -447,7 +447,7 @@ export interface paths {
     put?: never;
     /**
      * Import an sdrtrunk playlist or a CSV
-     * @description Reads an sdrtrunk `default.xml` (`<alias name group color><id type="talkgroup" value/></alias>`) or a CSV and writes aliases, groups, categories, RadioReference service tags, agency codes and colors onto `talkgroups` and `radios`. Unlike ingest, the importer **overwrites** aliases: importing a playlist is an explicit act, and the playlist is the recorder operator's own naming. Send the file as multipart `file=@default.xml` or a JSON body `{"content": "…", "format": "xml"}`.
+     * @description Reads an sdrtrunk `default.xml` (`<alias name group color><id type="talkgroup" value/></alias>`) or a CSV and writes aliases, groups, categories, RadioReference service tags, agency codes and colors onto `talkgroups` and `radios`. Unlike ingest, the importer **overwrites** talkgroup aliases: importing a playlist is an explicit act, and the playlist is the recorder operator's own naming. A radio's alias is replaced only when the alias rule allows (docs/TALKGROUPS.md): never one an operator set by hand (counted in `kept_manual`) or the radio's own on-air alias. A radio this archive has never heard is never created: it is counted in `radios_not_heard` and skipped. Send the file as multipart `file=@default.xml` or a JSON body `{"content": "…", "format": "xml"}`.
      */
     post: operations["import_talkgroups_api_talkgroups_import_post"];
     delete?: never;
@@ -467,7 +467,7 @@ export interface paths {
     put?: never;
     /**
      * Import radio aliases from a playlist or CSV
-     * @description The same importer as `/talkgroups/import`; radio ids in the playlist become `radios` rows.
+     * @description The same importer as `/talkgroups/import`; radio ids in the playlist name existing `radios` rows. A radio id this archive has never heard is never created: it is counted in `radios_not_heard` and skipped. A radio alias set by hand is never replaced (`kept_manual`); the playlist's name is kept as a candidate on the radio's page.
      */
     post: operations["import_radios_api_radios_import_post"];
     delete?: never;
@@ -576,6 +576,46 @@ export interface paths {
      * @description `unit_id` is the field that matters: it is the apparatus id (`E1`, `A21`) that lets `GET /calls?unit=E1` find this radio's traffic from the unit a CAD system names.
      */
     patch: operations["patch_radio_api_radios__radio_id__patch"];
+    trace?: never;
+  };
+  "/api/radios/{radio_id}/aliases": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Every alias proposed for a radio
+     * @description One row per source and value — an operator's entry, the radio's own on-air alias, an imported list, a recorder playlist, a recorder — newest sighting first, whether or not it is the alias the radio carries. Signed-in readers only.
+     */
+    get: operations["radio_aliases_api_radios__radio_id__aliases_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/radios/{radio_id}/aliases/accept": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Use one of a radio's proposed aliases
+     * @description Makes `value` — one of the radio's candidates (`GET /radios/{id}/aliases`) — its alias, as if typed in: source `manual`, so no automated source replaces it afterwards.
+     */
+    post: operations["accept_radio_alias_api_radios__radio_id__aliases_accept_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   "/api/radios/bulk": {
@@ -925,6 +965,26 @@ export interface paths {
      *     `service_tags` are RadioReference's own vocabulary in RR's spelling, each mapped to the coarser local `category` the UI colours and filters by; `categories` carries the reverse of that mapping so either table can be read on its own.
      */
     get: operations["directory_vocabulary_api_directory_vocabulary_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/roster": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Unit callsigns and personnel names
+     * @description The roster by name only: each unit's callsign and name, each person's name, sorted. `q` matches those names. Open to a guest unless `guest_radio_visibility` is `hidden`; the full records (`/units`, `/personnel`) need a sign-in.
+     */
+    get: operations["roster_names_api_roster_get"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1446,6 +1506,46 @@ export interface paths {
     patch: operations["patch_site_message_kind_api_admin_sites__site_id__message_kinds__mfid___opcode__patch"];
     trace?: never;
   };
+  "/api/radios/{radio_id}/sightings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Where a radio was heard
+     * @description One row per site and source, newest first: `call` and `event` rows are calls and control-channel messages the archive heard, with the site, the talkgroup of the newest one, when it was first and last heard there and how many times; an `import` row is an imported list's report that the radio was at a site — *not heard here* — with the batch that reported it. Signed-in readers only, under every guest policy.
+     */
+    get: operations["radio_sightings_api_radios__radio_id__sightings_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/sites/{site_id}/roamers": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Radios from other systems heard at a site
+     * @description Every radio heard at the site (calls and control-channel events) in the last `days`, counted by the home system its id carries: `home` (the site's own system), `local` (heard only in the plain form, home unknown) and `roaming` (homed elsewhere), with the roaming radios listed, most recent first. Imported lists' reports are not counted: nobody here heard them. Signed-in readers only, under every guest policy.
+     */
+    get: operations["site_roamers_api_sites__site_id__roamers_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/stats/overview": {
     parameters: {
       query?: never;
@@ -1515,7 +1615,7 @@ export interface paths {
     };
     /**
      * Per-radio volume
-     * @description The same shape as `/stats/talkgroups`, plus each radio's busiest channel.
+     * @description The same shape as `/stats/talkgroups`, plus each radio's busiest channel. Empty for a guest unless `guest_radio_visibility` is `public`.
      */
     get: operations["radios_api_stats_radios_get"];
     put?: never;
@@ -2960,6 +3060,240 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/admin/radios/import": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List radio alias list imports (admin) */
+    get: operations["list_imports_api_admin_radios_import_get"];
+    put?: never;
+    /**
+     * Dry-run a radio alias list (admin)
+     * @description Uploads a radio alias list and plans it against the archive **without changing anything**: the plan is stored as an import batch with status `dry_run` and its report is returned. Commit is a separate step.
+     *
+     *     Formats (`format=auto` detects them): the sighting CSV `Date,System,Site,Name,RadioID,Alias,Talkgroup,WACN,NETSYS,NAC,CNTRL,FREQ` (WACN, NETSYS and NAC hexadecimal), a generic CSV `radio_id,alias[,system,wacn,home_system,agency_code,unit_id,kind,last_heard,site,tgid]`, or an sdrtrunk `default.xml`.
+     *
+     *     `system_map` is required: a JSON object or `NAME=TARGET` pairs mapping each system the list names to a keyup system name, or to `skip`; `*` maps rows that name no system. An unmapped name rejects its rows; a record never matches outside its mapped system. A radio this archive has never heard is reported as `not_heard` and is never created. `origin` is a free-text note of where the list came from. The per-row table is at `GET /api/admin/radios/import/{id}/report.csv`.
+     */
+    post: operations["dry_run_import_api_admin_radios_import_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/import/{batch_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** One radio alias list import and its report (admin) */
+    get: operations["get_import_api_admin_radios_import__batch_id__get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/import/{batch_id}/report.csv": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * An import's per-row report as CSV (admin)
+     * @description One line per list row and radio it names: `line_no,system,radio_id,alias,confidence,status,reason,radio_pk,current_alias,current_source,outcome,outcome_reason,site,site_known,tgid,tgid_known,last_heard`.
+     */
+    get: operations["import_report_csv_api_admin_radios_import__batch_id__report_csv_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/import/{batch_id}/commit": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Commit a reviewed radio alias list dry run (admin)
+     * @description Applies a `dry_run` batch. The stored list is planned again against the archive as it is now; if that plan differs materially from the reviewed report (any report line's status, radio or alias outcome) nothing is written and the answer is `409` with the differences under `drift` — run a new dry run. Aliases go through the alias rule as source `import` (never over an operator's alias; never guest-visible), every value is kept as a candidate, and each radio gets an external sighting (`radio_sightings`, source `import`); a radio's last-heard columns and call count are never touched and no radio is created.
+     *
+     *     The radios are applied a chunk at a time, one transaction each, so the live feed never waits on more than one chunk; `progress` shows how far it got. A commit that stops part way (a restart, or a `409` drift because a radio changed under it) is continued by committing again — the rest is re-checked against the reviewed report first — or taken back with revert.
+     *
+     *     `409` too when the batch is not a dry run, or when the same file with the same system map and options is already committed (`duplicate_of`) — pass `force=true` to commit it again anyway (`force` never overrides drift).
+     */
+    post: operations["commit_import_api_admin_radios_import__batch_id__commit_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/import/{batch_id}/revert": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Revert a committed radio alias list import (admin)
+     * @description Takes a `committed` batch back: each alias it set is restored to its earlier value only where the radio still holds the batch's value (a later manual edit, on-air promotion or another import is kept); its share of alias candidates and external sightings is removed, while rows another committed batch also reported keep that batch's evidence. The batch is marked `reverted`. A commit that stopped part way can be reverted too. Runs a chunk of radios per transaction like commit; one that stops part way is continued by reverting again. `409` when the batch is not committed.
+     */
+    post: operations["revert_import_api_admin_radios_import__batch_id__revert_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/suspect-aliases": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Radios whose alias looks wrong (admin)
+     * @description Computed on demand over every radio, read-only. Rules: `head7`, `corrupt_chars`, `numeric_only`, `equals_radio_id`, `shared_alias`, `county_prefix_mismatch`, `test_keyword`, `conflicting_talker` (docs/TALKGROUPS.md). `rules` counts each rule for the `system` filter; `items` are the radios flagged by `rule` (any rule when omitted), sorted by id. `county_prefix_mismatch` runs only with the county-prefix convention on.
+     */
+    get: operations["suspect_aliases_api_admin_radios_suspect_aliases_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/suspect-aliases.csv": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * The suspect-alias report as CSV (admin)
+     * @description Every flagged radio (no paging), one line each: `radio_pk,system_id,system,radio_id,wacn,home_system_id,alias,alias_source,alias_confidence,call_count,last_seen_at,rules,details`. `rules` is `;`-separated. Same `rule` and `system` filters as the JSON report.
+     */
+    get: operations["suspect_aliases_csv_api_admin_radios_suspect_aliases_csv_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/prefix-rules": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Alias prefix rules with live counts (admin)
+     * @description Every rule, oldest first, with `matching` (radios whose alias starts with the prefix in the rule's scope) and `suggested` (radios whose current suggestion cites the rule); the county-prefix convention's state; and how many radios carry a suggestion per field.
+     */
+    get: operations["list_prefix_rules_api_admin_radios_prefix_rules_get"];
+    put?: never;
+    /**
+     * Add an alias prefix rule (admin)
+     * @description `prefix` is compared with the start of each alias (trimmed, spaces collapsed, case ignored). One rule per prefix and scope (`409` otherwise). Every radio's suggestions are re-evaluated before the rule is returned; nothing but suggestions changes.
+     */
+    post: operations["create_prefix_rule_api_admin_radios_prefix_rules_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/prefix-rules/{rule_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Delete an alias prefix rule (admin)
+     * @description The suggestions it made are re-evaluated (another rule may now decide them, or none). Values already accepted stay: they are the radio's own now.
+     */
+    delete: operations["delete_prefix_rule_api_admin_radios_prefix_rules__rule_id__delete"];
+    options?: never;
+    head?: never;
+    /**
+     * Change an alias prefix rule (admin)
+     * @description Only the fields sent change; the result must still suggest an agency or a kind.
+     */
+    patch: operations["patch_prefix_rule_api_admin_radios_prefix_rules__rule_id__patch"];
+    trace?: never;
+  };
+  "/api/admin/radios/suggestions/accept": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Accept radio suggestions (admin)
+     * @description Writes each selected suggestion into the radio's own column (`agency_code`, `kind`, `home_system_id`) and clears it. A home system is not accepted where that radio id is already filed with that home system on another row (`skipped`: merge the two).
+     */
+    post: operations["accept_suggestions_api_admin_radios_suggestions_accept_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/admin/radios/suggestions/reject": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reject radio suggestions (admin)
+     * @description Clears each selected suggestion and remembers it (`suggestion_meta.rejected`): the same value is never suggested for that field of that radio again.
+     */
+    post: operations["reject_suggestions_api_admin_radios_suggestions_reject_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/admin/agencies": {
     parameters: {
       query?: never;
@@ -3366,6 +3700,111 @@ export interface paths {
     get: operations["status_activity_api_status_activity_get"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/tone-plan": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * The tone plan
+     * @description Every tone-plan entry — which tones mean which department (or all-call tone) was paged — with how many page events each matched in the last 30 days (tests excluded, a page heard on two channels counted once). Ordered by label. `notes` and `source` are the operator's own bookkeeping and come back null unless the caller is an admin.
+     */
+    get: operations["list_entries_api_tone_plan_get"];
+    put?: never;
+    /**
+     * Add a tone-plan entry (admin)
+     * @description `two_tone` is an ordered A/B pair, `warble` two tones alternating in either order, `single` one long tone (no `b_hz`). `tolerance_hz` defaults to 15. Calls already stored are not re-read until `POST /api/tone-plan/rematch` (or `keyup pages rematch`).
+     */
+    post: operations["create_entry_api_tone_plan_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/tone-plan/{entry_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Delete a tone-plan entry (admin)
+     * @description The calls it matched keep their page rows, now unnamed, until the next re-match.
+     */
+    delete: operations["delete_entry_api_tone_plan__entry_id__delete"];
+    options?: never;
+    head?: never;
+    /** Edit a tone-plan entry (admin) */
+    patch: operations["patch_entry_api_tone_plan__entry_id__patch"];
+    trace?: never;
+  };
+  "/api/tone-plan/rematch": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Re-match recent calls against the tone plan (admin)
+     * @description Re-runs the matcher over every toned call of the last `days` (default 30, at most 31) from the tones stored on it — no audio is read, and no alert fires. One rematch runs at a time: a second request while one is going is refused with 409. For a longer range use `keyup pages rematch --since`.
+     */
+    post: operations["rematch_api_tone_plan_rematch_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/tone-plan/suggestions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Suggested entries from transcripts (admin)
+     * @description Two-tone pairs no enabled entry names, heard at least `min_count` times in the last `days`, each with the unit the dispatcher most often named right after the tones (the first phrase ending in Fire, FD, Ambulance, EMS, Rescue or Department) and that name's share among the transcripts that named one. Low-confidence suggestions are listed too; sorted by how often the pair was heard.
+     */
+    get: operations["suggestions_api_tone_plan_suggestions_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/tone-plan/suggestions/accept": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Accept a suggestion as a tone-plan entry (admin)
+     * @description Creates a `two_tone` entry with `source='suggested'` and re-matches the calls that carried an unnamed pair within its tolerance, so they read the new label at once.
+     */
+    post: operations["accept_suggestion_api_tone_plan_suggestions_accept_post"];
     delete?: never;
     options?: never;
     head?: never;
@@ -3993,7 +4432,8 @@ export interface components {
         | "exemplar_changed"
         | "disk_low"
         | "health"
-        | "emergency";
+        | "emergency"
+        | "page";
       /** Pattern */
       pattern?: string | null;
       /** Filters */
@@ -4037,7 +4477,8 @@ export interface components {
         | "exemplar_changed"
         | "disk_low"
         | "health"
-        | "emergency";
+        | "emergency"
+        | "page";
       /** Pattern */
       pattern?: string | null;
       /** Filters */
@@ -4080,6 +4521,49 @@ export interface components {
       created_by?: string | null;
       /** Created At */
       created_at?: string | null;
+    };
+    /**
+     * AliasAcceptIn
+     * @description ``POST /radios/{id}/aliases/accept``: which candidate to make the radio's alias.
+     */
+    AliasAcceptIn: {
+      /**
+       * Value
+       * @description A candidate's `value`, exactly as listed
+       */
+      value: string;
+    };
+    /**
+     * AliasCandidateOut
+     * @description One alias proposed for a radio by one source (``radio_alias_candidates``).
+     */
+    AliasCandidateOut: {
+      /** Id */
+      id: number;
+      /**
+       * Source
+       * @enum {string}
+       */
+      source: "manual" | "talker" | "import" | "playlist" | "recorder";
+      /** Value */
+      value: string;
+      /**
+       * Confidence
+       * @default unknown
+       * @enum {string}
+       */
+      confidence?: "full" | "head7" | "unknown";
+      /** First Seen At */
+      first_seen_at?: string | null;
+      /** Last Seen At */
+      last_seen_at?: string | null;
+      /**
+       * Sightings
+       * @default 0
+       */
+      sightings?: number;
+      /** Batch Id */
+      batch_id?: number | null;
     };
     /** ApiTokenCreated */
     ApiTokenCreated: {
@@ -4796,6 +5280,27 @@ export interface components {
       /** Priority */
       priority?: string | null;
     };
+    /** Body_dry_run_import_api_admin_radios_import_post */
+    Body_dry_run_import_api_admin_radios_import_post: {
+      /** File */
+      file: string;
+      /**
+       * System Map
+       * @description JSON object or NAME=TARGET pairs
+       */
+      system_map: string;
+      /**
+       * Origin
+       * @description Where the list came from
+       */
+      origin?: string | null;
+      /**
+       * Format
+       * @description auto, sighting_csv, generic_csv or sdrtrunk_xml
+       * @default auto
+       */
+      format?: string;
+    };
     /** Body_import_export_api_admin_bcfy_stats_import_post */
     Body_import_export_api_admin_bcfy_stats_import_post: {
       /** File */
@@ -5282,6 +5787,11 @@ export interface components {
        */
       starred?: boolean;
       /**
+       * Pages
+       * @description Who was paged: the call's tones matched against the tone plan, in order (docs/TONE_PAGES.md). Filter with `?paged=true` or `?paged_entry=<id>`.
+       */
+      pages?: components["schemas"]["CallPageOut"][];
+      /**
        * Audio Url
        * @description Relative URL of the MP3
        * @example /api/calls/42/audio
@@ -5296,6 +5806,10 @@ export interface components {
       talkgroup?: components["schemas"]["TalkgroupOut"] | null;
       radio?: components["schemas"]["RadioOut"] | null;
       target_radio?: components["schemas"]["RadioOut"] | null;
+      /** @description The unit the roster says holds the talking radio now (callsign and name). Shown to a guest unless `guest_radio_visibility` is `hidden`. */
+      radio_unit?: components["schemas"]["UnitRef"] | null;
+      /** @description The person the roster says holds the talking radio now (name). Shown to a guest unless `guest_radio_visibility` is `hidden`. */
+      radio_person?: components["schemas"]["PersonRef"] | null;
       patch?: components["schemas"]["PatchOut"] | null;
       /**
        * Sources
@@ -5320,6 +5834,11 @@ export interface components {
       conversation?: components["schemas"]["ConversationOut"] | null;
       /** Conversation Call Ids */
       conversation_call_ids?: number[];
+      /**
+       * Page Twins
+       * @description Other channels the same page was heard on (one page event, linked by time and tones)
+       */
+      page_twins?: components["schemas"]["PageTwinOut"][];
       /** Links */
       links?: components["schemas"]["ExternalLinkOut"][];
       /**
@@ -5580,6 +6099,11 @@ export interface components {
        */
       starred?: boolean;
       /**
+       * Pages
+       * @description Who was paged: the call's tones matched against the tone plan, in order (docs/TONE_PAGES.md). Filter with `?paged=true` or `?paged_entry=<id>`.
+       */
+      pages?: components["schemas"]["CallPageOut"][];
+      /**
        * Audio Url
        * @description Relative URL of the MP3
        * @example /api/calls/42/audio
@@ -5589,6 +6113,58 @@ export interface components {
       ingested_at?: string | null;
       /** Updated At */
       updated_at?: string | null;
+    };
+    /**
+     * CallPageOut
+     * @description One page heard in a call: the tone-plan entry its tones matched (docs/TONE_PAGES.md).
+     */
+    CallPageOut: {
+      /**
+       * Entry Id
+       * @description The tone-plan entry; null for a pair no entry names yet
+       */
+      entry_id?: number | null;
+      /**
+       * Label
+       * @example Riverbend FD
+       */
+      label?: string | null;
+      /**
+       * Role
+       * @description `department`, or `general` for an all-call/alert tone that names nobody
+       */
+      role?: ("department" | "general") | null;
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "two_tone" | "warble" | "single";
+      /**
+       * Start S
+       * @description Seconds into the recording the page starts
+       */
+      start_s: number;
+      /**
+       * A Hz
+       * @description Measured A tone (the low tone of a warble)
+       */
+      a_hz: number;
+      /**
+       * B Hz
+       * @description Measured B tone; null for a single tone
+       */
+      b_hz?: number | null;
+      /**
+       * Is Test
+       * @description A scheduled pager test: inside a test window, or the transcript said so
+       * @default false
+       */
+      is_test?: boolean;
+      /**
+       * Event Id
+       * @description Shared by the copies of one page heard on several channels (a P25 talkgroup and a VHF channel carrying the same dispatch); count events, not rows
+       */
+      event_id?: number | null;
     };
     /**
      * CallPatch
@@ -5967,6 +6543,24 @@ export interface components {
        * @description Free space on the spool's filesystem
        */
       disk_free_bytes?: number | null;
+    };
+    /** CountyPrefixStatus */
+    CountyPrefixStatus: {
+      /**
+       * Enabled
+       * @description Setting `radio_id_county_prefix_enabled`
+       */
+      enabled: boolean;
+      /**
+       * Digits
+       * @description Setting `radio_id_county_prefix_digits`
+       */
+      digits: number;
+      /**
+       * Suggested
+       * @description Radios carrying a home-system suggestion from the convention
+       */
+      suggested: number;
     };
     /**
      * DailyPoint
@@ -6590,6 +7184,38 @@ export interface components {
        * @description Every system Broadcastify **Calls** may publish — the trunked ones (`systems.is_trunked`). An empty list means the Calls uploader has nothing it could ever send, whatever its switch says, and the page offers the switch disabled rather than letting it be turned on against a conventional archive.
        */
       trunked_systems?: components["schemas"]["TrunkedSystem"][];
+      /**
+       * Export Systems
+       * @description Every system, with whether it is trunked and whether it carries a destination of its own per service. Calls and OpenMHz can publish a trunked system, or a conventional one with its own destination; the live Feed can stream any.
+       */
+      export_systems?: components["schemas"]["ExportSystem"][];
+    };
+    /**
+     * ExportSystem
+     * @description One system and what each export service could do with it, for the Exports pickers.
+     */
+    ExportSystem: {
+      /** Id */
+      id: number;
+      /** Name */
+      name: string;
+      /**
+       * Trunked
+       * @description `systems.is_trunked`
+       */
+      trunked: boolean;
+      /**
+       * Bcfy Destination
+       * @description The system carries its own Broadcastify Calls account
+       * @default false
+       */
+      bcfy_destination?: boolean;
+      /**
+       * Openmhz Destination
+       * @description The system carries its own OpenMHz destination
+       * @default false
+       */
+      openmhz_destination?: boolean;
     };
     /**
      * ExportTestRequest
@@ -7263,6 +7889,127 @@ export interface components {
       error?: string | null;
     };
     /**
+     * ImportBatchDetail
+     * @description A batch with its dry-run report (the per-row table is at `…/report.csv`).
+     */
+    ImportBatchDetail: {
+      /** Id */
+      id: number;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Created By */
+      created_by?: string | null;
+      /**
+       * Origin
+       * @description Where the list came from, as the uploader wrote it
+       */
+      origin?: string | null;
+      /**
+       * Source Format
+       * @description `sighting_csv`, `generic_csv` or `sdrtrunk_xml`
+       */
+      source_format: string;
+      /** Filename */
+      filename?: string | null;
+      /** Sha256 */
+      sha256: string;
+      /** System Map */
+      system_map: {
+        [key: string]: string;
+      };
+      /** Options */
+      options?: {
+        [key: string]: unknown;
+      };
+      /**
+       * Status
+       * @description `dry_run`, `committed` or `reverted`
+       */
+      status: string;
+      /** Rows */
+      rows: number;
+      /** Committed At */
+      committed_at?: string | null;
+      /** Reverted At */
+      reverted_at?: string | null;
+      /**
+       * Progress
+       * @description Set while a commit or revert is under way or stopped part way: `state` (`committing` — `status` is still `dry_run` — or `reverting`), `radios_done`, `radios_total`, `chunks`. Commit (or revert) again to continue it.
+       */
+      progress?: {
+        [key: string]: unknown;
+      } | null;
+      /** Report */
+      report?: {
+        [key: string]: unknown;
+      } | null;
+    };
+    /**
+     * ImportBatchOut
+     * @description One radio list import, without its report.
+     */
+    ImportBatchOut: {
+      /** Id */
+      id: number;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Created By */
+      created_by?: string | null;
+      /**
+       * Origin
+       * @description Where the list came from, as the uploader wrote it
+       */
+      origin?: string | null;
+      /**
+       * Source Format
+       * @description `sighting_csv`, `generic_csv` or `sdrtrunk_xml`
+       */
+      source_format: string;
+      /** Filename */
+      filename?: string | null;
+      /** Sha256 */
+      sha256: string;
+      /** System Map */
+      system_map: {
+        [key: string]: string;
+      };
+      /** Options */
+      options?: {
+        [key: string]: unknown;
+      };
+      /**
+       * Status
+       * @description `dry_run`, `committed` or `reverted`
+       */
+      status: string;
+      /** Rows */
+      rows: number;
+      /** Committed At */
+      committed_at?: string | null;
+      /** Reverted At */
+      reverted_at?: string | null;
+      /**
+       * Progress
+       * @description Set while a commit or revert is under way or stopped part way: `state` (`committing` — `status` is still `dry_run` — or `reverting`), `radios_done`, `radios_total`, `chunks`. Commit (or revert) again to continue it.
+       */
+      progress?: {
+        [key: string]: unknown;
+      } | null;
+    };
+    /** ImportBatchPage */
+    ImportBatchPage: {
+      /** Items */
+      items: components["schemas"]["ImportBatchOut"][];
+      /** Total */
+      total: number;
+    };
+    /**
      * ImportReport
      * @description What one dashboard CSV import parsed, wrote and refused.
      */
@@ -7343,6 +8090,18 @@ export interface components {
        * @default 0
        */
       skipped_agency_codes?: number;
+      /**
+       * Kept Manual
+       * @description Radios whose alias an operator set by hand: a playlist never replaces it. The playlist's name is kept as a candidate on the radio's page (`GET /radios/{id}/aliases`).
+       * @default 0
+       */
+      kept_manual?: number;
+      /**
+       * Radios Not Heard
+       * @description Distinct radio ids the playlist names that this archive has never heard on the system. They are skipped: a playlist import never creates a radio. `created` counts talkgroups only.
+       * @default 0
+       */
+      radios_not_heard?: number;
     };
     /** IngestFileOut */
     IngestFileOut: {
@@ -7716,6 +8475,18 @@ export interface components {
        * @description False while reads are open to anonymous visitors
        */
       auth_required_read: boolean;
+      /**
+       * Radio Visibility
+       * @description What this caller is shown of the radios: `public` for any signed-in caller, otherwise the deployment's `guest_radio_visibility`. Anything but `public` means the radio directory and the radio pages answer 401.
+       * @default public
+       * @enum {string}
+       */
+      radio_visibility?: "public" | "on_air_only" | "hidden";
+      /**
+       * Guest Radio Visibility
+       * @description The deployment's `guest_radio_visibility`: what a guest is shown, whoever asks
+       */
+      guest_radio_visibility?: ("public" | "on_air_only" | "hidden") | null;
     };
     /**
      * MessageMixEntry
@@ -8056,6 +8827,32 @@ export interface components {
       calls?: number;
       /** Last Seen */
       last_seen?: string | null;
+    };
+    /**
+     * PageTwinOut
+     * @description Another channel the same page was heard on.
+     */
+    PageTwinOut: {
+      /**
+       * Id
+       * @description The twin call's id
+       */
+      id: number;
+      /**
+       * Started At
+       * Format: date-time
+       */
+      started_at: string;
+      /** System Id */
+      system_id: number;
+      /** System Name */
+      system_name?: string | null;
+      /** Talkgroup Id */
+      talkgroup_id?: number | null;
+      /** Tgid */
+      tgid?: number | null;
+      /** Talkgroup Alias */
+      talkgroup_alias?: string | null;
     };
     /** Page[CallOut] */
     Page_CallOut_: {
@@ -8649,6 +9446,100 @@ export interface components {
       name: string;
     };
     /**
+     * PrefixRuleIn
+     * @description A new alias prefix rule: at least one of `agency_code` and `kind`.
+     */
+    PrefixRuleIn: {
+      /**
+       * Prefix
+       * @description Alias prefix, e.g. `52-` (case ignored)
+       */
+      prefix: string;
+      /**
+       * System Id
+       * @description Only this system's radios; null: every system
+       */
+      system_id?: number | null;
+      /**
+       * Agency Code
+       * @description The agency to suggest (an agency code)
+       */
+      agency_code?: string | null;
+      /**
+       * Kind
+       * @description The kind to suggest
+       */
+      kind?: ("console" | "portable" | "mobile") | null;
+      /** Notes */
+      notes?: string | null;
+    };
+    /** PrefixRuleList */
+    PrefixRuleList: {
+      /** Items */
+      items: components["schemas"]["PrefixRuleOut"][];
+      county_prefix: components["schemas"]["CountyPrefixStatus"];
+      /**
+       * Suggested
+       * @description Radios carrying a suggestion, per field
+       */
+      suggested: {
+        [key: string]: number;
+      };
+    };
+    /**
+     * PrefixRuleOut
+     * @description One rule with its live counts.
+     */
+    PrefixRuleOut: {
+      /** Id */
+      id: number;
+      /** System Id */
+      system_id?: number | null;
+      /** System Name */
+      system_name?: string | null;
+      /** Prefix */
+      prefix: string;
+      /** Agency Code */
+      agency_code?: string | null;
+      /** Kind */
+      kind?: ("console" | "portable" | "mobile") | null;
+      /** Notes */
+      notes?: string | null;
+      /** Created By */
+      created_by?: string | null;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /**
+       * Matching
+       * @description Radios whose alias starts with the prefix (in scope), whatever they hold
+       */
+      matching: number;
+      /**
+       * Suggested
+       * @description Radios whose current suggestion cites this rule
+       */
+      suggested: number;
+    };
+    /**
+     * PrefixRulePatch
+     * @description Fields to change on a rule; omitted fields are kept, `null` clears.
+     */
+    PrefixRulePatch: {
+      /** Prefix */
+      prefix?: string | null;
+      /** System Id */
+      system_id?: number | null;
+      /** Agency Code */
+      agency_code?: string | null;
+      /** Kind */
+      kind?: ("console" | "portable" | "mobile") | null;
+      /** Notes */
+      notes?: string | null;
+    };
+    /**
      * ProbeResult
      * @description What one live ``a=feed`` request returned, raw and as the mapping reads it.
      */
@@ -8871,6 +9762,53 @@ export interface components {
       /** Alias */
       alias?: string | null;
       /**
+       * Alias Source
+       * @description Who set `alias`: `manual` (an operator), `talker` (the radio's own on-air alias), `import` (a radio list), `playlist` (a recorder playlist), `recorder` (sent with a call). Null when there is no alias, and always for a reader who is not signed in.
+       */
+      alias_source?: ("manual" | "talker" | "import" | "playlist" | "recorder") | null;
+      /**
+       * Alias Confidence
+       * @description `full`: the whole alias; `head7`: only its first seven characters (a list format that cuts them); `unknown`. Null for a reader who is not signed in.
+       */
+      alias_confidence?: ("full" | "head7" | "unknown") | null;
+      /**
+       * Alias Updated At
+       * @description When `alias` last changed; null when not known, and for a reader who is not signed in
+       */
+      alias_updated_at?: string | null;
+      /**
+       * Last Site Id
+       * @description The site of the newest call or control-channel event from this radio (never an imported list's report). Null when not known, and for a reader who is not signed in.
+       */
+      last_site_id?: number | null;
+      /**
+       * Last Tgid
+       * @description The talkgroup number of that newest call or event. Null when not known, and for a reader who is not signed in.
+       */
+      last_tgid?: number | null;
+      /**
+       * Agency Suggested
+       * @description An agency an alias prefix rule suggests for a radio with none (not applied until an admin accepts it). Null for a reader who is not signed in.
+       */
+      agency_suggested?: string | null;
+      /**
+       * Kind Suggested
+       * @description A kind an alias prefix rule suggests for an `unknown` radio. Null for a guest.
+       */
+      kind_suggested?: ("console" | "portable" | "mobile" | "unknown") | null;
+      /**
+       * Home System Suggested
+       * @description A home P25 system the county-prefix convention suggests for a radio filed without one. Null for a guest.
+       */
+      home_system_suggested?: number | null;
+      /**
+       * Suggestion Meta
+       * @description Why: per field (`agency`, `kind`, `home_system`) `{rule_id, rule, evidence, confidence, at}`, and `rejected`: the values an admin turned down. Null for a guest.
+       */
+      suggestion_meta?: {
+        [key: string]: unknown;
+      } | null;
+      /**
        * Unit Id
        * @description Apparatus id, e.g. E1 / A21
        * @example E1
@@ -8924,6 +9862,11 @@ export interface components {
        * @default 0
        */
       event_count?: number;
+      /**
+       * Alias Candidates
+       * @description Every alias a source has proposed for this radio, newest sighting first. Empty for a reader who is not signed in.
+       */
+      alias_candidates?: components["schemas"]["AliasCandidateOut"][];
     };
     /**
      * RadioEventIn
@@ -9221,6 +10164,53 @@ export interface components {
       /** Alias */
       alias?: string | null;
       /**
+       * Alias Source
+       * @description Who set `alias`: `manual` (an operator), `talker` (the radio's own on-air alias), `import` (a radio list), `playlist` (a recorder playlist), `recorder` (sent with a call). Null when there is no alias, and always for a reader who is not signed in.
+       */
+      alias_source?: ("manual" | "talker" | "import" | "playlist" | "recorder") | null;
+      /**
+       * Alias Confidence
+       * @description `full`: the whole alias; `head7`: only its first seven characters (a list format that cuts them); `unknown`. Null for a reader who is not signed in.
+       */
+      alias_confidence?: ("full" | "head7" | "unknown") | null;
+      /**
+       * Alias Updated At
+       * @description When `alias` last changed; null when not known, and for a reader who is not signed in
+       */
+      alias_updated_at?: string | null;
+      /**
+       * Last Site Id
+       * @description The site of the newest call or control-channel event from this radio (never an imported list's report). Null when not known, and for a reader who is not signed in.
+       */
+      last_site_id?: number | null;
+      /**
+       * Last Tgid
+       * @description The talkgroup number of that newest call or event. Null when not known, and for a reader who is not signed in.
+       */
+      last_tgid?: number | null;
+      /**
+       * Agency Suggested
+       * @description An agency an alias prefix rule suggests for a radio with none (not applied until an admin accepts it). Null for a reader who is not signed in.
+       */
+      agency_suggested?: string | null;
+      /**
+       * Kind Suggested
+       * @description A kind an alias prefix rule suggests for an `unknown` radio. Null for a guest.
+       */
+      kind_suggested?: ("console" | "portable" | "mobile" | "unknown") | null;
+      /**
+       * Home System Suggested
+       * @description A home P25 system the county-prefix convention suggests for a radio filed without one. Null for a guest.
+       */
+      home_system_suggested?: number | null;
+      /**
+       * Suggestion Meta
+       * @description Why: per field (`agency`, `kind`, `home_system`) `{rule_id, rule, evidence, confidence, at}`, and `rejected`: the values an admin turned down. Null for a guest.
+       */
+      suggestion_meta?: {
+        [key: string]: unknown;
+      } | null;
+      /**
        * Unit Id
        * @description Apparatus id, e.g. E1 / A21
        * @example E1
@@ -9250,7 +10240,10 @@ export interface components {
     };
     /** RadioPatch */
     RadioPatch: {
-      /** Alias */
+      /**
+       * Alias
+       * @description Set by hand: source `manual`, which no automated source (on-air alias, import, playlist, recorder) replaces. `null` or an empty string clears the alias and its source, so the automated sources may fill it again.
+       */
       alias?: string | null;
       /** Unit Id */
       unit_id?: string | null;
@@ -9391,6 +10384,74 @@ export interface components {
       skipped?: string | null;
       /** Unmatched */
       unmatched?: string[];
+    };
+    /**
+     * RadioSightingOut
+     * @description One rolling "this radio was heard at that site" row (``radio_sightings``, P5).
+     *
+     *     ``source`` ``call`` / ``event`` rows are the archive's own hearing; an ``import`` row is
+     *     an outside list's report that the radio was there, **not heard here**, and carries the
+     *     batch that reported it.  Staff-only.
+     */
+    RadioSightingOut: {
+      /** Id */
+      id: number;
+      /**
+       * Source
+       * @enum {string}
+       */
+      source: "call" | "event" | "import";
+      /**
+       * Heard
+       * @description True for a call or control-channel event heard here; false for an imported list's report
+       */
+      heard: boolean;
+      /** Site Id */
+      site_id?: number | null;
+      /** Site Name */
+      site_name?: string | null;
+      /** System Id */
+      system_id?: number | null;
+      /** System Name */
+      system_name?: string | null;
+      /**
+       * Site Text
+       * @description The site as an imported list named it, when it did
+       */
+      site_text?: string | null;
+      /**
+       * Tgid
+       * @description Talkgroup number of the newest sighting
+       */
+      tgid?: number | null;
+      /** Talkgroup Id */
+      talkgroup_id?: number | null;
+      /** Talkgroup Alias */
+      talkgroup_alias?: string | null;
+      /** System P25 */
+      system_p25?: number | null;
+      /** Wacn */
+      wacn?: number | null;
+      /** Nac */
+      nac?: number | null;
+      /** Control Frequency Hz */
+      control_frequency_hz?: number | null;
+      /** First At */
+      first_at?: string | null;
+      /** Last At */
+      last_at?: string | null;
+      /**
+       * Count
+       * @default 0
+       */
+      count?: number;
+      /** Batch Id */
+      batch_id?: number | null;
+      /**
+       * Origin
+       * @description Where the imported list came from, as recorded on its batch; null for a heard row
+       */
+      origin?: string | null;
     };
     /** RadioStat */
     RadioStat: {
@@ -10227,6 +11288,22 @@ export interface components {
        * @default false
        */
       dry_run?: boolean;
+    };
+    /**
+     * RosterNames
+     * @description ``GET /roster`` — the roster by name only: what a guest may be shown of it (P6b).
+     */
+    RosterNames: {
+      /**
+       * Units
+       * @description Callsign and name, by callsign
+       */
+      units?: components["schemas"]["UnitRef"][];
+      /**
+       * Personnel
+       * @description Names, alphabetical
+       */
+      personnel?: components["schemas"]["PersonRef"][];
     };
     /** SamplePoint */
     SamplePoint: {
@@ -11065,6 +12142,101 @@ export interface components {
       last_seen?: string | null;
     };
     /**
+     * SiteRoamerGroupOut
+     * @description The radios heard at a site, counted by the home system their ids carry.
+     */
+    SiteRoamerGroupOut: {
+      /** Wacn */
+      wacn?: number | null;
+      /** Home System Id */
+      home_system_id?: number | null;
+      /**
+       * Home System Name
+       * @description The keyup system with that P25 system id (and WACN), when there is one
+       */
+      home_system_name?: string | null;
+      /**
+       * Kind
+       * @description `home`: homed on the site's own system; `local`: heard only in the plain (local) form, so its home is not on the air; `roaming`: homed on another system
+       * @enum {string}
+       */
+      kind: "home" | "local" | "roaming";
+      /** Radios */
+      radios: number;
+      /** Sightings */
+      sightings: number;
+      /** Last At */
+      last_at?: string | null;
+    };
+    /**
+     * SiteRoamerOut
+     * @description One radio from another system heard at the site.
+     */
+    SiteRoamerOut: {
+      /** Radio Pk */
+      radio_pk: number;
+      /** Radio Id */
+      radio_id: number;
+      /**
+       * Label
+       * @description Unit id, else alias
+       */
+      label?: string | null;
+      /** Wacn */
+      wacn?: number | null;
+      /** Home System Id */
+      home_system_id?: number | null;
+      /** Home System Name */
+      home_system_name?: string | null;
+      /** Tgid */
+      tgid?: number | null;
+      /** Count */
+      count: number;
+      /** First At */
+      first_at?: string | null;
+      /** Last At */
+      last_at?: string | null;
+    };
+    /**
+     * SiteRoamersOut
+     * @description ``GET /sites/{id}/roamers``: who is heard at a site from somewhere else.
+     */
+    SiteRoamersOut: {
+      /** Site Id */
+      site_id: number;
+      /** Site Name */
+      site_name: string;
+      /** System Id */
+      system_id: number;
+      /** System Name */
+      system_name?: string | null;
+      /**
+       * System P25
+       * @description The site's system's P25 system id
+       */
+      system_p25?: number | null;
+      /** Days */
+      days: number;
+      /**
+       * Radios
+       * @description Radios heard at the site in the window
+       */
+      radios: number;
+      /** Home */
+      home: number;
+      /** Local */
+      local: number;
+      /** Roaming */
+      roaming: number;
+      /** Groups */
+      groups?: components["schemas"]["SiteRoamerGroupOut"][];
+      /**
+       * Roamers
+       * @description The roaming radios, most recently heard first
+       */
+      roamers?: components["schemas"]["SiteRoamerOut"][];
+    };
+    /**
      * SpectrumAccepted
      * @description What the ingest answers: how many frames it took and how many it dropped.
      */
@@ -11831,6 +13003,164 @@ export interface components {
       fuzzy?: boolean;
     };
     /**
+     * SuggestionDecisionIn
+     * @description Which suggestions: `ids` (radios) or `rule_id` (every radio whose suggestion cites it).
+     */
+    SuggestionDecisionIn: {
+      /**
+       * Ids
+       * @description Radio ids, 1–500
+       */
+      ids?: number[] | null;
+      /**
+       * Rule Id
+       * @description A prefix rule id, or `county_prefix` for the county convention
+       */
+      rule_id?: number | "county_prefix" | null;
+      /**
+       * Fields
+       * @description Which suggestions (`agency`, `kind`, `home_system`); omitted: all three
+       */
+      fields?: ("agency" | "kind" | "home_system")[] | null;
+    };
+    /** SuggestionDecisionOut */
+    SuggestionDecisionOut: {
+      /**
+       * Action
+       * @enum {string}
+       */
+      action: "accept" | "reject";
+      /**
+       * Radios
+       * @description Radios changed
+       */
+      radios: number;
+      /**
+       * By Field
+       * @description Suggestions accepted (or rejected) per field
+       */
+      by_field: {
+        [key: string]: number;
+      };
+      /**
+       * Skipped
+       * @description Suggestions left in place, and why (first 50)
+       */
+      skipped: components["schemas"]["SuggestionSkip"][];
+      /** Skipped Count */
+      skipped_count: number;
+    };
+    /** SuggestionSkip */
+    SuggestionSkip: {
+      /** Id */
+      id: number;
+      /**
+       * Field
+       * @enum {string}
+       */
+      field: "agency" | "kind" | "home_system";
+      /** Reason */
+      reason: string;
+    };
+    /**
+     * SuspectAliasReport
+     * @description Per-rule counts and one page of the flagged radios.
+     */
+    SuspectAliasReport: {
+      /** Rules */
+      rules: components["schemas"]["SuspectRuleCount"][];
+      /** Items */
+      items: components["schemas"]["SuspectAliasRow"][];
+      /**
+       * Total
+       * @description Flagged radios matching `rule` (all rules when omitted)
+       */
+      total: number;
+      /** Page */
+      page: number;
+      /** Page Size */
+      page_size: number;
+    };
+    /**
+     * SuspectAliasRow
+     * @description One flagged radio and every rule it trips.
+     */
+    SuspectAliasRow: {
+      /** Id */
+      id: number;
+      /** System Id */
+      system_id: number;
+      /** System Name */
+      system_name?: string | null;
+      /** Radio Id */
+      radio_id: number;
+      /** Wacn */
+      wacn: number;
+      /** Home System Id */
+      home_system_id: number;
+      /** Alias */
+      alias?: string | null;
+      /** Alias Source */
+      alias_source?: string | null;
+      /** Alias Confidence */
+      alias_confidence?: string | null;
+      /** Call Count */
+      call_count: number;
+      /** Last Seen At */
+      last_seen_at?: string | null;
+      /** Rules */
+      rules: (
+        | "head7"
+        | "corrupt_chars"
+        | "numeric_only"
+        | "equals_radio_id"
+        | "shared_alias"
+        | "county_prefix_mismatch"
+        | "test_keyword"
+        | "conflicting_talker"
+      )[];
+      /**
+       * Details
+       * @description Per rule, what tripped it
+       */
+      details: {
+        [key: string]: string;
+      };
+    };
+    /**
+     * SuspectRuleCount
+     * @description One rule's line in the report header.
+     */
+    SuspectRuleCount: {
+      /**
+       * Rule
+       * @enum {string}
+       */
+      rule:
+        | "head7"
+        | "corrupt_chars"
+        | "numeric_only"
+        | "equals_radio_id"
+        | "shared_alias"
+        | "county_prefix_mismatch"
+        | "test_keyword"
+        | "conflicting_talker";
+      /** Label */
+      label: string;
+      /**
+       * Available
+       * @description False when the rule is switched off (its `note` says why)
+       */
+      available: boolean;
+      /**
+       * Count
+       * @description Radios this rule flags (in the `system` filter, if any)
+       */
+      count: number;
+      /** Note */
+      note?: string | null;
+    };
+    /**
      * SystemChannelAudit
      * @description ``GET /directory/systems/{id}/channel-audit`` — one row per site.
      */
@@ -11992,6 +13322,71 @@ export interface components {
        */
       rr_synced_at?: string | null;
       /**
+       * Stt Prompt Lead
+       * @description Replaces the words "public safety radio traffic" in this system's transcription prompt, e.g. `air traffic control radio`. `null` keeps them.
+       */
+      stt_prompt_lead?: string | null;
+      /**
+       * Stt Vocabulary
+       * @description This system's own transcription vocabulary, comma- or newline-separated. Placed after its talkgroup names and before the archive-wide vocabulary.
+       */
+      stt_vocabulary?: string | null;
+      /**
+       * Stt Global Vocabulary
+       * @description Whether the archive-wide vocabulary — every system's talkgroups, the unit roster, radio aliases, `STT_PLACES`, `STT_PROMPT_EXTRA` — is mixed into this system's prompt. Off for a system that shares nothing with the others (an airband system).
+       * @default true
+       */
+      stt_global_vocabulary?: boolean;
+      /**
+       * Stt Hotwords
+       * @description Terms sent as `hotwords` with this system's calls, comma- or newline-separated. Only a backend whose `use_hotwords` is on sends them.
+       */
+      stt_hotwords?: string | null;
+      /**
+       * Default Audio Profile Id
+       * @description The audio profile a call gets when its talkgroup names none
+       */
+      default_audio_profile_id?: number | null;
+      /**
+       * Default Audio Profile Name
+       * @description Name of `default_audio_profile_id`
+       */
+      default_audio_profile_name?: string | null;
+      /**
+       * Bcfy System Id
+       * @description Broadcastify's numeric Calls system id for this system's **own** account. Null: the global account.
+       */
+      bcfy_system_id?: string | null;
+      /**
+       * Bcfy Api Key Set
+       * @description Whether this system's own Broadcastify Calls API key is set. The key itself is never returned.
+       * @default false
+       */
+      bcfy_api_key_set?: boolean;
+      /**
+       * Has Bcfy Destination
+       * @description Key and system id both set: this system's calls go to its own Calls account. A conventional system is published to Calls only when this is true.
+       * @default false
+       */
+      has_bcfy_destination?: boolean;
+      /**
+       * Openmhz Short Name
+       * @description This system's own OpenMHz `shortName`, or null
+       */
+      openmhz_short_name?: string | null;
+      /**
+       * Openmhz Api Key Set
+       * @description Whether this system's own OpenMHz API key is set. The key itself is never returned.
+       * @default false
+       */
+      openmhz_api_key_set?: boolean;
+      /**
+       * Has Openmhz Destination
+       * @description Short name and key both set: this system's calls go to its own OpenMHz system. A conventional system is published to OpenMHz only when this is true.
+       * @default false
+       */
+      has_openmhz_destination?: boolean;
+      /**
        * Call Count
        * @default 0
        */
@@ -12021,7 +13416,8 @@ export interface components {
      *
      *     As narrow as :class:`SitePatch` and for the same reason: ``wacn``, ``system_id``,
      *     ``nac`` and ``protocol`` are what the air announced about itself and were filled from
-     *     what the recorder heard.  The name and the description are the two an operator owns.
+     *     what the recorder heard.  The name and the description are the two an operator owns,
+     *     beside the transcription settings and the default audio profile (docs/STT.md).
      */
     SystemPatch: {
       /** Name */
@@ -12033,6 +13429,51 @@ export interface components {
        * @description Whether this is a trunked system. The third field an operator owns, and the exception to the rule above, because it is a *judgement* about what the protocol string means rather than something the control channel announced: Broadcastify Calls takes trunked systems only, and a decoder's free-text protocol name is not always enough to tell. Send `null` to go back to the guess derived from `protocol`.
        */
       trunked?: boolean | null;
+      /**
+       * Stt Prompt Lead
+       * @description Replaces the words "public safety radio traffic" in this system's transcription prompt, e.g. `air traffic control radio`. `null` keeps them.
+       */
+      stt_prompt_lead?: string | null;
+      /**
+       * Stt Vocabulary
+       * @description This system's own transcription vocabulary, comma- or newline-separated. Placed after its talkgroup names and before the archive-wide vocabulary.
+       */
+      stt_vocabulary?: string | null;
+      /**
+       * Stt Global Vocabulary
+       * @description Whether the archive-wide vocabulary — every system's talkgroups, the unit roster, radio aliases, `STT_PLACES`, `STT_PROMPT_EXTRA` — is mixed into this system's prompt. Off for a system that shares nothing with the others (an airband system).
+       */
+      stt_global_vocabulary?: boolean | null;
+      /**
+       * Stt Hotwords
+       * @description Terms sent as `hotwords` with this system's calls, comma- or newline-separated. Only a backend whose `use_hotwords` is on sends them.
+       */
+      stt_hotwords?: string | null;
+      /**
+       * Default Audio Profile Id
+       * @description The audio profile a call gets when its talkgroup names none
+       */
+      default_audio_profile_id?: number | null;
+      /**
+       * Bcfy Api Key
+       * @description This system's own Broadcastify **Calls** API key (admin only). Write-only: never returned. An empty string keeps the stored key; `null` clears it.
+       */
+      bcfy_api_key?: string | null;
+      /**
+       * Bcfy System Id
+       * @description Broadcastify's Calls system id for that account (admin only); empty or `null` clears it.
+       */
+      bcfy_system_id?: string | null;
+      /**
+       * Openmhz Short Name
+       * @description This system's own OpenMHz `shortName` (admin only); empty or `null` clears it.
+       */
+      openmhz_short_name?: string | null;
+      /**
+       * Openmhz Api Key
+       * @description This system's own OpenMHz API key (admin only). Write-only: never returned. An empty string keeps the stored key; `null` clears it.
+       */
+      openmhz_api_key?: string | null;
     };
     /** SystemStatusOut */
     SystemStatusOut: {
@@ -12214,6 +13655,11 @@ export interface components {
        */
       export_openmhz?: boolean;
       /**
+       * Bcfy Slot
+       * @description The Broadcastify Calls frequency-slot id this channel is filed under when its system is conventional (sent as `tg` in place of the channel number).
+       */
+      bcfy_slot?: string | null;
+      /**
        * Audio Profile Id
        * @description Which audio profile this channel's recordings are filtered through (docs/AUDIO.md). Null — the shipped state — means the global audio settings, which is what the `Default` profile is a snapshot of.
        */
@@ -12387,6 +13833,11 @@ export interface components {
        * @default true
        */
       export_openmhz?: boolean;
+      /**
+       * Bcfy Slot
+       * @description The Broadcastify Calls frequency-slot id this channel is filed under when its system is conventional (sent as `tg` in place of the channel number).
+       */
+      bcfy_slot?: string | null;
       /** Audio Profile Id */
       audio_profile_id?: number | null;
       /**
@@ -12493,6 +13944,11 @@ export interface components {
        */
       export_openmhz?: boolean;
       /**
+       * Bcfy Slot
+       * @description The Broadcastify Calls frequency-slot id this channel is filed under when its system is conventional (sent as `tg` in place of the channel number).
+       */
+      bcfy_slot?: string | null;
+      /**
        * Audio Profile Id
        * @description Which audio profile this channel's recordings are filtered through (docs/AUDIO.md). Null — the shipped state — means the global audio settings, which is what the `Default` profile is a snapshot of.
        */
@@ -12554,6 +14010,11 @@ export interface components {
       export_bcfy_calls?: boolean | null;
       /** Export Openmhz */
       export_openmhz?: boolean | null;
+      /**
+       * Bcfy Slot
+       * @description The Broadcastify Calls frequency-slot id this channel is filed under when its system is conventional (sent as `tg` in place of the channel number).
+       */
+      bcfy_slot?: string | null;
       /**
        * Audio Profile Id
        * @description Audio profile row id, or null to fall back to the global audio settings
@@ -12651,6 +14112,210 @@ export interface components {
        * @default 0
        */
       seconds?: number;
+    };
+    /**
+     * TonePlanEntryIn
+     * @description Create or edit a tone-plan entry.  On ``PATCH`` every field is optional.
+     */
+    TonePlanEntryIn: {
+      /** Label */
+      label?: string | null;
+      /** Kind */
+      kind?: ("two_tone" | "warble" | "single") | null;
+      /** A Hz */
+      a_hz?: number | null;
+      /** B Hz */
+      b_hz?: number | null;
+      /** Tolerance Hz */
+      tolerance_hz?: number | null;
+      /** System Id */
+      system_id?: number | null;
+      /** Talkgroup Id */
+      talkgroup_id?: number | null;
+      /** Role */
+      role?: ("department" | "general") | null;
+      /** Enabled */
+      enabled?: boolean | null;
+      /** Notes */
+      notes?: string | null;
+      /** Source */
+      source?: ("manual" | "suggested") | null;
+    };
+    /**
+     * TonePlanEntryOut
+     * @description One line of the tone plan (docs/TONE_PAGES.md).
+     */
+    TonePlanEntryOut: {
+      /** Id */
+      id: number;
+      /** Label */
+      label: string;
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "two_tone" | "warble" | "single";
+      /** A Hz */
+      a_hz: number;
+      /** B Hz */
+      b_hz?: number | null;
+      /**
+       * Tolerance Hz
+       * @default 15
+       */
+      tolerance_hz?: number;
+      /** System Id */
+      system_id?: number | null;
+      /** System Name */
+      system_name?: string | null;
+      /** Talkgroup Id */
+      talkgroup_id?: number | null;
+      /** Tgid */
+      tgid?: number | null;
+      /** Talkgroup Alias */
+      talkgroup_alias?: string | null;
+      /**
+       * Role
+       * @default department
+       * @enum {string}
+       */
+      role?: "department" | "general";
+      /**
+       * Enabled
+       * @default true
+       */
+      enabled?: boolean;
+      /**
+       * Source
+       * @description `manual` or `suggested`; null for a caller who is not an admin
+       * @default manual
+       */
+      source?: ("manual" | "suggested") | null;
+      /**
+       * Notes
+       * @description Null for a caller who is not an admin
+       */
+      notes?: string | null;
+      /**
+       * Pages 30D
+       * @description Page events matched in the last 30 days, tests excluded, twins counted once
+       * @default 0
+       */
+      pages_30d?: number;
+      /** Last Paged At */
+      last_paged_at?: string | null;
+      /** Created At */
+      created_at?: string | null;
+      /** Updated At */
+      updated_at?: string | null;
+    };
+    /** ToneRematchIn */
+    ToneRematchIn: {
+      /**
+       * Days
+       * @description How far back to re-match; `keyup pages rematch` for more
+       * @default 30
+       */
+      days?: number;
+      /** System Id */
+      system_id?: number | null;
+    };
+    /** ToneRematchOut */
+    ToneRematchOut: {
+      /** Calls */
+      calls: number;
+      /** Pages */
+      pages: number;
+      /** Matched */
+      matched: number;
+      /** Unmatched */
+      unmatched: number;
+      /** Twins */
+      twins: number;
+      /** Batches */
+      batches: number;
+    };
+    /**
+     * ToneSuggestionAccept
+     * @description Turn a suggestion into an entry (``source='suggested'``).
+     */
+    ToneSuggestionAccept: {
+      /** Label */
+      label: string;
+      /** A Hz */
+      a_hz: number;
+      /** B Hz */
+      b_hz: number;
+      /**
+       * Tolerance Hz
+       * @default 15
+       */
+      tolerance_hz?: number;
+      /**
+       * Role
+       * @default department
+       * @enum {string}
+       */
+      role?: "department" | "general";
+      /** System Id */
+      system_id?: number | null;
+      /** Talkgroup Id */
+      talkgroup_id?: number | null;
+    };
+    /**
+     * ToneSuggestionOut
+     * @description An unnamed two-tone pair heard often enough to be worth naming.
+     */
+    ToneSuggestionOut: {
+      /**
+       * A Hz
+       * @description Median measured A tone
+       */
+      a_hz: number;
+      /**
+       * B Hz
+       * @description Median measured B tone
+       */
+      b_hz: number;
+      /**
+       * N
+       * @description Page events with this pair in the window (twins once)
+       */
+      n: number;
+      /**
+       * Named
+       * @description How many of them had a transcript naming a unit
+       */
+      named: number;
+      /**
+       * Label
+       * @description The unit most often named after the tones
+       * @example Riverbend Fire
+       */
+      label?: string | null;
+      /**
+       * Confidence
+       * @description That unit's share among the transcripts that named one
+       */
+      confidence: number;
+      /** Candidates */
+      candidates?: {
+        [key: string]: unknown;
+      }[];
+      /** Samples */
+      samples?: components["schemas"]["ToneSuggestionSample"][];
+    };
+    /** ToneSuggestionSample */
+    ToneSuggestionSample: {
+      /** Call Id */
+      call_id: number;
+      /**
+       * Page At
+       * Format: date-time
+       */
+      page_at: string;
+      /** Text */
+      text: string;
     };
     /** TopRadio */
     TopRadio: {
@@ -13783,7 +15448,7 @@ export interface components {
       id: number;
       /**
        * Event
-       * @description call.stored, call.transcribed, link.created, link.deleted
+       * @description call.stored, call.transcribed, call.paged, link.created, link.deleted
        */
       event: string;
       /**
@@ -14012,6 +15677,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -14122,6 +15791,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -14224,6 +15897,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -14328,6 +16005,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -14846,6 +16527,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -15024,6 +16709,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -15454,8 +17143,25 @@ export interface operations {
         kind?: string[] | null;
         /** @description Only radios with (or without) a unit id */
         has_unit?: boolean | null;
+        /** @description Where the alias came from; repeat for OR. `none` = no recorded source (no alias, or one stored before provenance existed). Signed-in readers only. */
+        alias_source?: (("manual" | "talker" | "import" | "playlist" | "recorder") | "none")[] | null;
         /** @description `transmitted` = has keyed up (call_count > 0); `seen` = present on the control channel but silent (call_count == 0); default/`all` = both */
         activity?: ("all" | "transmitted" | "seen") | null;
+        /** @description Only radios the suspect-alias report flags with this rule; repeat for OR (`GET /api/admin/radios/suspect-aliases`). Signed-in readers only. */
+        flag?:
+          | (
+              | "head7"
+              | "corrupt_chars"
+              | "numeric_only"
+              | "equals_radio_id"
+              | "shared_alias"
+              | "county_prefix_mismatch"
+              | "test_keyword"
+              | "conflicting_talker"
+            )[]
+          | null;
+        /** @description Only radios carrying an inference suggestion for this field (P4, not yet accepted); repeat for OR. Signed-in readers only. */
+        suggested?: ("agency" | "kind" | "home_system")[] | null;
         /** @description `-call_count`, `radio_id`, `unit_id`, `last_seen_at` */
         sort?: string;
         page?: number;
@@ -15532,6 +17238,72 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["RadioPatch"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RadioOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  radio_aliases_api_radios__radio_id__aliases_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        radio_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AliasCandidateOut"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  accept_radio_alias_api_radios__radio_id__aliases_accept_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        radio_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AliasAcceptIn"];
       };
     };
     responses: {
@@ -16162,6 +17934,38 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["VocabularyOut"];
+        };
+      };
+    };
+  };
+  roster_names_api_roster_get: {
+    parameters: {
+      query?: {
+        /** @description Callsign or name */
+        q?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RosterNames"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
         };
       };
     };
@@ -16893,6 +18697,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -17236,6 +19044,76 @@ export interface operations {
       };
     };
   };
+  radio_sightings_api_radios__radio_id__sightings_get: {
+    parameters: {
+      query?: {
+        /** @description Most rows to return */
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        radio_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RadioSightingOut"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  site_roamers_api_sites__site_id__roamers_get: {
+    parameters: {
+      query?: {
+        /** @description How far back to look */
+        days?: number;
+        /** @description Most roaming radios to list */
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        site_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SiteRoamersOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   overview_api_stats_overview_get: {
     parameters: {
       query?: never;
@@ -17311,6 +19189,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -17412,6 +19294,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -17515,6 +19401,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -17683,6 +19573,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -18576,6 +20470,10 @@ export interface operations {
         tone_detected?: boolean | null;
         /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
         alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
         /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
         has_audio?: boolean | null;
         /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
@@ -20464,6 +22362,501 @@ export interface operations {
       };
     };
   };
+  list_imports_api_admin_radios_import_get: {
+    parameters: {
+      query?: {
+        limit?: number;
+        offset?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatchPage"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  dry_run_import_api_admin_radios_import_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "multipart/form-data": components["schemas"]["Body_dry_run_import_api_admin_radios_import_post"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatchDetail"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  get_import_api_admin_radios_import__batch_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        batch_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatchDetail"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  import_report_csv_api_admin_radios_import__batch_id__report_csv_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        batch_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  commit_import_api_admin_radios_import__batch_id__commit_post: {
+    parameters: {
+      query?: {
+        /** @description commit although the same list is already committed */
+        force?: boolean;
+      };
+      header?: never;
+      path: {
+        batch_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatchDetail"];
+        };
+      };
+      /** @description No such batch */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description State, duplicate or drift */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  revert_import_api_admin_radios_import__batch_id__revert_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        batch_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatchDetail"];
+        };
+      };
+      /** @description No such batch */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Not committed */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  suspect_aliases_api_admin_radios_suspect_aliases_get: {
+    parameters: {
+      query?: {
+        /** @description Only radios this rule flags; repeat for OR. Omitted: every rule. */
+        rule?:
+          | (
+              | "head7"
+              | "corrupt_chars"
+              | "numeric_only"
+              | "equals_radio_id"
+              | "shared_alias"
+              | "county_prefix_mismatch"
+              | "test_keyword"
+              | "conflicting_talker"
+            )[]
+          | null;
+        /** @description Only this system's radios (system id) */
+        system?: number | null;
+        page?: number;
+        page_size?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SuspectAliasReport"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  suspect_aliases_csv_api_admin_radios_suspect_aliases_csv_get: {
+    parameters: {
+      query?: {
+        /** @description Only radios this rule flags; repeat for OR. Omitted: every rule. */
+        rule?:
+          | (
+              | "head7"
+              | "corrupt_chars"
+              | "numeric_only"
+              | "equals_radio_id"
+              | "shared_alias"
+              | "county_prefix_mismatch"
+              | "test_keyword"
+              | "conflicting_talker"
+            )[]
+          | null;
+        /** @description Only this system's radios (system id) */
+        system?: number | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  list_prefix_rules_api_admin_radios_prefix_rules_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrefixRuleList"];
+        };
+      };
+    };
+  };
+  create_prefix_rule_api_admin_radios_prefix_rules_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PrefixRuleIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrefixRuleOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  delete_prefix_rule_api_admin_radios_prefix_rules__rule_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        rule_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  patch_prefix_rule_api_admin_radios_prefix_rules__rule_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        rule_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PrefixRulePatch"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PrefixRuleOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  accept_suggestions_api_admin_radios_suggestions_accept_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SuggestionDecisionIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SuggestionDecisionOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  reject_suggestions_api_admin_radios_suggestions_reject_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SuggestionDecisionIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SuggestionDecisionOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   list_admin_agencies_api_admin_agencies_get: {
     parameters: {
       query?: never;
@@ -21022,6 +23415,242 @@ export interface operations {
           "application/json": {
             [key: string]: unknown;
           };
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  list_entries_api_tone_plan_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TonePlanEntryOut"][];
+        };
+      };
+    };
+  };
+  create_entry_api_tone_plan_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TonePlanEntryIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TonePlanEntryOut"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  delete_entry_api_tone_plan__entry_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        entry_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description No such entry */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  patch_entry_api_tone_plan__entry_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        entry_id: number;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TonePlanEntryIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TonePlanEntryOut"];
+        };
+      };
+      /** @description No such entry */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  rematch_api_tone_plan_rematch_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ToneRematchIn"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ToneRematchOut"];
+        };
+      };
+      /** @description Another rematch is running */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  suggestions_api_tone_plan_suggestions_get: {
+    parameters: {
+      query?: {
+        days?: number;
+        min_count?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ToneSuggestionOut"][];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  accept_suggestion_api_tone_plan_suggestions_accept_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ToneSuggestionAccept"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TonePlanEntryOut"];
         };
       };
       /** @description Validation Error */

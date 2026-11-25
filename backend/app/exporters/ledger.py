@@ -306,9 +306,10 @@ def discover(
     systems = systems_clause(settings, service)
     if systems is not None:
         stmt = stmt.where(systems)
-    # Broadcastify Calls takes trunked systems only, and that is a rule rather than a
-    # selection: a conventional system never gets a ledger row for it.
-    trunked = trunked_clause(service)
+    # Broadcastify Calls and OpenMHz send conventional traffic only to a system's own
+    # destination, and that is a rule rather than a selection: a conventional system with
+    # none never gets a ledger row for either.
+    trunked = trunked_clause(service, settings)
     if trunked is not None:
         stmt = stmt.where(trunked)
 

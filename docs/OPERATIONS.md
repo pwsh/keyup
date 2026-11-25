@@ -3,7 +3,8 @@
 Everything here is about the Postgres instance behind the archive: how it is tuned, the
 per-table autovacuum the archive needs and the cluster defaults do not give it, the indexes
 that were removed and the four that look removable but are not, and the handful of
-operator commands that are deliberately *not* in a migration.
+operator commands that are deliberately *not* in a migration. §8 is the one exception: the
+guest radio visibility setting, an operator's privacy decision kept here with the others.
 
 Measurements are from one long-running archive on **2026-09-15** — Postgres 18.6 in Docker,
 20 GB RAM, 6 cores, SSD, a 16 GB database. Numbers age; the reasoning is what to keep.
@@ -522,3 +523,102 @@ on-air tgids, words are talkgroup categories, a leading `-` excludes:
 The rule's cooldown applies (default 300 s), so a radio holding its emergency state across
 a dozen transmissions is one notification per cooldown, not twelve. The notification title
 reads `Keyup: EMERGENCY on <talkgroup>`.
+
+---
+
+## 8. Guest radio visibility
+
+Not a database setting, but an operator's privacy decision that belongs beside the others.
+`guest_radio_visibility` decides what a **guest** (a reader who is not signed in) is shown
+of the radios. Signed-in readers, and any API token, always see everything. Upload tokens
+are unaffected. Set it in **Admin → Settings → Access** ("Radio identities for guests"). It
+takes effect within seconds. The environment value `GUEST_RADIO_VISIBILITY` is only the seed.
+
+The setting separates three things a guest might be shown:
+
+* **on-air identity**: what the transmission itself carried, the call's own talker alias
+  (`calls.talker_alias`) and the talking radio's on-air ID;
+* **roster names**: who the roster says holds the radio, the unit callsign
+  (`radios.unit_id`, which the roster writes from the current unit assignment), the unit's
+  name and the personnel name. Ranks, badges, notes, agencies and assigned-radio lists are
+  roster *detail*, not names;
+* **the radio directory**: the radios table itself and what was attached to a radio by an
+  operator, an import or a recorder's configuration: the stored `radios.alias`, imported or
+  unverified aliases, recorder `srcList`/`unitTags` tags, raw recorder metadata (`raw_meta`,
+  `id3`), the per-radio pages, and every listing or ranking of radios.
+
+| value | on-air identity | roster names | the radio directory |
+|---|---|---|---|
+| `public` | shown | shown, with ranks in suggestions (as before this setting existed) | open |
+| `on_air_only` (**default**) | shown | shown | closed |
+| `hidden` | withheld | withheld | closed |
+
+Under `on_air_only` a guest's call reads `radio_label` = the unit callsign, else the on-air
+radio number (never the stored alias); a private call's far end is labeled the same way.
+`unit_id` carries the callsign; the call detail carries `radio_unit` (callsign and name) and
+`radio_person` (name) for the talking radio; each per-source row is labeled by its radio's
+callsign or number, with no recorder tag. The detail's `radio`/`target_radio` directory
+records are `null` and `raw.raw_meta`/`raw.id3` are empty. Under `hidden` the call carries
+no talker alias, no radio IDs, no labels, no roster names and no per-source rows.
+
+Roster names under `public` and `on_air_only`:
+
+* `GET /search/suggest` offers a guest unit callsigns (with the unit's name) and personnel
+  names. Under `on_air_only` it leaves out the person's rank and the stored radio aliases
+  (kind `radio`);
+* `?unit=E1` filters a guest's calls by callsign on every call route and in a
+  `WS /api/live` filter frame;
+* `GET /api/roster` lists every unit's callsign and name and every person's name, and
+  nothing else (`?q=` narrows it). The full roster records (`/units`, `/units/{id}`,
+  `/units/{id}/radios`, `/personnel`, `/personnel/{id}`, `/personnel/{id}/radios` and the
+  two CSV exports) need a sign-in under every value, as they always have. The SPA's Units
+  and Personnel pages are for signed-in readers.
+
+Under `hidden`, unit and person suggestions are not offered, and `?unit=` and
+`GET /api/roster` answer **401** to a guest.
+
+"Closed" (the radio directory, under `on_air_only` and `hidden`) means:
+
+* `GET /api/radios`, `/api/radios/{id}`, `/radios/{id}/affiliations`, `/history`,
+  `/events` and `/assignments` answer **401** to a guest;
+* a `?radio=` filter from a guest answers **401** on every call route and as an `error`
+  frame on `WS /api/live`, because a per-radio call list is a radio page by another URL;
+* rankings come back empty for a guest: the `radio` facet, `GET /stats/radios`,
+  `top_radios` on `GET /talkgroups/{id}/stats` and on the site radio-event summary;
+* `GET /search/suggest` offers a guest no stored radio aliases;
+* the SPA hides the Radios navigation, the radio filter, the radio charts and the links
+  to radio pages, and sends a guest who opens a radio page to sign in. A radio's label and
+  its roster identity line still show on the call, as text.
+
+What a guest's call views are covers every way calls leave the archive without a sign-in:
+`GET /calls`, `/calls/{id}`, `/search`, `/calls/export`, `GET /links/{source}/{id}`,
+`GET /conversations/{id}`, the live feed (`WS /api/live`, `/api/live/sse`), the transcript
+embed (`/api/transcripts/recent`), and **every RSS/Atom feed**. A feed is read by software
+that never signs in, so a saved feed shows a guest's view of the radios whoever made it.
+The feed's filters still apply. A saved radio filter still selects its calls, but the
+feed's description names the radios by ID rather than by stored alias.
+
+`GET /api/auth/me` reports `guest_radio_visibility` (the deployment's value) and
+`radio_visibility` (what this caller is shown: `public` for anybody signed in). The
+privacy page states the guest policy in force.
+
+The code is `backend/app/services/visibility.py`. `guest_alias(alias, alias_source,
+settings)` is the single rule for whether a guest may see an alias. Until aliases carry a
+provenance, only the call's own talker alias (`alias_source="talker"`) counts as on-air.
+The stored `radios.alias` and a recorder's tag are never guest-visible under `on_air_only`.
+`guest_roster_name(name, settings)` (with `guest_roster(settings)` for the endpoints that
+list or filter by the roster) is the single rule for roster names: visible unless `hidden`.
+`radios.unit_id` counts as a roster name whether the roster wrote it or an operator typed
+it in through `PATCH /radios/{id}`; both name the apparatus.
+
+Stored aliases now record where they came from (`alias_source`: `manual`, `talker`, `import`,
+`playlist`, `recorder`; docs/TALKGROUPS.md "Radio aliases from a playlist"). Under
+`on_air_only`, `guest_alias_sources` (**Admin → Settings → Access**, "Stored aliases guests see";
+seed `GUEST_ALIAS_SOURCES`) lists the sources `guest_alias` lets a guest see: `talker` (the
+default) or `talker,manual`. `import`, `playlist` and `recorder` cannot be added. Under every
+policy, `public` included, a guest is never sent an alias's provenance (`alias_source`,
+`alias_confidence`, `alias_updated_at`), a radio's alias candidates, `GET /radios/{id}/aliases`,
+or the `?alias_source=` filter on `GET /radios` (401).
+
+The outbound exporters (Broadcastify Calls, OpenMHz) are not guest views and are not
+affected. What they send is configured on the Exports tab.

@@ -58,7 +58,7 @@ export function Stats() {
   // transcribed what, and where the archive has holes. That is operator business, not
   // part of what the page shows a guest, so for them the cards go and the two requests
   // behind them are never made.
-  const { canWrite } = useCurrentUser();
+  const { canWrite, radioDirectory } = useCurrentUser();
   // The transcription response also carries the quality slices every visitor sees, so
   // it is always fetched; only the per-backend card below is operator business.
   const transcription = useTranscriptionStats(true);
@@ -407,23 +407,27 @@ export function Stats() {
               rows: quality.map((slice) => [slice.quality, slice.count]),
             }}
           />
-          <Chart
-            title="Busiest radios"
-            tip={HELP["stats.topRadios"]}
-            option={radioOption}
-            height={320}
-            isLoading={radios.isLoading}
-            isEmpty={topRadios.length === 0}
-            filename="top-radios"
-            data={{
-              headers: ["Radio", "Transmissions", "Audio (s)"],
-              rows: topRadios.map((stat) => [
-                radioLabel({ ...stat, radio_id: stat.radio_id_raw }),
-                stat.call_count,
-                stat.audio_seconds,
-              ]),
-            }}
-          />
+          {/* A ranking of radios by name is the radio directory in another shape: a guest
+              gets it only while `guest_radio_visibility` is `public` (the API sends none). */}
+          {radioDirectory ? (
+            <Chart
+              title="Busiest radios"
+              tip={HELP["stats.topRadios"]}
+              option={radioOption}
+              height={320}
+              isLoading={radios.isLoading}
+              isEmpty={topRadios.length === 0}
+              filename="top-radios"
+              data={{
+                headers: ["Radio", "Transmissions", "Audio (s)"],
+                rows: topRadios.map((stat) => [
+                  radioLabel({ ...stat, radio_id: stat.radio_id_raw }),
+                  stat.call_count,
+                  stat.audio_seconds,
+                ]),
+              }}
+            />
+          ) : null}
 
           {canWrite ? (
             <Card>

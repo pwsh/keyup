@@ -42,6 +42,7 @@ from sqlalchemy import (
     Text,
     Time,
     and_,
+    case,
     cast,
     exists,
     false,
@@ -51,7 +52,7 @@ from sqlalchemy import (
     or_,
     select,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, TSQUERY
+from sqlalchemy.dialects.postgresql import ARRAY, TSQUERY, aggregate_order_by
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.elements import UnaryExpression
 
@@ -60,7 +61,18 @@ from app.config import get_settings
 from app.db import get_session
 from app.ingest.flow import FILTER_CLASSES as PRIORITY_CLASSES
 from app.ingest.flow import priority_class_clause
-from app.models import Agency, Call, Conversation, Patch, Radio, Site, System, Talkgroup
+from app.models import (
+    Agency,
+    Call,
+    CallPage,
+    Conversation,
+    Patch,
+    Radio,
+    Site,
+    System,
+    Talkgroup,
+    TonePlanEntry,
+)
 from app.services.counts import estimated_rows
 from app.services.fuzzy import FuzzyExpansion, expand
 
@@ -108,6 +120,7 @@ _INT_BOUNDS: dict[str, tuple[int, int]] = {
     "radio": INT64,
     "patch": INT32,
     "conversation": INT64,
+    "paged_entry": INT32,
 }
 
 
@@ -140,6 +153,11 @@ class CallFilters:
     #: The reader is a guest and some talkgroups are hidden: leave those calls out.  Set by
     #: the server (:func:`guest_aware_filters`, the live socket), never parsed from a query.
     guest_view: bool = False
+    #: The reader is a guest and ``guest_radio_visibility`` withholds radio identities from
+    #: guests: the policy in force (``on_air_only`` / ``hidden``), ``""`` otherwise.  Set by
+    #: the server (:func:`guest_aware_filters`, the live socket, the feeds), never parsed
+    #: from a query; :mod:`app.services.visibility` reads it to redact the rows.
+    guest_radio: str = ""
     #: Explicit call ids, when the caller has picked rows rather than described them.
     #: Intersects with every other filter rather than replacing them, which is what makes
     #: "the ones I ticked" mean the ones I ticked *out of what I was looking at*.
@@ -167,6 +185,10 @@ class CallFilters:
     #: which is the radio's.
     tone_detected: bool | None = None
     alert: bool | None = None
+    #: The tone plan matched a department or alert tone in the call (``call_pages``,
+    #: docs/TONE_PAGES.md); ``paged_entry`` narrows that to these entries.
+    paged: bool | None = None
+    paged_entry: tuple[int, ...] = ()
     has_audio: bool | None = None
     audio_type: tuple[str, ...] = ()
     min_duration: float | None = None
@@ -203,6 +225,8 @@ class CallFilters:
             # Kept in the echo when on: the live render cache and the facet cache key on it,
             # and a guest must not be answered from a signed-in reader's entry.
             if key == "guest_view" and not value:
+                continue
+            if key == "guest_radio" and not value:
                 continue
             if isinstance(value, tuple):
                 out[key] = list(value)
@@ -375,6 +399,26 @@ def call_filters(  # noqa: PLR0913 - this *is* the public query contract
             )
         ),
     ] = None,
+    paged: Annotated[
+        bool | None,
+        Query(
+            description=(
+                "Only calls in which the tone plan recognised a page (true) — a department's "
+                "two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those "
+                "with none (false). A pair no entry names does not count."
+            )
+        ),
+    ] = None,
+    paged_entry: Annotated[
+        list[int] | None,
+        Query(
+            description=(
+                "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was "
+                "paged; repeat for OR"
+            ),
+            examples=[[3]],
+        ),
+    ] = None,
     has_audio: Annotated[
         bool | None,
         Query(
@@ -467,6 +511,7 @@ def call_filters(  # noqa: PLR0913 - this *is* the public query contract
         ("radio", radio),
         ("patch", patch),
         ("conversation", conversation),
+        ("paged_entry", paged_entry),
     ):
         _check_int_range(name, values)
     for name, bound in (("min_duration", min_duration), ("max_duration", max_duration)):
@@ -496,6 +541,8 @@ def call_filters(  # noqa: PLR0913 - this *is* the public query contract
         encrypted=encrypted,
         tone_detected=tone_detected,
         alert=alert,
+        paged=paged,
+        paged_entry=tuple(dict.fromkeys(paged_entry or ())),
         has_audio=has_audio,
         audio_type=tuple(audio_type or ()),
         min_duration=min_duration,
@@ -527,9 +574,39 @@ def guest_aware_filters(
     With nothing hidden the filter set is left exactly as parsed, so a guest's first page
     keeps the unfiltered fast path (:func:`capped_count`).
     """
-    if principal is None and any_hidden_talkgroups(session):
-        return f.replace(guest_view=True)
+    if principal is None:
+        return for_guest(f, session, hide_talkgroups=any_hidden_talkgroups(session))
     return f
+
+
+def for_guest(f: CallFilters, session: Session, *, hide_talkgroups: bool = True) -> CallFilters:
+    """``f`` as a guest's filter set: hidden talkgroups out, radio identities per policy.
+
+    A guest may not *filter* by radio while ``guest_radio_visibility`` keeps the radio
+    directory from them: a per-radio call list is that radio's page by another URL.  A
+    ``?unit=`` filter names a roster callsign, which a guest is shown on every call unless
+    the policy is ``hidden`` (:func:`app.services.visibility.guest_roster`), so it is
+    refused only then.
+    """
+    from app.runtime_settings import effective_settings  # noqa: PLC0415
+    from app.services.visibility import (  # noqa: PLC0415 - visibility imports app.auth
+        RADIO_FILTER_DETAIL,
+        UNIT_FILTER_DETAIL,
+        guest_roster,
+        session_viewer_policy,
+    )
+
+    policy = session_viewer_policy(None, session)
+    if policy and f.radio:
+        raise HTTPException(status_code=401, detail=RADIO_FILTER_DETAIL)
+    if policy and f.unit and not guest_roster(effective_settings(session)):
+        raise HTTPException(status_code=401, detail=UNIT_FILTER_DETAIL)
+    changes: dict[str, Any] = {}
+    if hide_talkgroups:
+        changes["guest_view"] = True
+    if policy:
+        changes["guest_radio"] = policy
+    return f.replace(**changes) if changes else f
 
 
 Filters = Annotated[CallFilters, Depends(guest_aware_filters)]
@@ -646,6 +723,8 @@ def filters_from_mapping(params: dict[str, Any]) -> CallFilters:
         encrypted=flag("encrypted"),
         tone_detected=flag("tone_detected"),
         alert=flag("alert"),
+        paged=flag("paged"),
+        paged_entry=ints("paged_entry"),
         has_audio=flag("has_audio"),
         audio_type=strs("audio_type"),
         min_duration=number("min_duration"),
@@ -950,6 +1029,17 @@ def call_conditions(f: CallFilters) -> list[ColumnElement[bool]]:
         conds.append(Call.tone_detected == f.tone_detected)
     if f.alert is not None:
         conds.append(Call.alert == f.alert)
+    # ``IN (SELECT call_id …)`` over the small ``call_pages`` table, which the planner can
+    # turn into a hash semi-join from the entry index rather than probing every call.
+    if f.paged is not None:
+        paged_ids = select(CallPage.call_id).where(CallPage.entry_id.is_not(None))
+        conds.append(Call.id.in_(paged_ids) if f.paged else Call.id.not_in(paged_ids))
+    if f.paged_entry:
+        conds.append(
+            Call.id.in_(
+                select(CallPage.call_id).where(CallPage.entry_id.in_(list(f.paged_entry)))
+            )
+        )
     # ``present`` is the only state whose recording can actually be served; ``archived`` and
     # ``purged`` are metadata-only rows (an encrypted call, or one aged past retention).
     if f.has_audio is not None:
@@ -1039,6 +1129,17 @@ CALL_COLUMNS: list[Any] = [
     # row id for it.
     Radio.radio_id.label("radio_number"),
     TargetRadio.radio_id.label("target_radio_number"),
+    # The far end's roster callsign, which its label is built from: a guest's label is
+    # rebuilt from it without the stored alias (app.services.visibility).  Not a CallOut
+    # field; the join is already here for the label.
+    TargetRadio.unit_id.label("target_unit_id"),
+    # The stored aliases the two labels fall back to, with where each came from: a guest's
+    # label may show one only when its source is guest-visible (``guest_alias_sources``,
+    # app.services.visibility).  Not CallOut fields; the joins are already here.
+    Radio.alias.label("radio_alias"),
+    Radio.alias_source.label("radio_alias_source"),
+    TargetRadio.alias.label("target_radio_alias"),
+    TargetRadio.alias_source.label("target_radio_alias_source"),
     Call.talker_alias,
     Call.radio_resolved,
     Call.ingest_source,
@@ -1063,6 +1164,37 @@ CALL_COLUMNS: list[Any] = [
     Call.audio_state,
     Call.tone_detected,
     Call.alert,
+    # Who was paged, as one JSON array per row (``call_pages`` + the entry's label).  Only
+    # a call with a tone has any, and the ``CASE`` means every other row costs nothing; a
+    # toned row costs one probe of ``uq_call_pages_call_seq``.
+    case(
+        (
+            Call.tone_detected,
+            select(
+                func.json_agg(
+                    aggregate_order_by(
+                        func.json_build_object(
+                            "entry_id", CallPage.entry_id,
+                            "label", TonePlanEntry.label,
+                            "role", TonePlanEntry.role,
+                            "kind", CallPage.kind,
+                            "start_s", CallPage.start_s,
+                            "a_hz", CallPage.a_hz,
+                            "b_hz", CallPage.b_hz,
+                            "is_test", CallPage.is_test,
+                            "event_id", CallPage.event_id,
+                        ),
+                        CallPage.seq,
+                    )
+                )
+            )
+            .select_from(CallPage)
+            .outerjoin(TonePlanEntry, TonePlanEntry.id == CallPage.entry_id)
+            .where(CallPage.call_id == Call.id)
+            .correlate(Call)
+            .scalar_subquery(),
+        ),
+    ).label("pages"),
     Call.processed_path,
     Call.audio_meta,
     Call.duplicate_of,
@@ -1118,7 +1250,8 @@ _UNFILTERED = CallFilters()
 
 
 def _is_unfiltered(f: CallFilters) -> bool:
-    return replace(f, sort=DEFAULT_SORT) == _UNFILTERED
+    # ``guest_radio`` changes what a row *shows*, never which rows match.
+    return replace(f, sort=DEFAULT_SORT, guest_radio="") == _UNFILTERED
 
 
 def capped_count(session: Any, f: CallFilters, cap: int = COUNT_CAP) -> tuple[int, bool]:
@@ -1290,6 +1423,7 @@ __all__ = [
     "call_conditions",
     "call_filters",
     "call_hidden_from_guests",
+    "for_guest",
     "guest_aware_filters",
     "capped_count",
     "count_call_select",

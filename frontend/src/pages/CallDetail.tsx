@@ -24,7 +24,6 @@ import {
   useConversation,
   useCurrentUser,
   useMakePrimary,
-  useRadio,
   useRetranscribe,
   useTalkgroups,
   useUpdateCall,
@@ -32,6 +31,7 @@ import {
 } from "../api/hooks";
 import type { Call, CallSourceQuality, TranscriptSegment } from "../api/types";
 import { hasPlayableAudio, isBackfilled } from "../api/types";
+import { PagedChip, pagedLabels, pagedTones } from "../components/calls/PagedChip";
 import { formatPlayTime, usePlaybackDuration } from "../components/player/playback";
 import { Waveform } from "../components/player/Waveform";
 import { Button, GuardedButton } from "../components/ui/Button";
@@ -192,7 +192,7 @@ export function CallDetail() {
     hasPlayableAudio(call.data?.audio_state),
   );
   const transcripts = useCallTranscripts(Number.isFinite(callId) ? callId : null);
-  const { canWrite, isAdmin } = useCurrentUser();
+  const { canWrite, isAdmin, radioDirectory, radioVisibility } = useCurrentUser();
   const agencyName = useAgencyLabel();
   const updateCall = useUpdateCall();
   const retranscribe = useRetranscribe();
@@ -227,16 +227,16 @@ export function CallDetail() {
   const conversation = useConversation(detail?.conversation_id ?? null);
   // The patch chips show each member channel by name, not just its number.
   const talkgroups = useTalkgroups();
-  // The roster identity of the radio that keyed up. One extra request on this page,
-  // and none at all on the calls list.
-  const radio = useRadio(detail?.radio_id ?? null);
+  // The roster identity of the radio that keyed up, carried by the call detail itself
+  // (`radio_unit`, `radio_person`), so a guest who may not open the radio's own page still
+  // sees it — callsign and names are a guest's unless `guest_radio_visibility` is `hidden`.
   const identity = [
-    radio.data?.current_unit
-      ? radio.data.current_unit.name
-        ? `${radio.data.current_unit.callsign} — ${radio.data.current_unit.name}`
-        : radio.data.current_unit.callsign
+    detail?.radio_unit
+      ? detail.radio_unit.name
+        ? `${detail.radio_unit.callsign} — ${detail.radio_unit.name}`
+        : detail.radio_unit.callsign
       : null,
-    radio.data?.current_person?.name ?? null,
+    detail?.radio_person?.name ?? null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -393,6 +393,30 @@ export function CallDetail() {
                   {detail.alert ? "page" : "tone"}
                 </span>
               </Tip>
+            ) : null}
+            {pagedLabels(detail.pages).length ? (
+              <Tip label={`${HELP["call.header.paged"]} ${pagedTones(detail.pages)}`}>
+                <span tabIndex={0} className="inline-flex">
+                  <PagedChip pages={detail.pages} className="py-0.5" />
+                </span>
+              </Tip>
+            ) : null}
+            {/* The same page heard on another channel — the VHF paging channel carrying
+                what the P25 talkgroup did — linked, so either copy leads to the other. */}
+            {detail.page_twins.length ? (
+              <span className="inline-flex flex-wrap items-center gap-1 text-[11px] text-ink-2">
+                Also heard on
+                {detail.page_twins.map((twin) => (
+                  <Tip key={twin.id} label={HELP["call.header.pageTwin"]}>
+                    <Link to={`/calls/${twin.id}`} className={chipClass(false)}>
+                      {twin.talkgroup_alias ?? (twin.tgid !== null ? `TG ${twin.tgid}` : "another channel")}
+                      {twin.system_name ? (
+                        <span className="text-[11px] opacity-80">{twin.system_name}</span>
+                      ) : null}
+                    </Link>
+                  </Tip>
+                ))}
+              </span>
             ) : null}
             {detail.encrypted ? (
               <Tip label={HELP["call.header.encrypted"]}>
@@ -649,17 +673,20 @@ export function CallDetail() {
           </summary>
           <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-line p-4 sm:flex sm:flex-wrap sm:items-start">
             <Field label="Radio" help="call.header.radio">
-              {detail.radio_id ? (
+              {detail.radio_id && radioDirectory ? (
                 <Link to={`/radios/${detail.radio_id}`} className="text-ink hover:underline">
                   {detail.radio_label}
                 </Link>
+              ) : detail.radio_label ? (
+                <span className="text-ink">{detail.radio_label}</span>
+              ) : radioVisibility === "hidden" ? (
+                <span className="text-muted">Shown when signed in</span>
               ) : (
                 <span className="text-muted">Unresolved</span>
               )}
-              {/* Who that radio belongs to, from the roster. Fetched from the radio's own
-                  detail rather than added to the call payload: the calls list is the hot
-                  query in this application and must not grow a join for a label only the
-                  detail page shows. */}
+              {/* Who that radio belongs to, from the roster. On the call detail payload
+                  only, never the calls list: that is the hot query in this application and
+                  must not grow a join for a label only the detail page shows. */}
               {identity ? (
                 <Tip label={HELP["call.header.identity"]}>
                   <span className="block text-[11px] text-muted">{identity}</span>
@@ -761,7 +788,7 @@ export function CallDetail() {
                     }}
                   >
                     <span className="w-12 shrink-0 tabular-nums text-muted">{source.pos_s.toFixed(1)}s</span>
-                    {source.radio_id ? (
+                    {source.radio_id && radioDirectory ? (
                       <Link
                         to={`/radios/${source.radio_id}`}
                         className="font-medium text-ink hover:underline"

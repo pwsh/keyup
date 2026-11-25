@@ -82,7 +82,7 @@
           "auth"
         ],
         "summary": "The current session",
-        "description": "Answers 200 for anonymous callers too, with `user: null` \u2014 the SPA uses it to decide whether to show the editing controls. `auth_required_read` reports whether reading this deployment needs an account at all.",
+        "description": "Answers 200 for anonymous callers too, with `user: null` \u2014 the SPA uses it to decide whether to show the editing controls. `auth_required_read` reports whether reading this deployment needs an account at all, and `radio_visibility` what this caller is shown of the radios (the radio pages are hidden unless it is `public`).",
         "operationId": "me_api_auth_me_get",
         "responses": {
           "200": {
@@ -542,6 +542,50 @@
               "title": "Alert"
             },
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
           },
           {
             "name": "has_audio",
@@ -1349,6 +1393,50 @@
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
           },
           {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
+          },
+          {
             "name": "has_audio",
             "in": "query",
             "required": false,
@@ -2103,6 +2191,50 @@
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
           },
           {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
+          },
+          {
             "name": "has_audio",
             "in": "query",
             "required": false,
@@ -2852,6 +2984,50 @@
               "title": "Alert"
             },
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
           },
           {
             "name": "has_audio",
@@ -4155,6 +4331,50 @@
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
           },
           {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
+          },
+          {
             "name": "has_audio",
             "in": "query",
             "required": false,
@@ -5063,6 +5283,50 @@
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
           },
           {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
+          },
+          {
             "name": "has_audio",
             "in": "query",
             "required": false,
@@ -5405,7 +5669,7 @@
           "search"
         ],
         "summary": "Prefix suggestions for the search box",
-        "description": "Talkgroup aliases, roster units and personnel, radio unit ids and aliases, and user tags matching `q`, busiest first. Each carries its `kind`, so the search box can say what it is offering. With `fuzzy=true`, any room left under `limit` is filled with aliases, callsigns and names *spelled like* `q` (pg_trgm word similarity), marked `fuzzy`.",
+        "description": "Talkgroup aliases, roster units and personnel, radio unit ids and aliases, and user tags matching `q`, busiest first. Under `guest_radio_visibility=on_air_only` a guest is offered talkgroups, tags, unit callsigns and personnel names (no stored radio aliases, no ranks); under `hidden`, talkgroups and tags only. Each carries its `kind`, so the search box can say what it is offering. With `fuzzy=true`, any room left under `limit` is filled with aliases, callsigns and names *spelled like* `q` (pg_trgm word similarity), marked `fuzzy`.",
         "operationId": "suggest_api_search_suggest_get",
         "parameters": [
           {
@@ -5868,7 +6132,7 @@
           "directory"
         ],
         "summary": "Import an sdrtrunk playlist or a CSV",
-        "description": "Reads an sdrtrunk `default.xml` (`<alias name group color><id type=\"talkgroup\" value/></alias>`) or a CSV and writes aliases, groups, categories, RadioReference service tags, agency codes and colors onto `talkgroups` and `radios`. Unlike ingest, the importer **overwrites** aliases: importing a playlist is an explicit act, and the playlist is the recorder operator's own naming. Send the file as multipart `file=@default.xml` or a JSON body `{\"content\": \"\u2026\", \"format\": \"xml\"}`.",
+        "description": "Reads an sdrtrunk `default.xml` (`<alias name group color><id type=\"talkgroup\" value/></alias>`) or a CSV and writes aliases, groups, categories, RadioReference service tags, agency codes and colors onto `talkgroups` and `radios`. Unlike ingest, the importer **overwrites** talkgroup aliases: importing a playlist is an explicit act, and the playlist is the recorder operator's own naming. A radio's alias is replaced only when the alias rule allows (docs/TALKGROUPS.md): never one an operator set by hand (counted in `kept_manual`) or the radio's own on-air alias. A radio this archive has never heard is never created: it is counted in `radios_not_heard` and skipped. Send the file as multipart `file=@default.xml` or a JSON body `{\"content\": \"\u2026\", \"format\": \"xml\"}`.",
         "operationId": "import_talkgroups_api_talkgroups_import_post",
         "parameters": [
           {
@@ -5929,7 +6193,7 @@
           "directory"
         ],
         "summary": "Import radio aliases from a playlist or CSV",
-        "description": "The same importer as `/talkgroups/import`; radio ids in the playlist become `radios` rows.",
+        "description": "The same importer as `/talkgroups/import`; radio ids in the playlist name existing `radios` rows. A radio id this archive has never heard is never created: it is counted in `radios_not_heard` and skipped. A radio alias set by hand is never replaced (`kept_manual`); the playlist's name is kept as a candidate on the radio's page.",
         "operationId": "import_radios_api_radios_import_post",
         "parameters": [
           {
@@ -6280,6 +6544,42 @@
             "description": "Only radios with (or without) a unit id"
           },
           {
+            "name": "alias_source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "manual",
+                          "talker",
+                          "import",
+                          "playlist",
+                          "recorder"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "const": "none",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where the alias came from; repeat for OR. `none` = no recorded source (no alias, or one stored before provenance existed). Signed-in readers only.",
+              "title": "Alias Source"
+            },
+            "description": "Where the alias came from; repeat for OR. `none` = no recorded source (no alias, or one stored before provenance existed). Signed-in readers only."
+          },
+          {
             "name": "activity",
             "in": "query",
             "required": false,
@@ -6301,6 +6601,63 @@
               "title": "Activity"
             },
             "description": "`transmitted` = has keyed up (call_count > 0); `seen` = present on the control channel but silent (call_count == 0); default/`all` = both"
+          },
+          {
+            "name": "flag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "head7",
+                      "corrupt_chars",
+                      "numeric_only",
+                      "equals_radio_id",
+                      "shared_alias",
+                      "county_prefix_mismatch",
+                      "test_keyword",
+                      "conflicting_talker"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only radios the suspect-alias report flags with this rule; repeat for OR (`GET /api/admin/radios/suspect-aliases`). Signed-in readers only.",
+              "title": "Flag"
+            },
+            "description": "Only radios the suspect-alias report flags with this rule; repeat for OR (`GET /api/admin/radios/suspect-aliases`). Signed-in readers only."
+          },
+          {
+            "name": "suggested",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "agency",
+                      "kind",
+                      "home_system"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only radios carrying an inference suggestion for this field (P4, not yet accepted); repeat for OR. Signed-in readers only.",
+              "title": "Suggested"
+            },
+            "description": "Only radios carrying an inference suggestion for this field (P4, not yet accepted); repeat for OR. Signed-in readers only."
           },
           {
             "name": "sort",
@@ -6436,6 +6793,106 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RadioPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadioOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/radios/{radio_id}/aliases": {
+      "get": {
+        "tags": [
+          "directory"
+        ],
+        "summary": "Every alias proposed for a radio",
+        "description": "One row per source and value \u2014 an operator's entry, the radio's own on-air alias, an imported list, a recorder playlist, a recorder \u2014 newest sighting first, whether or not it is the alias the radio carries. Signed-in readers only.",
+        "operationId": "radio_aliases_api_radios__radio_id__aliases_get",
+        "parameters": [
+          {
+            "name": "radio_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Radio Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AliasCandidateOut"
+                  },
+                  "title": "Response Radio Aliases Api Radios  Radio Id  Aliases Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/radios/{radio_id}/aliases/accept": {
+      "post": {
+        "tags": [
+          "directory"
+        ],
+        "summary": "Use one of a radio's proposed aliases",
+        "description": "Makes `value` \u2014 one of the radio's candidates (`GET /radios/{id}/aliases`) \u2014 its alias, as if typed in: source `manual`, so no automated source replaces it afterwards.",
+        "operationId": "accept_radio_alias_api_radios__radio_id__aliases_accept_post",
+        "parameters": [
+          {
+            "name": "radio_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Radio Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AliasAcceptIn"
               }
             }
           }
@@ -6628,7 +7085,7 @@
           "directory"
         ],
         "summary": "Edit a system",
-        "description": "Only the keys present are written. `name` and `description` are the two fields that are ours to choose; `wacn`, `system_id`, `nac` and `protocol` are what the control channel announced about itself and are filled from what the recorder heard. `systems.name` is unique across the archive, so a clash is a 409 naming the system that already has it.",
+        "description": "Only the keys present are written. `name` and `description` are the two fields that are ours to choose; `wacn`, `system_id`, `nac` and `protocol` are what the control channel announced about itself and are filled from what the recorder heard. `systems.name` is unique across the archive, so a clash is a 409 naming the system that already has it.\n\nThe export destinations (`bcfy_api_key`, `bcfy_system_id`, `openmhz_short_name`, `openmhz_api_key`) are a system's own Broadcastify Calls account and OpenMHz system (docs/EXPORTERS.md, \"Per-system destinations\") and need an admin. The two keys are write-only: an empty string keeps the stored key, `null` clears it, and the response says only whether one is set.",
         "operationId": "patch_system_api_systems__system_id__patch",
         "parameters": [
           {
@@ -7410,6 +7867,58 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VocabularyOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/roster": {
+      "get": {
+        "tags": [
+          "roster"
+        ],
+        "summary": "Unit callsigns and personnel names",
+        "description": "The roster by name only: each unit's callsign and name, each person's name, sorted. `q` matches those names. Open to a guest unless `guest_radio_visibility` is `hidden`; the full records (`/units`, `/personnel`) need a sign-in.",
+        "operationId": "roster_names_api_roster_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Callsign or name",
+              "title": "Q"
+            },
+            "description": "Callsign or name"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RosterNames"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -8965,6 +9474,50 @@
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
           },
           {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
+          },
+          {
             "name": "has_audio",
             "in": "query",
             "required": false,
@@ -9822,6 +10375,138 @@
         }
       }
     },
+    "/api/radios/{radio_id}/sightings": {
+      "get": {
+        "tags": [
+          "directory"
+        ],
+        "summary": "Where a radio was heard",
+        "description": "One row per site and source, newest first: `call` and `event` rows are calls and control-channel messages the archive heard, with the site, the talkgroup of the newest one, when it was first and last heard there and how many times; an `import` row is an imported list's report that the radio was at a site \u2014 *not heard here* \u2014 with the batch that reported it. Signed-in readers only, under every guest policy.",
+        "operationId": "radio_sightings_api_radios__radio_id__sightings_get",
+        "parameters": [
+          {
+            "name": "radio_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Radio Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "description": "Most rows to return",
+              "default": 200,
+              "title": "Limit"
+            },
+            "description": "Most rows to return"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RadioSightingOut"
+                  },
+                  "title": "Response Radio Sightings Api Radios  Radio Id  Sightings Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sites/{site_id}/roamers": {
+      "get": {
+        "tags": [
+          "directory"
+        ],
+        "summary": "Radios from other systems heard at a site",
+        "description": "Every radio heard at the site (calls and control-channel events) in the last `days`, counted by the home system its id carries: `home` (the site's own system), `local` (heard only in the plain form, home unknown) and `roaming` (homed elsewhere), with the roaming radios listed, most recent first. Imported lists' reports are not counted: nobody here heard them. Signed-in readers only, under every guest policy.",
+        "operationId": "site_roamers_api_sites__site_id__roamers_get",
+        "parameters": [
+          {
+            "name": "site_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Site Id"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 3650,
+              "minimum": 1,
+              "description": "How far back to look",
+              "default": 30,
+              "title": "Days"
+            },
+            "description": "How far back to look"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 0,
+              "description": "Most roaming radios to list",
+              "default": 50,
+              "title": "Limit"
+            },
+            "description": "Most roaming radios to list"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteRoamersOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/stats/overview": {
       "get": {
         "tags": [
@@ -10371,6 +11056,50 @@
               "title": "Alert"
             },
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
           },
           {
             "name": "has_audio",
@@ -11122,6 +11851,50 @@
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
           },
           {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
+          },
+          {
             "name": "has_audio",
             "in": "query",
             "required": false,
@@ -11432,7 +12205,7 @@
           "stats"
         ],
         "summary": "Per-radio volume",
-        "description": "The same shape as `/stats/talkgroups`, plus each radio's busiest channel.",
+        "description": "The same shape as `/stats/talkgroups`, plus each radio's busiest channel. Empty for a guest unless `guest_radio_visibility` is `public`.",
         "operationId": "radios_api_stats_radios_get",
         "parameters": [
           {
@@ -11882,6 +12655,50 @@
               "title": "Alert"
             },
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
           },
           {
             "name": "has_audio",
@@ -12841,6 +13658,50 @@
               "title": "Alert"
             },
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
           },
           {
             "name": "has_audio",
@@ -14798,6 +15659,50 @@
               "title": "Alert"
             },
             "description": "Only pages (true) \u2014 a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted."
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count.",
+              "title": "Paged"
+            },
+            "description": "Only calls in which the tone plan recognised a page (true) \u2014 a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) \u2014 or only those with none (false). A pair no entry names does not count."
+          },
+          {
+            "name": "paged_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR",
+              "examples": [
+                [
+                  3
+                ]
+              ],
+              "title": "Paged Entry"
+            },
+            "description": "Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR"
           },
           {
             "name": "has_audio",
@@ -17573,6 +18478,719 @@
         }
       }
     },
+    "/api/admin/radios/import": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Dry-run a radio alias list (admin)",
+        "description": "Uploads a radio alias list and plans it against the archive **without changing anything**: the plan is stored as an import batch with status `dry_run` and its report is returned. Commit is a separate step.\n\nFormats (`format=auto` detects them): the sighting CSV `Date,System,Site,Name,RadioID,Alias,Talkgroup,WACN,NETSYS,NAC,CNTRL,FREQ` (WACN, NETSYS and NAC hexadecimal), a generic CSV `radio_id,alias[,system,wacn,home_system,agency_code,unit_id,kind,last_heard,site,tgid]`, or an sdrtrunk `default.xml`.\n\n`system_map` is required: a JSON object or `NAME=TARGET` pairs mapping each system the list names to a keyup system name, or to `skip`; `*` maps rows that name no system. An unmapped name rejects its rows; a record never matches outside its mapped system. A radio this archive has never heard is reported as `not_heard` and is never created. `origin` is a free-text note of where the list came from. The per-row table is at `GET /api/admin/radios/import/{id}/report.csv`.",
+        "operationId": "dry_run_import_api_admin_radios_import_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_dry_run_import_api_admin_radios_import_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportBatchDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List radio alias list imports (admin)",
+        "operationId": "list_imports_api_admin_radios_import_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportBatchPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/import/{batch_id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "One radio alias list import and its report (admin)",
+        "operationId": "get_import_api_admin_radios_import__batch_id__get",
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Batch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportBatchDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/import/{batch_id}/report.csv": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "An import's per-row report as CSV (admin)",
+        "description": "One line per list row and radio it names: `line_no,system,radio_id,alias,confidence,status,reason,radio_pk,current_alias,current_source,outcome,outcome_reason,site,site_known,tgid,tgid_known,last_heard`.",
+        "operationId": "import_report_csv_api_admin_radios_import__batch_id__report_csv_get",
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Batch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/import/{batch_id}/commit": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Commit a reviewed radio alias list dry run (admin)",
+        "description": "Applies a `dry_run` batch. The stored list is planned again against the archive as it is now; if that plan differs materially from the reviewed report (any report line's status, radio or alias outcome) nothing is written and the answer is `409` with the differences under `drift` \u2014 run a new dry run. Aliases go through the alias rule as source `import` (never over an operator's alias; never guest-visible), every value is kept as a candidate, and each radio gets an external sighting (`radio_sightings`, source `import`); a radio's last-heard columns and call count are never touched and no radio is created.\n\nThe radios are applied a chunk at a time, one transaction each, so the live feed never waits on more than one chunk; `progress` shows how far it got. A commit that stops part way (a restart, or a `409` drift because a radio changed under it) is continued by committing again \u2014 the rest is re-checked against the reviewed report first \u2014 or taken back with revert.\n\n`409` too when the batch is not a dry run, or when the same file with the same system map and options is already committed (`duplicate_of`) \u2014 pass `force=true` to commit it again anyway (`force` never overrides drift).",
+        "operationId": "commit_import_api_admin_radios_import__batch_id__commit_post",
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Batch Id"
+            }
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "commit although the same list is already committed",
+              "default": false,
+              "title": "Force"
+            },
+            "description": "commit although the same list is already committed"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportBatchDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such batch"
+          },
+          "409": {
+            "description": "State, duplicate or drift"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/import/{batch_id}/revert": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Revert a committed radio alias list import (admin)",
+        "description": "Takes a `committed` batch back: each alias it set is restored to its earlier value only where the radio still holds the batch's value (a later manual edit, on-air promotion or another import is kept); its share of alias candidates and external sightings is removed, while rows another committed batch also reported keep that batch's evidence. The batch is marked `reverted`. A commit that stopped part way can be reverted too. Runs a chunk of radios per transaction like commit; one that stops part way is continued by reverting again. `409` when the batch is not committed.",
+        "operationId": "revert_import_api_admin_radios_import__batch_id__revert_post",
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Batch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportBatchDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such batch"
+          },
+          "409": {
+            "description": "Not committed"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/suspect-aliases": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Radios whose alias looks wrong (admin)",
+        "description": "Computed on demand over every radio, read-only. Rules: `head7`, `corrupt_chars`, `numeric_only`, `equals_radio_id`, `shared_alias`, `county_prefix_mismatch`, `test_keyword`, `conflicting_talker` (docs/TALKGROUPS.md). `rules` counts each rule for the `system` filter; `items` are the radios flagged by `rule` (any rule when omitted), sorted by id. `county_prefix_mismatch` runs only with the county-prefix convention on.",
+        "operationId": "suspect_aliases_api_admin_radios_suspect_aliases_get",
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "head7",
+                      "corrupt_chars",
+                      "numeric_only",
+                      "equals_radio_id",
+                      "shared_alias",
+                      "county_prefix_mismatch",
+                      "test_keyword",
+                      "conflicting_talker"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only radios this rule flags; repeat for OR. Omitted: every rule.",
+              "title": "Rule"
+            },
+            "description": "Only radios this rule flags; repeat for OR. Omitted: every rule."
+          },
+          {
+            "name": "system",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this system's radios (system id)",
+              "title": "System"
+            },
+            "description": "Only this system's radios (system id)"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuspectAliasReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/suspect-aliases.csv": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The suspect-alias report as CSV (admin)",
+        "description": "Every flagged radio (no paging), one line each: `radio_pk,system_id,system,radio_id,wacn,home_system_id,alias,alias_source,alias_confidence,call_count,last_seen_at,rules,details`. `rules` is `;`-separated. Same `rule` and `system` filters as the JSON report.",
+        "operationId": "suspect_aliases_csv_api_admin_radios_suspect_aliases_csv_get",
+        "parameters": [
+          {
+            "name": "rule",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "head7",
+                      "corrupt_chars",
+                      "numeric_only",
+                      "equals_radio_id",
+                      "shared_alias",
+                      "county_prefix_mismatch",
+                      "test_keyword",
+                      "conflicting_talker"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only radios this rule flags; repeat for OR. Omitted: every rule.",
+              "title": "Rule"
+            },
+            "description": "Only radios this rule flags; repeat for OR. Omitted: every rule."
+          },
+          {
+            "name": "system",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this system's radios (system id)",
+              "title": "System"
+            },
+            "description": "Only this system's radios (system id)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/prefix-rules": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Alias prefix rules with live counts (admin)",
+        "description": "Every rule, oldest first, with `matching` (radios whose alias starts with the prefix in the rule's scope) and `suggested` (radios whose current suggestion cites the rule); the county-prefix convention's state; and how many radios carry a suggestion per field.",
+        "operationId": "list_prefix_rules_api_admin_radios_prefix_rules_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrefixRuleList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Add an alias prefix rule (admin)",
+        "description": "`prefix` is compared with the start of each alias (trimmed, spaces collapsed, case ignored). One rule per prefix and scope (`409` otherwise). Every radio's suggestions are re-evaluated before the rule is returned; nothing but suggestions changes.",
+        "operationId": "create_prefix_rule_api_admin_radios_prefix_rules_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrefixRuleIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrefixRuleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/prefix-rules/{rule_id}": {
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change an alias prefix rule (admin)",
+        "description": "Only the fields sent change; the result must still suggest an agency or a kind.",
+        "operationId": "patch_prefix_rule_api_admin_radios_prefix_rules__rule_id__patch",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrefixRulePatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrefixRuleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete an alias prefix rule (admin)",
+        "description": "The suggestions it made are re-evaluated (another rule may now decide them, or none). Values already accepted stay: they are the radio's own now.",
+        "operationId": "delete_prefix_rule_api_admin_radios_prefix_rules__rule_id__delete",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/suggestions/accept": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Accept radio suggestions (admin)",
+        "description": "Writes each selected suggestion into the radio's own column (`agency_code`, `kind`, `home_system_id`) and clears it. A home system is not accepted where that radio id is already filed with that home system on another row (`skipped`: merge the two).",
+        "operationId": "accept_suggestions_api_admin_radios_suggestions_accept_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionDecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionDecisionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/radios/suggestions/reject": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reject radio suggestions (admin)",
+        "description": "Clears each selected suggestion and remembers it (`suggestion_meta.rejected`): the same value is never suggested for that field of that radio again.",
+        "operationId": "reject_suggestions_api_admin_radios_suggestions_reject_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionDecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionDecisionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/agencies": {
       "get": {
         "tags": [
@@ -18405,6 +20023,313 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Status Activity Api Status Activity Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tone-plan": {
+      "get": {
+        "tags": [
+          "tone plan"
+        ],
+        "summary": "The tone plan",
+        "description": "Every tone-plan entry \u2014 which tones mean which department (or all-call tone) was paged \u2014 with how many page events each matched in the last 30 days (tests excluded, a page heard on two channels counted once). Ordered by label. `notes` and `source` are the operator's own bookkeeping and come back null unless the caller is an admin.",
+        "operationId": "list_entries_api_tone_plan_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TonePlanEntryOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Entries Api Tone Plan Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "tone plan"
+        ],
+        "summary": "Add a tone-plan entry (admin)",
+        "description": "`two_tone` is an ordered A/B pair, `warble` two tones alternating in either order, `single` one long tone (no `b_hz`). `tolerance_hz` defaults to 15. Calls already stored are not re-read until `POST /api/tone-plan/rematch` (or `keyup pages rematch`).",
+        "operationId": "create_entry_api_tone_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TonePlanEntryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TonePlanEntryOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tone-plan/{entry_id}": {
+      "patch": {
+        "tags": [
+          "tone plan"
+        ],
+        "summary": "Edit a tone-plan entry (admin)",
+        "operationId": "patch_entry_api_tone_plan__entry_id__patch",
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TonePlanEntryIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TonePlanEntryOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such entry"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "tone plan"
+        ],
+        "summary": "Delete a tone-plan entry (admin)",
+        "description": "The calls it matched keep their page rows, now unnamed, until the next re-match.",
+        "operationId": "delete_entry_api_tone_plan__entry_id__delete",
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such entry"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tone-plan/rematch": {
+      "post": {
+        "tags": [
+          "tone plan"
+        ],
+        "summary": "Re-match recent calls against the tone plan (admin)",
+        "description": "Re-runs the matcher over every toned call of the last `days` (default 30, at most 31) from the tones stored on it \u2014 no audio is read, and no alert fires. One rematch runs at a time: a second request while one is going is refused with 409. For a longer range use `keyup pages rematch --since`.",
+        "operationId": "rematch_api_tone_plan_rematch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToneRematchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToneRematchOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another rematch is running"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tone-plan/suggestions": {
+      "get": {
+        "tags": [
+          "tone plan"
+        ],
+        "summary": "Suggested entries from transcripts (admin)",
+        "description": "Two-tone pairs no enabled entry names, heard at least `min_count` times in the last `days`, each with the unit the dispatcher most often named right after the tones (the first phrase ending in Fire, FD, Ambulance, EMS, Rescue or Department) and that name's share among the transcripts that named one. Low-confidence suggestions are listed too; sorted by how often the pair was heard.",
+        "operationId": "suggestions_api_tone_plan_suggestions_get",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          },
+          {
+            "name": "min_count",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 5,
+              "title": "Min Count"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ToneSuggestionOut"
+                  },
+                  "title": "Response Suggestions Api Tone Plan Suggestions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tone-plan/suggestions/accept": {
+      "post": {
+        "tags": [
+          "tone plan"
+        ],
+        "summary": "Accept a suggestion as a tone-plan entry (admin)",
+        "description": "Creates a `two_tone` entry with `source='suggested'` and re-matches the calls that carried an unnamed pair within its tolerance, so they read the new label at once.",
+        "operationId": "accept_suggestion_api_tone_plan_suggestions_accept_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToneSuggestionAccept"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TonePlanEntryOut"
                 }
               }
             }
@@ -19803,7 +21728,8 @@
               "exemplar_changed",
               "disk_low",
               "health",
-              "emergency"
+              "emergency",
+              "page"
             ],
             "title": "Kind"
           },
@@ -19947,7 +21873,8 @@
               "exemplar_changed",
               "disk_low",
               "health",
-              "emergency"
+              "emergency",
+              "page"
             ],
             "title": "Kind"
           },
@@ -20056,6 +21983,103 @@
           "kind"
         ],
         "title": "AlertRuleOut"
+      },
+      "AliasAcceptIn": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Value",
+            "description": "A candidate's `value`, exactly as listed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "title": "AliasAcceptIn",
+        "description": "``POST /radios/{id}/aliases/accept``: which candidate to make the radio's alias."
+      },
+      "AliasCandidateOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "talker",
+              "import",
+              "playlist",
+              "recorder"
+            ],
+            "title": "Source"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "full",
+              "head7",
+              "unknown"
+            ],
+            "title": "Confidence",
+            "default": "unknown"
+          },
+          "first_seen_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Seen At"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "sightings": {
+            "type": "integer",
+            "title": "Sightings",
+            "default": 0
+          },
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "value"
+        ],
+        "title": "AliasCandidateOut",
+        "description": "One alias proposed for a radio by one source (``radio_alias_candidates``)."
       },
       "ApiTokenCreated": {
         "properties": {
@@ -21836,6 +23860,44 @@
         "type": "object",
         "title": "Body_call_upload_api_call_upload_post"
       },
+      "Body_dry_run_import_api_admin_radios_import_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "system_map": {
+            "type": "string",
+            "title": "System Map",
+            "description": "JSON object or NAME=TARGET pairs"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "Where the list came from"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format",
+            "description": "auto, sighting_csv, generic_csv or sdrtrunk_xml",
+            "default": "auto"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "system_map"
+        ],
+        "title": "Body_dry_run_import_api_admin_radios_import_post"
+      },
       "Body_import_export_api_admin_bcfy_stats_import_post": {
         "properties": {
           "file": {
@@ -22804,6 +24866,14 @@
             "title": "Starred",
             "default": false
           },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/CallPageOut"
+            },
+            "type": "array",
+            "title": "Pages",
+            "description": "Who was paged: the call's tones matched against the tone plan, in order (docs/TONE_PAGES.md). Filter with `?paged=true` or `?paged_entry=<id>`."
+          },
           "audio_url": {
             "type": "string",
             "title": "Audio Url",
@@ -22886,6 +24956,28 @@
               }
             ]
           },
+          "radio_unit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The unit the roster says holds the talking radio now (callsign and name). Shown to a guest unless `guest_radio_visibility` is `hidden`."
+          },
+          "radio_person": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person the roster says holds the talking radio now (name). Shown to a guest unless `guest_radio_visibility` is `hidden`."
+          },
           "patch": {
             "anyOf": [
               {
@@ -22962,6 +25054,14 @@
             },
             "type": "array",
             "title": "Conversation Call Ids"
+          },
+          "page_twins": {
+            "items": {
+              "$ref": "#/components/schemas/PageTwinOut"
+            },
+            "type": "array",
+            "title": "Page Twins",
+            "description": "Other channels the same page was heard on (one page event, linked by time and tones)"
           },
           "links": {
             "items": {
@@ -23602,6 +25702,14 @@
             "type": "boolean",
             "title": "Starred",
             "default": false
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/CallPageOut"
+            },
+            "type": "array",
+            "title": "Pages",
+            "description": "Who was paged: the call's tones matched against the tone plan, in order (docs/TONE_PAGES.md). Filter with `?paged=true` or `?paged_entry=<id>`."
           },
           "audio_url": {
             "type": "string",
@@ -24593,6 +26701,32 @@
         "type": "object",
         "title": "CountersIn",
         "description": "A recorder's instance-level lifetime counters, reported alongside its tuners.\n\nDeliberately a handful of totals rather than a metrics dump: enough to see that a\nrecorder is delivering calls and not filling its disk.  All are non-negative \u2014 they are\nmonotonic counters and two are byte gauges \u2014 and a value past :data:`MAX_COUNTER` is\nrefused as wrapped rather than stored as a total."
+      },
+      "CountyPrefixStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Setting `radio_id_county_prefix_enabled`"
+          },
+          "digits": {
+            "type": "integer",
+            "title": "Digits",
+            "description": "Setting `radio_id_county_prefix_digits`"
+          },
+          "suggested": {
+            "type": "integer",
+            "title": "Suggested",
+            "description": "Radios carrying a home-system suggestion from the convention"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "digits",
+          "suggested"
+        ],
+        "title": "CountyPrefixStatus"
       },
       "DailyPoint": {
         "properties": {
@@ -25617,6 +27751,14 @@
             "type": "array",
             "title": "Trunked Systems",
             "description": "Every system Broadcastify **Calls** may publish \u2014 the trunked ones (`systems.is_trunked`). An empty list means the Calls uploader has nothing it could ever send, whatever its switch says, and the page offers the switch disabled rather than letting it be turned on against a conventional archive."
+          },
+          "export_systems": {
+            "items": {
+              "$ref": "#/components/schemas/ExportSystem"
+            },
+            "type": "array",
+            "title": "Export Systems",
+            "description": "Every system, with whether it is trunked and whether it carries a destination of its own per service. Calls and OpenMHz can publish a trunked system, or a conventional one with its own destination; the live Feed can stream any."
           }
         },
         "type": "object",
@@ -27008,6 +29150,291 @@
         "title": "HttpsStatusOut",
         "description": "Everything the HTTPS tab's status card shows."
       },
+      "ImportBatchDetail": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "Where the list came from, as the uploader wrote it"
+          },
+          "source_format": {
+            "type": "string",
+            "title": "Source Format",
+            "description": "`sighting_csv`, `generic_csv` or `sdrtrunk_xml`"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "system_map": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "System Map"
+          },
+          "options": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Options"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "`dry_run`, `committed` or `reverted`"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "committed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Committed At"
+          },
+          "reverted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reverted At"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress",
+            "description": "Set while a commit or revert is under way or stopped part way: `state` (`committing` \u2014 `status` is still `dry_run` \u2014 or `reverting`), `radios_done`, `radios_total`, `chunks`. Commit (or revert) again to continue it."
+          },
+          "report": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "source_format",
+          "sha256",
+          "system_map",
+          "status",
+          "rows"
+        ],
+        "title": "ImportBatchDetail",
+        "description": "A batch with its dry-run report (the per-row table is at `\u2026/report.csv`)."
+      },
+      "ImportBatchOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "Where the list came from, as the uploader wrote it"
+          },
+          "source_format": {
+            "type": "string",
+            "title": "Source Format",
+            "description": "`sighting_csv`, `generic_csv` or `sdrtrunk_xml`"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "system_map": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "System Map"
+          },
+          "options": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Options"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "`dry_run`, `committed` or `reverted`"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "committed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Committed At"
+          },
+          "reverted_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reverted At"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress",
+            "description": "Set while a commit or revert is under way or stopped part way: `state` (`committing` \u2014 `status` is still `dry_run` \u2014 or `reverting`), `radios_done`, `radios_total`, `chunks`. Commit (or revert) again to continue it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "source_format",
+          "sha256",
+          "system_map",
+          "status",
+          "rows"
+        ],
+        "title": "ImportBatchOut",
+        "description": "One radio list import, without its report."
+      },
+      "ImportBatchPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ImportBatchOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ImportBatchPage"
+      },
       "ImportReport": {
         "properties": {
           "format": {
@@ -27130,6 +29557,18 @@
             "type": "integer",
             "title": "Skipped Agency Codes",
             "description": "CSV rows whose `agency_code` cell named no agency in this deployment (see `GET /agencies`). Dropped the same way, and for a harder reason: the column is a foreign key, so writing one would abort the whole import at that row.",
+            "default": 0
+          },
+          "kept_manual": {
+            "type": "integer",
+            "title": "Kept Manual",
+            "description": "Radios whose alias an operator set by hand: a playlist never replaces it. The playlist's name is kept as a candidate on the radio's page (`GET /radios/{id}/aliases`).",
+            "default": 0
+          },
+          "radios_not_heard": {
+            "type": "integer",
+            "title": "Radios Not Heard",
+            "description": "Distinct radio ids the playlist names that this archive has never heard on the system. They are skipped: a playlist import never creates a radio. `created` counts talkgroups only.",
             "default": 0
           }
         },
@@ -28062,6 +30501,34 @@
             "type": "boolean",
             "title": "Auth Required Read",
             "description": "False while reads are open to anonymous visitors"
+          },
+          "radio_visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "on_air_only",
+              "hidden"
+            ],
+            "title": "Radio Visibility",
+            "description": "What this caller is shown of the radios: `public` for any signed-in caller, otherwise the deployment's `guest_radio_visibility`. Anything but `public` means the radio directory and the radio pages answer 401.",
+            "default": "public"
+          },
+          "guest_radio_visibility": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "public",
+                  "on_air_only",
+                  "hidden"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guest Radio Visibility",
+            "description": "The deployment's `guest_radio_visibility`: what a guest is shown, whoever asks"
           }
         },
         "type": "object",
@@ -30222,6 +32689,281 @@
         "title": "PersonRef",
         "description": "Just enough of a person to render a byline and link to them."
       },
+      "PrefixRuleIn": {
+        "properties": {
+          "prefix": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Prefix",
+            "description": "Alias prefix, e.g. `52-` (case ignored)"
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id",
+            "description": "Only this system's radios; null: every system"
+          },
+          "agency_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agency Code",
+            "description": "The agency to suggest (an agency code)"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "console",
+                  "portable",
+                  "mobile"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind",
+            "description": "The kind to suggest"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prefix"
+        ],
+        "title": "PrefixRuleIn",
+        "description": "A new alias prefix rule: at least one of `agency_code` and `kind`."
+      },
+      "PrefixRuleList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PrefixRuleOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "county_prefix": {
+            "$ref": "#/components/schemas/CountyPrefixStatus"
+          },
+          "suggested": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Suggested",
+            "description": "Radios carrying a suggestion, per field"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "county_prefix",
+          "suggested"
+        ],
+        "title": "PrefixRuleList"
+      },
+      "PrefixRuleOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id"
+          },
+          "system_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Name"
+          },
+          "prefix": {
+            "type": "string",
+            "title": "Prefix"
+          },
+          "agency_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agency Code"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "console",
+                  "portable",
+                  "mobile"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "matching": {
+            "type": "integer",
+            "title": "Matching",
+            "description": "Radios whose alias starts with the prefix (in scope), whatever they hold"
+          },
+          "suggested": {
+            "type": "integer",
+            "title": "Suggested",
+            "description": "Radios whose current suggestion cites this rule"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "prefix",
+          "created_at",
+          "matching",
+          "suggested"
+        ],
+        "title": "PrefixRuleOut",
+        "description": "One rule with its live counts."
+      },
+      "PrefixRulePatch": {
+        "properties": {
+          "prefix": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prefix"
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id"
+          },
+          "agency_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agency Code"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "console",
+                  "portable",
+                  "mobile"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "title": "PrefixRulePatch",
+        "description": "Fields to change on a rule; omitted fields are kept, `null` clears."
+      },
       "ProbeResult": {
         "properties": {
           "ok": {
@@ -30756,6 +33498,134 @@
             ],
             "title": "Alias"
           },
+          "alias_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "talker",
+                  "import",
+                  "playlist",
+                  "recorder"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Source",
+            "description": "Who set `alias`: `manual` (an operator), `talker` (the radio's own on-air alias), `import` (a radio list), `playlist` (a recorder playlist), `recorder` (sent with a call). Null when there is no alias, and always for a reader who is not signed in."
+          },
+          "alias_confidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "head7",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Confidence",
+            "description": "`full`: the whole alias; `head7`: only its first seven characters (a list format that cuts them); `unknown`. Null for a reader who is not signed in."
+          },
+          "alias_updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Updated At",
+            "description": "When `alias` last changed; null when not known, and for a reader who is not signed in"
+          },
+          "last_site_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Site Id",
+            "description": "The site of the newest call or control-channel event from this radio (never an imported list's report). Null when not known, and for a reader who is not signed in."
+          },
+          "last_tgid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Tgid",
+            "description": "The talkgroup number of that newest call or event. Null when not known, and for a reader who is not signed in."
+          },
+          "agency_suggested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agency Suggested",
+            "description": "An agency an alias prefix rule suggests for a radio with none (not applied until an admin accepts it). Null for a reader who is not signed in."
+          },
+          "kind_suggested": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "console",
+                  "portable",
+                  "mobile",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind Suggested",
+            "description": "A kind an alias prefix rule suggests for an `unknown` radio. Null for a guest."
+          },
+          "home_system_suggested": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home System Suggested",
+            "description": "A home P25 system the county-prefix convention suggests for a radio filed without one. Null for a guest."
+          },
+          "suggestion_meta": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion Meta",
+            "description": "Why: per field (`agency`, `kind`, `home_system`) `{rule_id, rule, evidence, confidence, at}`, and `rejected`: the values an admin turned down. Null for a guest."
+          },
           "unit_id": {
             "anyOf": [
               {
@@ -30911,6 +33781,14 @@
             "type": "integer",
             "title": "Event Count",
             "default": 0
+          },
+          "alias_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/AliasCandidateOut"
+            },
+            "type": "array",
+            "title": "Alias Candidates",
+            "description": "Every alias a source has proposed for this radio, newest sighting first. Empty for a reader who is not signed in."
           }
         },
         "type": "object",
@@ -31575,6 +34453,134 @@
             ],
             "title": "Alias"
           },
+          "alias_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "talker",
+                  "import",
+                  "playlist",
+                  "recorder"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Source",
+            "description": "Who set `alias`: `manual` (an operator), `talker` (the radio's own on-air alias), `import` (a radio list), `playlist` (a recorder playlist), `recorder` (sent with a call). Null when there is no alias, and always for a reader who is not signed in."
+          },
+          "alias_confidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "head7",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Confidence",
+            "description": "`full`: the whole alias; `head7`: only its first seven characters (a list format that cuts them); `unknown`. Null for a reader who is not signed in."
+          },
+          "alias_updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Updated At",
+            "description": "When `alias` last changed; null when not known, and for a reader who is not signed in"
+          },
+          "last_site_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Site Id",
+            "description": "The site of the newest call or control-channel event from this radio (never an imported list's report). Null when not known, and for a reader who is not signed in."
+          },
+          "last_tgid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Tgid",
+            "description": "The talkgroup number of that newest call or event. Null when not known, and for a reader who is not signed in."
+          },
+          "agency_suggested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agency Suggested",
+            "description": "An agency an alias prefix rule suggests for a radio with none (not applied until an admin accepts it). Null for a reader who is not signed in."
+          },
+          "kind_suggested": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "console",
+                  "portable",
+                  "mobile",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind Suggested",
+            "description": "A kind an alias prefix rule suggests for an `unknown` radio. Null for a guest."
+          },
+          "home_system_suggested": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home System Suggested",
+            "description": "A home P25 system the county-prefix convention suggests for a radio filed without one. Null for a guest."
+          },
+          "suggestion_meta": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion Meta",
+            "description": "Why: per field (`agency`, `kind`, `home_system`) `{rule_id, rule, evidence, confidence, at}`, and `rejected`: the values an admin turned down. Null for a guest."
+          },
           "unit_id": {
             "anyOf": [
               {
@@ -31693,7 +34699,8 @@
                 "type": "null"
               }
             ],
-            "title": "Alias"
+            "title": "Alias",
+            "description": "Set by hand: source `manual`, which no automated source (on-air alias, import, playlist, recorder) replaces. `null` or an empty string clears the alias and its source, so the automated sources may fill it again."
           },
           "unit_id": {
             "anyOf": [
@@ -32018,6 +35025,222 @@
         ],
         "title": "RadioReferenceSyncResult",
         "description": "One system's RadioReference sync."
+      },
+      "RadioSightingOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "call",
+              "event",
+              "import"
+            ],
+            "title": "Source"
+          },
+          "heard": {
+            "type": "boolean",
+            "title": "Heard",
+            "description": "True for a call or control-channel event heard here; false for an imported list's report"
+          },
+          "site_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Id"
+          },
+          "site_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Name"
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id"
+          },
+          "system_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Name"
+          },
+          "site_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Text",
+            "description": "The site as an imported list named it, when it did"
+          },
+          "tgid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tgid",
+            "description": "Talkgroup number of the newest sighting"
+          },
+          "talkgroup_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talkgroup Id"
+          },
+          "talkgroup_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talkgroup Alias"
+          },
+          "system_p25": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System P25"
+          },
+          "wacn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wacn"
+          },
+          "nac": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nac"
+          },
+          "control_frequency_hz": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Frequency Hz"
+          },
+          "first_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First At"
+          },
+          "last_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last At"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 0
+          },
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Id"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin",
+            "description": "Where the imported list came from, as recorded on its batch; null for a heard row"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "heard"
+        ],
+        "title": "RadioSightingOut",
+        "description": "One rolling \"this radio was heard at that site\" row (``radio_sightings``, P5).\n\n``source`` ``call`` / ``event`` rows are the archive's own hearing; an ``import`` row is\nan outside list's report that the radio was there, **not heard here**, and carries the\nbatch that reported it.  Staff-only."
       },
       "RadioStat": {
         "properties": {
@@ -33652,6 +36875,29 @@
         },
         "type": "object",
         "title": "RetentionRunResult"
+      },
+      "RosterNames": {
+        "properties": {
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/UnitRef"
+            },
+            "type": "array",
+            "title": "Units",
+            "description": "Callsign and name, by callsign"
+          },
+          "personnel": {
+            "items": {
+              "$ref": "#/components/schemas/PersonRef"
+            },
+            "type": "array",
+            "title": "Personnel",
+            "description": "Names, alphabetical"
+          }
+        },
+        "type": "object",
+        "title": "RosterNames",
+        "description": "``GET /roster`` \u2014 the roster by name only: what a guest may be shown of it (P6b)."
       },
       "SamplePoint": {
         "properties": {
@@ -35504,6 +38750,274 @@
         "title": "SiteProfileTraffic",
         "description": "A traffic channel the site granted in the newest window, busiest first."
       },
+      "SiteRoamerGroupOut": {
+        "properties": {
+          "wacn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wacn"
+          },
+          "home_system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home System Id"
+          },
+          "home_system_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home System Name",
+            "description": "The keyup system with that P25 system id (and WACN), when there is one"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "home",
+              "local",
+              "roaming"
+            ],
+            "title": "Kind",
+            "description": "`home`: homed on the site's own system; `local`: heard only in the plain (local) form, so its home is not on the air; `roaming`: homed on another system"
+          },
+          "radios": {
+            "type": "integer",
+            "title": "Radios"
+          },
+          "sightings": {
+            "type": "integer",
+            "title": "Sightings"
+          },
+          "last_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "radios",
+          "sightings"
+        ],
+        "title": "SiteRoamerGroupOut",
+        "description": "The radios heard at a site, counted by the home system their ids carry."
+      },
+      "SiteRoamerOut": {
+        "properties": {
+          "radio_pk": {
+            "type": "integer",
+            "title": "Radio Pk"
+          },
+          "radio_id": {
+            "type": "integer",
+            "title": "Radio Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label",
+            "description": "Unit id, else alias"
+          },
+          "wacn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wacn"
+          },
+          "home_system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home System Id"
+          },
+          "home_system_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home System Name"
+          },
+          "tgid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tgid"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "first_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First At"
+          },
+          "last_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "radio_pk",
+          "radio_id",
+          "count"
+        ],
+        "title": "SiteRoamerOut",
+        "description": "One radio from another system heard at the site."
+      },
+      "SiteRoamersOut": {
+        "properties": {
+          "site_id": {
+            "type": "integer",
+            "title": "Site Id"
+          },
+          "site_name": {
+            "type": "string",
+            "title": "Site Name"
+          },
+          "system_id": {
+            "type": "integer",
+            "title": "System Id"
+          },
+          "system_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Name"
+          },
+          "system_p25": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System P25",
+            "description": "The site's system's P25 system id"
+          },
+          "days": {
+            "type": "integer",
+            "title": "Days"
+          },
+          "radios": {
+            "type": "integer",
+            "title": "Radios",
+            "description": "Radios heard at the site in the window"
+          },
+          "home": {
+            "type": "integer",
+            "title": "Home"
+          },
+          "local": {
+            "type": "integer",
+            "title": "Local"
+          },
+          "roaming": {
+            "type": "integer",
+            "title": "Roaming"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/SiteRoamerGroupOut"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "roamers": {
+            "items": {
+              "$ref": "#/components/schemas/SiteRoamerOut"
+            },
+            "type": "array",
+            "title": "Roamers",
+            "description": "The roaming radios, most recently heard first"
+          }
+        },
+        "type": "object",
+        "required": [
+          "site_id",
+          "site_name",
+          "system_id",
+          "days",
+          "radios",
+          "home",
+          "local",
+          "roaming"
+        ],
+        "title": "SiteRoamersOut",
+        "description": "``GET /sites/{id}/roamers``: who is heard at a site from somewhere else."
+      },
       "SpectrumAccepted": {
         "properties": {
           "ok": {
@@ -37024,6 +40538,355 @@
         ],
         "title": "Suggestion"
       },
+      "SuggestionDecisionIn": {
+        "properties": {
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 500,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ids",
+            "description": "Radio ids, 1\u2013500"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string",
+                "const": "county_prefix"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Id",
+            "description": "A prefix rule id, or `county_prefix` for the county convention"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "agency",
+                    "kind",
+                    "home_system"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fields",
+            "description": "Which suggestions (`agency`, `kind`, `home_system`); omitted: all three"
+          }
+        },
+        "type": "object",
+        "title": "SuggestionDecisionIn",
+        "description": "Which suggestions: `ids` (radios) or `rule_id` (every radio whose suggestion cites it)."
+      },
+      "SuggestionDecisionOut": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "reject"
+            ],
+            "title": "Action"
+          },
+          "radios": {
+            "type": "integer",
+            "title": "Radios",
+            "description": "Radios changed"
+          },
+          "by_field": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Field",
+            "description": "Suggestions accepted (or rejected) per field"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/SuggestionSkip"
+            },
+            "type": "array",
+            "title": "Skipped",
+            "description": "Suggestions left in place, and why (first 50)"
+          },
+          "skipped_count": {
+            "type": "integer",
+            "title": "Skipped Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "radios",
+          "by_field",
+          "skipped",
+          "skipped_count"
+        ],
+        "title": "SuggestionDecisionOut"
+      },
+      "SuggestionSkip": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "agency",
+              "kind",
+              "home_system"
+            ],
+            "title": "Field"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "field",
+          "reason"
+        ],
+        "title": "SuggestionSkip"
+      },
+      "SuspectAliasReport": {
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/SuspectRuleCount"
+            },
+            "type": "array",
+            "title": "Rules"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SuspectAliasRow"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Flagged radios matching `rule` (all rules when omitted)"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rules",
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "title": "SuspectAliasReport",
+        "description": "Per-rule counts and one page of the flagged radios."
+      },
+      "SuspectAliasRow": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "system_id": {
+            "type": "integer",
+            "title": "System Id"
+          },
+          "system_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Name"
+          },
+          "radio_id": {
+            "type": "integer",
+            "title": "Radio Id"
+          },
+          "wacn": {
+            "type": "integer",
+            "title": "Wacn"
+          },
+          "home_system_id": {
+            "type": "integer",
+            "title": "Home System Id"
+          },
+          "alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias"
+          },
+          "alias_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Source"
+          },
+          "alias_confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Confidence"
+          },
+          "call_count": {
+            "type": "integer",
+            "title": "Call Count"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "rules": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "head7",
+                "corrupt_chars",
+                "numeric_only",
+                "equals_radio_id",
+                "shared_alias",
+                "county_prefix_mismatch",
+                "test_keyword",
+                "conflicting_talker"
+              ]
+            },
+            "type": "array",
+            "title": "Rules"
+          },
+          "details": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Details",
+            "description": "Per rule, what tripped it"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "system_id",
+          "radio_id",
+          "wacn",
+          "home_system_id",
+          "call_count",
+          "rules",
+          "details"
+        ],
+        "title": "SuspectAliasRow",
+        "description": "One flagged radio and every rule it trips."
+      },
+      "SuspectRuleCount": {
+        "properties": {
+          "rule": {
+            "type": "string",
+            "enum": [
+              "head7",
+              "corrupt_chars",
+              "numeric_only",
+              "equals_radio_id",
+              "shared_alias",
+              "county_prefix_mismatch",
+              "test_keyword",
+              "conflicting_talker"
+            ],
+            "title": "Rule"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "description": "False when the rule is switched off (its `note` says why)"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "description": "Radios this rule flags (in the `system` filter, if any)"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "label",
+          "available",
+          "count"
+        ],
+        "title": "SuspectRuleCount",
+        "description": "One rule's line in the report header."
+      },
       "SystemChannelAudit": {
         "properties": {
           "system": {
@@ -37333,6 +41196,72 @@
             "title": "Rr Synced At",
             "description": "Last successful RadioReference sync of this system"
           },
+          "stt_prompt_lead": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stt Prompt Lead",
+            "description": "Replaces the words \"public safety radio traffic\" in this system's transcription prompt, e.g. `air traffic control radio`. `null` keeps them."
+          },
+          "stt_vocabulary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stt Vocabulary",
+            "description": "This system's own transcription vocabulary, comma- or newline-separated. Placed after its talkgroup names and before the archive-wide vocabulary."
+          },
+          "stt_global_vocabulary": {
+            "type": "boolean",
+            "title": "Stt Global Vocabulary",
+            "description": "Whether the archive-wide vocabulary \u2014 every system's talkgroups, the unit roster, radio aliases, `STT_PLACES`, `STT_PROMPT_EXTRA` \u2014 is mixed into this system's prompt. Off for a system that shares nothing with the others (an airband system).",
+            "default": true
+          },
+          "stt_hotwords": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stt Hotwords",
+            "description": "Terms sent as `hotwords` with this system's calls, comma- or newline-separated. Only a backend whose `use_hotwords` is on sends them."
+          },
+          "default_audio_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Audio Profile Id",
+            "description": "The audio profile a call gets when its talkgroup names none"
+          },
+          "default_audio_profile_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Audio Profile Name",
+            "description": "Name of `default_audio_profile_id`"
+          },
           "call_count": {
             "type": "integer",
             "title": "Call Count",
@@ -37356,6 +41285,54 @@
             "type": "object",
             "title": "Blocking",
             "description": "What still belongs to this system, as `{table: rows}`; empty exactly when `deletable` is true. It is what a 409 from the delete would say."
+          },
+          "bcfy_system_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bcfy System Id",
+            "description": "Broadcastify's numeric Calls system id for this system's **own** account (docs/EXPORTERS.md, \"Per-system destinations\"). Null: the global account."
+          },
+          "bcfy_api_key_set": {
+            "type": "boolean",
+            "title": "Bcfy Api Key Set",
+            "description": "Whether this system's own Broadcastify Calls API key is set. The key itself is never returned.",
+            "default": false
+          },
+          "has_bcfy_destination": {
+            "type": "boolean",
+            "title": "Has Bcfy Destination",
+            "description": "Key and system id both set: this system's calls go to its own Calls account. A conventional system is published to Calls only when this is true.",
+            "default": false
+          },
+          "openmhz_short_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openmhz Short Name",
+            "description": "This system's own OpenMHz `shortName`, or null"
+          },
+          "openmhz_api_key_set": {
+            "type": "boolean",
+            "title": "Openmhz Api Key Set",
+            "description": "Whether this system's own OpenMHz API key is set. The key itself is never returned.",
+            "default": false
+          },
+          "has_openmhz_destination": {
+            "type": "boolean",
+            "title": "Has Openmhz Destination",
+            "description": "Short name and key both set: this system's calls go to its own OpenMHz system. A conventional system is published to OpenMHz only when this is true.",
+            "default": false
           }
         },
         "type": "object",
@@ -37402,11 +41379,119 @@
             ],
             "title": "Trunked",
             "description": "Whether this is a trunked system. The third field an operator owns, and the exception to the rule above, because it is a *judgement* about what the protocol string means rather than something the control channel announced: Broadcastify Calls takes trunked systems only, and a decoder's free-text protocol name is not always enough to tell. Send `null` to go back to the guess derived from `protocol`."
+          },
+          "stt_prompt_lead": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stt Prompt Lead",
+            "description": "Replaces the words \"public safety radio traffic\" in this system's transcription prompt, e.g. `air traffic control radio`. `null` keeps them."
+          },
+          "stt_vocabulary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stt Vocabulary",
+            "description": "This system's own transcription vocabulary, comma- or newline-separated. Placed after its talkgroup names and before the archive-wide vocabulary."
+          },
+          "stt_global_vocabulary": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stt Global Vocabulary",
+            "description": "Whether the archive-wide vocabulary \u2014 every system's talkgroups, the unit roster, radio aliases, `STT_PLACES`, `STT_PROMPT_EXTRA` \u2014 is mixed into this system's prompt. Off for a system that shares nothing with the others (an airband system)."
+          },
+          "stt_hotwords": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stt Hotwords",
+            "description": "Terms sent as `hotwords` with this system's calls, comma- or newline-separated. Only a backend whose `use_hotwords` is on sends them."
+          },
+          "default_audio_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Audio Profile Id",
+            "description": "The audio profile a call gets when its talkgroup names none"
+          },
+          "bcfy_api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bcfy Api Key",
+            "description": "This system's own Broadcastify **Calls** API key (admin only). Write-only: never returned. An empty string keeps the stored key; `null` clears it."
+          },
+          "bcfy_system_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bcfy System Id",
+            "description": "Broadcastify's Calls system id for that account (admin only); empty or `null` clears it."
+          },
+          "openmhz_short_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openmhz Short Name",
+            "description": "This system's own OpenMHz `shortName` (admin only); empty or `null` clears it."
+          },
+          "openmhz_api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openmhz Api Key",
+            "description": "This system's own OpenMHz API key (admin only). Write-only: never returned. An empty string keeps the stored key; `null` clears it."
           }
         },
         "type": "object",
         "title": "SystemPatch",
-        "description": "Body of ``PATCH /systems/{id}``; only the keys present are written.\n\nAs narrow as :class:`SitePatch` and for the same reason: ``wacn``, ``system_id``,\n``nac`` and ``protocol`` are what the air announced about itself and were filled from\nwhat the recorder heard.  The name and the description are the two an operator owns."
+        "description": "Body of ``PATCH /systems/{id}``; only the keys present are written.\n\nAs narrow as :class:`SitePatch` and for the same reason: ``wacn``, ``system_id``,\n``nac`` and ``protocol`` are what the air announced about itself and were filled from\nwhat the recorder heard.  The name and the description are the two an operator owns,\nbeside the transcription settings and the default audio profile (docs/STT.md)."
       },
       "SystemStatusOut": {
         "properties": {
@@ -37888,6 +41973,18 @@
               }
             ],
             "title": "Last Call Id"
+          },
+          "bcfy_slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bcfy Slot",
+            "description": "The Broadcastify Calls **frequency-slot id** this channel is filed under when its system is conventional (sent as `tg` in place of the channel number). Read only for a conventional system with a Calls account of its own; a conventional channel without one is not uploaded (`no_bcfy_slot`)."
           }
         },
         "type": "object",
@@ -38182,6 +42279,17 @@
               }
             ],
             "title": "Notes"
+          },
+          "bcfy_slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bcfy Slot"
           }
         },
         "type": "object",
@@ -38422,6 +42530,18 @@
               }
             ],
             "title": "Notes"
+          },
+          "bcfy_slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bcfy Slot",
+            "description": "The Broadcastify Calls **frequency-slot id** this channel is filed under when its system is conventional (sent as `tg` in place of the channel number). Read only for a conventional system with a Calls account of its own; a conventional channel without one is not uploaded (`no_bcfy_slot`)."
           }
         },
         "type": "object",
@@ -38649,6 +42769,18 @@
               }
             ],
             "title": "Notes"
+          },
+          "bcfy_slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bcfy Slot",
+            "description": "Broadcastify Calls frequency-slot id; null clears it"
           }
         },
         "type": "object",
@@ -41955,6 +46087,779 @@
         ],
         "title": "WebhookStatusOut",
         "description": "``GET /admin/webhooks`` \u2014 the switch, the queue and the last few deliveries."
+      },
+      "ExportSystem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "trunked": {
+            "type": "boolean",
+            "title": "Trunked",
+            "description": "`systems.is_trunked`"
+          },
+          "bcfy_destination": {
+            "type": "boolean",
+            "title": "Bcfy Destination",
+            "description": "The system carries its own Broadcastify Calls account",
+            "default": false
+          },
+          "openmhz_destination": {
+            "type": "boolean",
+            "title": "Openmhz Destination",
+            "description": "The system carries its own OpenMHz destination",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "trunked"
+        ],
+        "title": "ExportSystem",
+        "description": "One system and what each export service could do with it, for the Exports pickers."
+      },
+      "ToneSuggestionOut": {
+        "properties": {
+          "a_hz": {
+            "type": "number",
+            "title": "A Hz",
+            "description": "Median measured A tone"
+          },
+          "b_hz": {
+            "type": "number",
+            "title": "B Hz",
+            "description": "Median measured B tone"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N",
+            "description": "Page events with this pair in the window (twins once)"
+          },
+          "named": {
+            "type": "integer",
+            "title": "Named",
+            "description": "How many of them had a transcript naming a unit"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label",
+            "description": "The unit most often named after the tones",
+            "examples": [
+              "Riverbend Fire"
+            ]
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "description": "That unit's share among the transcripts that named one"
+          },
+          "candidates": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Candidates"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/ToneSuggestionSample"
+            },
+            "type": "array",
+            "title": "Samples"
+          }
+        },
+        "type": "object",
+        "required": [
+          "a_hz",
+          "b_hz",
+          "n",
+          "named",
+          "confidence"
+        ],
+        "title": "ToneSuggestionOut",
+        "description": "An unnamed two-tone pair heard often enough to be worth naming."
+      },
+      "PageTwinOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "description": "The twin call's id"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "system_id": {
+            "type": "integer",
+            "title": "System Id"
+          },
+          "system_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Name"
+          },
+          "talkgroup_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talkgroup Id"
+          },
+          "tgid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tgid"
+          },
+          "talkgroup_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talkgroup Alias"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "started_at",
+          "system_id"
+        ],
+        "title": "PageTwinOut",
+        "description": "Another channel the same page was heard on."
+      },
+      "CallPageOut": {
+        "properties": {
+          "entry_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Id",
+            "description": "The tone-plan entry; null for a pair no entry names yet"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label",
+            "examples": [
+              "Riverbend FD"
+            ]
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "department",
+                  "general"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role",
+            "description": "`department`, or `general` for an all-call/alert tone that names nobody"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "two_tone",
+              "warble",
+              "single"
+            ],
+            "title": "Kind"
+          },
+          "start_s": {
+            "type": "number",
+            "title": "Start S",
+            "description": "Seconds into the recording the page starts"
+          },
+          "a_hz": {
+            "type": "number",
+            "title": "A Hz",
+            "description": "Measured A tone (the low tone of a warble)"
+          },
+          "b_hz": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "B Hz",
+            "description": "Measured B tone; null for a single tone"
+          },
+          "is_test": {
+            "type": "boolean",
+            "title": "Is Test",
+            "description": "A scheduled pager test: inside a test window, or the transcript said so",
+            "default": false
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id",
+            "description": "Shared by the copies of one page heard on several channels (a P25 talkgroup and a VHF channel carrying the same dispatch); count events, not rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "start_s",
+          "a_hz"
+        ],
+        "title": "CallPageOut",
+        "description": "One page heard in a call: the tone-plan entry its tones matched (docs/TONE_PAGES.md)."
+      },
+      "TonePlanEntryIn": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "two_tone",
+                  "warble",
+                  "single"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "a_hz": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 4000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "A Hz"
+          },
+          "b_hz": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 4000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "B Hz"
+          },
+          "tolerance_hz": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tolerance Hz"
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id"
+          },
+          "talkgroup_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talkgroup Id"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "department",
+                  "general"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "suggested"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "title": "TonePlanEntryIn",
+        "description": "Create or edit a tone-plan entry.  On ``PATCH`` every field is optional."
+      },
+      "ToneSuggestionAccept": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "a_hz": {
+            "type": "number",
+            "exclusiveMaximum": 4000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "A Hz"
+          },
+          "b_hz": {
+            "type": "number",
+            "exclusiveMaximum": 4000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "B Hz"
+          },
+          "tolerance_hz": {
+            "type": "number",
+            "maximum": 100.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Tolerance Hz",
+            "default": 15.0
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "department",
+              "general"
+            ],
+            "title": "Role",
+            "default": "department"
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id"
+          },
+          "talkgroup_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talkgroup Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "a_hz",
+          "b_hz"
+        ],
+        "title": "ToneSuggestionAccept",
+        "description": "Turn a suggestion into an entry (``source='suggested'``)."
+      },
+      "ToneRematchOut": {
+        "properties": {
+          "calls": {
+            "type": "integer",
+            "title": "Calls"
+          },
+          "pages": {
+            "type": "integer",
+            "title": "Pages"
+          },
+          "matched": {
+            "type": "integer",
+            "title": "Matched"
+          },
+          "unmatched": {
+            "type": "integer",
+            "title": "Unmatched"
+          },
+          "twins": {
+            "type": "integer",
+            "title": "Twins"
+          },
+          "batches": {
+            "type": "integer",
+            "title": "Batches"
+          }
+        },
+        "type": "object",
+        "required": [
+          "calls",
+          "pages",
+          "matched",
+          "unmatched",
+          "twins",
+          "batches"
+        ],
+        "title": "ToneRematchOut"
+      },
+      "ToneSuggestionSample": {
+        "properties": {
+          "call_id": {
+            "type": "integer",
+            "title": "Call Id"
+          },
+          "page_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Page At"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_id",
+          "page_at",
+          "text"
+        ],
+        "title": "ToneSuggestionSample"
+      },
+      "TonePlanEntryOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "two_tone",
+              "warble",
+              "single"
+            ],
+            "title": "Kind"
+          },
+          "a_hz": {
+            "type": "number",
+            "title": "A Hz"
+          },
+          "b_hz": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "B Hz"
+          },
+          "tolerance_hz": {
+            "type": "number",
+            "title": "Tolerance Hz",
+            "default": 15.0
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id"
+          },
+          "system_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Name"
+          },
+          "talkgroup_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talkgroup Id"
+          },
+          "tgid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tgid"
+          },
+          "talkgroup_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Talkgroup Alias"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "department",
+              "general"
+            ],
+            "title": "Role",
+            "default": "department"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "suggested"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "`manual` or `suggested`; null for a caller who is not an admin",
+            "default": "manual"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes",
+            "description": "Null for a caller who is not an admin"
+          },
+          "pages_30d": {
+            "type": "integer",
+            "title": "Pages 30D",
+            "description": "Page events matched in the last 30 days, tests excluded, twins counted once",
+            "default": 0
+          },
+          "last_paged_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Paged At"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "a_hz"
+        ],
+        "title": "TonePlanEntryOut",
+        "description": "One line of the tone plan (docs/TONE_PAGES.md)."
+      },
+      "ToneRematchIn": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "maximum": 31.0,
+            "minimum": 1.0,
+            "title": "Days",
+            "description": "How far back to re-match; `keyup pages rematch` for more",
+            "default": 30
+          },
+          "system_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Id"
+          }
+        },
+        "type": "object",
+        "title": "ToneRematchIn"
       }
     },
     "securitySchemes": {
@@ -41998,6 +46903,10 @@
     {
       "name": "alerts",
       "description": "Alert rules, the delivery log, saved searches and favorite talkgroups."
+    },
+    {
+      "name": "tone plan",
+      "description": "Which pager tones mean who was paged: the tone plan, its suggestions from transcripts, and the re-match that applies it to stored calls (docs/TONE_PAGES.md)."
     },
     {
       "name": "admin",

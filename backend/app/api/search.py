@@ -25,9 +25,12 @@ from sqlalchemy.orm import Session
 
 from app.api.filters import CallFilters, Filters, Paging, resolve_filter_sets
 from app.api.search_load import SEARCH_LOAD
+from app.auth import OptionalPrincipal
 from app.db import get_session
+from app.runtime_settings import effective_settings
 from app.schemas import FacetsOut, FuzzyOut, FuzzyTermOut, SearchHit, SearchResponse, Suggestion
 from app.services import calls as call_service
+from app.services.visibility import guest_roster, session_viewer_policy
 
 router = APIRouter(prefix="/search", tags=["search"])
 DbSession = Annotated[Session, Depends(get_session)]
@@ -103,13 +106,16 @@ def _fuzzy_out(f: CallFilters, *, automatic: bool) -> FuzzyOut | None:
     summary="Prefix suggestions for the search box",
     description=(
         "Talkgroup aliases, roster units and personnel, radio unit ids and aliases, and user tags "
-        "matching `q`, busiest first. Each carries its `kind`, so the search box can say what it is "
-        "offering. With `fuzzy=true`, any room left under `limit` is filled with aliases, "
+        "matching `q`, busiest first. Under `guest_radio_visibility=on_air_only` a guest is offered "
+        "talkgroups, tags, unit callsigns and personnel names (no stored radio aliases, no ranks); "
+        "under `hidden`, talkgroups and tags only. Each carries its `kind`, so the search box "
+        "can say what it is offering. With `fuzzy=true`, any room left under `limit` is filled with aliases, "
         "callsigns and names *spelled like* `q` (pg_trgm word similarity), marked `fuzzy`."
     ),
 )
 def suggest(
     db: DbSession,
+    principal: OptionalPrincipal,
     q: Annotated[str, Query(min_length=1, description="What the reader has typed so far")],
     limit: Annotated[int, Query(ge=1, le=50)] = 12,
     fuzzy: Annotated[
@@ -122,7 +128,17 @@ def suggest(
         ),
     ] = False,
 ) -> list[Suggestion]:
-    return [Suggestion(**row) for row in call_service.suggestions(db, q, limit, fuzzy=fuzzy)]
+    # A radio's stored alias is the radio directory by name, offered to a guest only while
+    # ``guest_radio_visibility`` is ``public``; the roster's callsigns and names are
+    # offered unless it is ``hidden`` (P6, app.services.visibility).
+    directory = not session_viewer_policy(principal, db)
+    roster = directory or guest_roster(effective_settings(db))
+    return [
+        Suggestion(**row)
+        for row in call_service.suggestions(
+            db, q, limit, fuzzy=fuzzy, roster=roster, radio_aliases=directory, ranks=directory
+        )
+    ]
 
 
 __all__ = ["router"]

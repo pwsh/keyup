@@ -100,6 +100,8 @@ export function filterCalls(params: QueryParams): MockCall[] {
   const priorities = list(params, "priority") as IngestPriorityClass[];
   const tags = list(params, "tag");
   const starred = bool(params, "starred");
+  const paged = bool(params, "paged");
+  const pagedEntries = list(params, "paged_entry").map(Number);
   const patch = num(params, "patch");
   const conversation = num(params, "conversation");
   const includeDuplicates = bool(params, "include_duplicates") ?? false;
@@ -161,6 +163,13 @@ export function filterCalls(params: QueryParams): MockCall[] {
     }
     if (tags.length && !tags.some((tag) => call.tags.includes(tag))) return false;
     if (starred !== undefined && call.starred !== starred) return false;
+    // A page "counts" when the plan named it; an unnamed pair is a tone, not a page of anyone's.
+    if (paged !== undefined && call.pages.some((one) => one.entry_id !== null) !== paged) return false;
+    if (
+      pagedEntries.length &&
+      !call.pages.some((one) => one.entry_id !== null && pagedEntries.includes(one.entry_id))
+    )
+      return false;
     if (patch !== undefined && call.patch_id !== patch) return false;
     if (conversation !== undefined && call.conversation_id !== conversation) return false;
     if (q && !matchesQuery(searchable(call), q)) return false;

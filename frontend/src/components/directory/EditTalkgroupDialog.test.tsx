@@ -79,6 +79,30 @@ describe("EditTalkgroupDialog", () => {
     patch.mockRestore();
   });
 
+  it("asks for a Broadcastify slot on a conventional channel, and sends it", async () => {
+    await apiPost("/auth/login", { username: "alex", password: "hunter2" });
+    const patch = vi.spyOn(client, "apiPatch");
+    const user = userEvent.setup();
+    // System 3 in the demo is the conventional one.
+    const channel = { ...talkgroup, id: 9001, system_id: 3, bcfy_slot: null } as Talkgroup;
+    renderWithProviders(<EditTalkgroupDialog talkgroup={channel} open onOpenChange={vi.fn()} />);
+
+    await user.type(await screen.findByLabelText("Broadcastify slot"), "12");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const call = patch.mock.calls.find(([path]) => path === "/talkgroups/9001");
+      expect((call ?? [])[1]).toMatchObject({ bcfy_slot: "12" });
+    });
+    patch.mockRestore();
+  });
+
+  it("does not ask for a slot on a trunked talkgroup", async () => {
+    renderWithProviders(<EditTalkgroupDialog talkgroup={talkgroup} open onOpenChange={vi.fn()} />);
+    await screen.findByLabelText("Alias");
+    expect(screen.queryByLabelText("Broadcastify slot")).not.toBeInTheDocument();
+  });
+
   it("clears a channel back to the global chain with a null, not an omitted key", async () => {
     // "— none —" is a real choice, not just an initial state: a channel put on the wrong
     // profile has to be able to come off it, and only an explicit null does that.

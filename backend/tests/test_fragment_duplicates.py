@@ -262,7 +262,10 @@ def test_old_calls_are_not_put_into_the_export_ledger(session, settings) -> None
     assert report.notified == 1, "only the row an open page could be showing gets a frame"
 
     mark = now - timedelta(days=60)
-    ledger.discover(session, service="openmhz", watermark=mark, settings=settings)
+    # Credentialled, as the worker only ever discovers for a configured service: with no
+    # global account, discovery finds only systems with a destination of their own.
+    configured = settings.model_copy(update={"openmhz_api_key": "k", "openmhz_short_name": "s"})
+    ledger.discover(session, service="openmhz", watermark=mark, settings=configured)
 
     def status(call: Call) -> list[str]:
         return [r.status for r in session.scalars(select(CallExport).where(CallExport.call_id == call.id))]

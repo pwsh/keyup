@@ -50,7 +50,8 @@ export function EditRadioDialog({
                 {
                   id: draft.id,
                   patch: {
-                    alias: draft.alias,
+                    // Only when edited: sending it back unchanged would mark it as typed in.
+                    ...(draft.alias !== radio?.alias ? { alias: draft.alias } : {}),
                     unit_id: draft.unit_id,
                     agency_code: draft.agency_code,
                     kind: draft.kind,

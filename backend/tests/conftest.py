@@ -42,6 +42,10 @@ os.environ.setdefault("LOG_LEVEL", "WARNING")
 os.environ.setdefault("TZ", "America/Winnipeg")
 # The live feed's heartbeat: short enough that a test can wait for one.
 os.environ.setdefault("LIVE_STATUS_SECONDS", "1")
+# The suite predates ``guest_radio_visibility`` and its guest tests read the radio
+# directory, so it runs with guests seeing everything; tests/api/test_guest_radio_visibility.py
+# sets each value through the settings table, and asserts the shipped default separately.
+os.environ.setdefault("GUEST_RADIO_VISIBILITY", "public")
 
 
 def _database_reachable(url: str, timeout: float = 1.0) -> bool:

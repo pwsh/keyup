@@ -105,11 +105,17 @@ def talkgroups(
     "/radios",
     response_model=list[RadioStat],
     summary="Per-radio volume",
-    description="The same shape as `/stats/talkgroups`, plus each radio's busiest channel.",
+    description=(
+        "The same shape as `/stats/talkgroups`, plus each radio's busiest channel. Empty for "
+        "a guest unless `guest_radio_visibility` is `public`."
+    ),
 )
 def radios(
     f: Filters, db: DbSession, limit: Annotated[int, Query(ge=1, le=500)] = 100
 ) -> list[RadioStat]:
+    if f.guest_radio:
+        # A ranking of radios by name is the radio directory in another shape (P6).
+        return []
     return [RadioStat.model_validate(row) for row in stats_service.radio_stats(db, f, limit)]
 
 

@@ -339,3 +339,11 @@ def test_one_refused_connection_among_the_retries_is_enough_to_call_it_unreachab
     with pytest.raises(BackendUnavailableError) as excinfo:
         make_backend(attempts=2).transcribe(mp3, TranscribeOptions())
     assert excinfo.value.reached is False
+
+
+@respx.mock
+def test_hotwords_are_left_out_when_the_backend_row_says_so(mp3, verbose_json):
+    """``stt_backends.use_hotwords`` off: a system's hotwords are not sent (docs/STT.md)."""
+    route = respx.post(TRANSCRIBE).mock(return_value=httpx.Response(200, json=verbose_json))
+    make_backend(use_hotwords=False).transcribe(mp3, TranscribeOptions(hotwords="Approach Tower"))
+    assert "hotwords" not in dict(form_fields(route.calls[0].request))

@@ -96,7 +96,7 @@ def mark_agency_edited(agency: Agency) -> None:
 
 
 def seed_audio_profiles(session: Session) -> int:
-    """Insert the three shipped audio profiles that are not already there.  Returns how many.
+    """Insert the shipped audio profiles that are not already there.  Returns how many.
 
     The migration inserts the same rows, so on a deployment this is a no-op; it exists for
     the case the migration cannot cover — a database whose tables have been truncated, which

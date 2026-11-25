@@ -139,6 +139,21 @@ def test_the_payload_carries_what_a_consumer_needs_to_act(session) -> None:  # n
     assert body["call"]["ingest_priority"] == "live"
 
 
+def test_call_paged_is_an_event_a_consumer_can_subscribe_to() -> None:
+    settings = Settings(_env_file=None, webhook_url=URL, webhook_events="call.stored,call.paged")
+    assert webhooks.subscribed_events(settings) == {"call.stored", "call.paged"}
+
+
+def test_a_call_without_tones_carries_an_empty_pages_list(session) -> None:  # noqa: ANN001
+    """``pages`` is on every call payload, so a consumer never has to test for the key."""
+    _configure(session)
+    call = _call(session)
+    delivery = webhooks.enqueue_call_event(session, "call.stored", call.id)
+    session.commit()
+    assert delivery is not None
+    assert delivery.payload["call"]["pages"] == []
+
+
 def test_a_rolled_back_transaction_leaves_no_promise(session) -> None:  # noqa: ANN001
     """The whole reason enqueue does not commit: an ingest that fails owes nothing."""
     _configure(session)

@@ -48,18 +48,22 @@ from app.schemas import (
     PersonIn,
     PersonOut,
     PersonPatch,
+    PersonRef,
     RadioAssignmentIn,
     RadioAssignmentOut,
+    RosterNames,
     UnitBulkPatch,
     UnitBulkResult,
     UnitDetail,
     UnitIn,
     UnitOut,
     UnitPatch,
+    UnitRef,
 )
 from app.services import bulk
 from app.services import roster as roster_service
 from app.services.calls import like_contains
+from app.services.visibility import RADIO_DIRECTORY, ROSTER_NAMES
 
 router = APIRouter(tags=["roster"])
 DbSession = Annotated[Session, Depends(get_session)]
@@ -70,6 +74,11 @@ DbSession = Annotated[Session, Depends(get_session)]
 # these say the same thing where it counts, so a bare `curl` of the roster is a 401 rather
 # than a download.  A radio's assignment history is not a 401 because its detail page is
 # public and asks for it; a guest gets an empty list, since every row names one of them.
+#
+# Since P6b the roster's *names* are guest-visible unless ``guest_radio_visibility`` is
+# ``hidden`` (app.services.visibility.guest_roster): each call carries its unit's callsign,
+# and ``GET /roster`` lists the callsigns and names, nothing more.  The full records below
+# — ranks, badges, notes, agencies, assigned radios, the exports — stay signed-in only.
 REQUIRE_READ = [Depends(require_scope("read"))]
 
 
@@ -118,6 +127,44 @@ def _run_import(db: Session, raw: bytes, kind: str) -> ImportResult:
         skipped=summary.skipped,
         source=summary.source,
         aliases=summary.rows,
+    )
+
+
+# --------------------------------------------------------------------------------------
+# the roster by name
+# --------------------------------------------------------------------------------------
+
+
+@router.get(
+    "/roster",
+    dependencies=ROSTER_NAMES,
+    response_model=RosterNames,
+    summary="Unit callsigns and personnel names",
+    description=(
+        "The roster by name only: each unit's callsign and name, each person's name, sorted. "
+        "`q` matches those names. Open to a guest unless `guest_radio_visibility` is `hidden`; "
+        "the full records (`/units`, `/personnel`) need a sign-in."
+    ),
+)
+def roster_names(
+    db: DbSession,
+    q: Annotated[str | None, Query(description="Callsign or name")] = None,
+) -> RosterNames:
+    unit_conds = []
+    person_conds = []
+    if q:
+        pattern = like_contains(q)
+        unit_conds.append(
+            or_(Unit.callsign.ilike(pattern, escape="\\"), Unit.name.ilike(pattern, escape="\\"))
+        )
+        person_conds.append(Person.name.ilike(pattern, escape="\\"))
+    units = db.execute(
+        select(Unit.id, Unit.callsign, Unit.name).where(*unit_conds).order_by(Unit.callsign, Unit.id)
+    )
+    people = db.execute(select(Person.id, Person.name).where(*person_conds).order_by(Person.name, Person.id))
+    return RosterNames(
+        units=[UnitRef(id=i, callsign=callsign, name=name) for i, callsign, name in units],
+        personnel=[PersonRef(id=i, name=name) for i, name in people],
     )
 
 
@@ -623,6 +670,7 @@ def person_radios(person_id: int, db: DbSession) -> list[AssignedRadioOut]:
 
 @router.get(
     "/radios/{radio_id}/assignments",
+    dependencies=RADIO_DIRECTORY,
     response_model=list[RadioAssignmentOut],
     summary="Who this radio has belonged to",
     description=(

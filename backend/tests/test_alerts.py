@@ -335,6 +335,40 @@ def test_ntfy_carries_the_title_click_and_body(session, alert_settings) -> None:
 
 
 @respx.mock
+def test_ntfy_sends_a_non_ascii_title_rfc2047_encoded(session, alert_settings) -> None:  # noqa: ANN001
+    # HTTP headers are ASCII: a page title like "Paged: Station 7 — FIRE DISPATCH" made
+    # httpx raise UnicodeEncodeError and the alert never left (2026-11-23).  ntfy decodes
+    # RFC 2047 encoded-words in its headers.
+    import base64
+
+    from app.alerts import CallSummary
+
+    route = respx.post(f"{NTFY}/dispatch").mock(return_value=httpx.Response(200))
+    call = seed_call(session, text="engine one responding")
+    rule(
+        session,
+        kind="keyword",
+        pattern="engine one",
+        channels=["ntfy"],
+        channel_config={"ntfy": {"topic": "dispatch", "tags": "café"}},
+    )
+    title = "Paged: Station 7 — EC FIRE DISPATCH"
+    original = CallSummary.title
+    try:
+        CallSummary.title = property(lambda self: title)  # type: ignore[method-assign,assignment]
+        written = evaluate(session, call.id, event="call.transcribed", settings=alert_settings)
+    finally:
+        CallSummary.title = original  # type: ignore[method-assign]
+
+    assert [n.ok for n in written] == [True]
+    headers = route.calls[0].request.headers
+    encoded = headers["Title"]
+    assert encoded.startswith("=?UTF-8?B?") and encoded.endswith("?=")
+    assert base64.b64decode(encoded[len("=?UTF-8?B?") : -2]).decode() == title
+    assert base64.b64decode(headers["Tags"][len("=?UTF-8?B?") : -2]).decode() == "café"
+
+
+@respx.mock
 def test_discord_sends_an_embed(session, alert_settings) -> None:  # noqa: ANN001
     route = respx.post(DISCORD).mock(return_value=httpx.Response(204))
     call = seed_call(session)

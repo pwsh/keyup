@@ -298,6 +298,45 @@ describe("ExportsTab", () => {
     expect(within(panel).getByText("export_broadcastify_systems")).toBeInTheDocument();
   });
 
+  it("gives the Feed its own system list, conventional systems included", async () => {
+    await signInAsAdmin();
+    const user = userEvent.setup();
+    renderWithProviders(<ExportsTab />, "/admin?tab=exports");
+    await screen.findByText("Broadcastify Feed (live audio stream)");
+
+    const panel = document.getElementById("export-settings-feed") as HTMLElement;
+    await user.click(panel.previousElementSibling as HTMLElement);
+
+    // A feed is just audio: every system is offered, the conventional one too.
+    const feedList = (await within(panel).findByText("export_broadcastify_feed_systems")).closest(
+      "[data-setting]",
+    ) as HTMLElement;
+    expect(within(feedList).getByLabelText(/Example County Fire/)).toBeInTheDocument();
+    expect(within(feedList).getByLabelText(/Example Network/)).toBeInTheDocument();
+    // Unset, it follows the Calls list — the behaviour the Feed always had.
+    expect(within(feedList).getByRole("radio", { name: /Same as Broadcastify Calls/ })).toBeChecked();
+
+    await user.click(within(feedList).getByRole("radio", { name: /Every system/ }));
+    expect(await screen.findByText("1 unsaved change")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(async () => expect(await settingValue("export_broadcastify_feed_systems")).toBe("all"));
+
+    // …and the Calls card no longer carries the Feed's key.
+    const calls = document.getElementById("export-settings-broadcastify") as HTMLElement;
+    expect(within(calls).queryByText("export_broadcastify_feed_systems")).not.toBeInTheDocument();
+  });
+
+  it("offers OpenMHz a system picker that leaves out conventional systems with no destination", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<ExportsTab />, "/admin?tab=exports");
+    await screen.findByText("OpenMHz");
+
+    const panel = document.getElementById("export-settings-openmhz") as HTMLElement;
+    await user.click(panel.previousElementSibling as HTMLElement);
+    expect(await within(panel).findByLabelText(/Example Network/)).toBeInTheDocument();
+    expect(within(panel).queryByLabelText(/Example County Fire/)).not.toBeInTheDocument();
+  });
+
   it("tests the values on the screen rather than the saved ones", async () => {
     await signInAsAdmin();
     const user = userEvent.setup();

@@ -15,7 +15,7 @@ export {
   useLiveStreamState,
 } from "./liveStreamState";
 
-const CALL_EVENTS = new Set(["call.new", "call.transcribed", "call.updated"]);
+const CALL_EVENTS = new Set(["call.new", "call.transcribed", "call.updated", "call.paged"]);
 
 /**
  * The one call event with no call attached: reconciliation demoted a row, and the

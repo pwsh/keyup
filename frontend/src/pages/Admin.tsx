@@ -45,8 +45,12 @@ import { AudioTab } from "./admin/AudioTab";
 import { ExportsTab } from "./admin/ExportsTab";
 import { HttpsTab } from "./admin/HttpsTab";
 import { IngestSourcesCard } from "./admin/IngestSourcesCard";
+import { PrefixRulesPanel } from "./admin/PrefixRulesPanel";
+import { RadioImportPanel } from "./admin/RadioImportPanel";
 import { SettingsTab } from "./admin/SettingsTab";
 import { BackendsTab } from "./admin/SttBackendsTab";
+import { SuspectAliasesPanel } from "./admin/SuspectAliasesPanel";
+import { TonePlanTab } from "./admin/TonePlanTab";
 
 const TABS = [
   { id: "ingest", label: "Ingest", tip: HELP["admin.tab.ingest"] },
@@ -54,7 +58,9 @@ const TABS = [
   { id: "backends", label: "Backends", tip: HELP["admin.tab.backends"] },
   { id: "recorder", label: "Recorder", tip: HELP["admin.tab.recorder"] },
   { id: "audio", label: "Audio", tip: HELP["admin.tab.audio"] },
+  { id: "tones", label: "Tone plan", tip: HELP["admin.tab.tones"] },
   { id: "agencies", label: "Agencies", tip: HELP["admin.tab.agencies"] },
+  { id: "radios", label: "Radios", tip: HELP["admin.tab.radios"] },
   { id: "retention", label: "Retention", tip: HELP["admin.tab.retention"] },
   { id: "settings", label: "Settings", tip: HELP["admin.tab.settings"] },
   { id: "https", label: "HTTPS", tip: HELP["admin.tab.https"] },
@@ -176,9 +182,21 @@ export function Admin() {
             <AudioTab canWrite={canWrite} />
           </TabPanel>
         ) : null}
+        {tab === "tones" ? (
+          <TabPanel idPrefix="admin" value="tones" className="space-y-4">
+            <TonePlanTab isAdmin={isAdmin} />
+          </TabPanel>
+        ) : null}
         {tab === "agencies" ? (
           <TabPanel idPrefix="admin" value="agencies" className="space-y-4">
             <AgenciesTab canWrite={isAdmin} />
+          </TabPanel>
+        ) : null}
+        {tab === "radios" ? (
+          <TabPanel idPrefix="admin" value="radios" className="space-y-4">
+            <RadioImportPanel isAdmin={isAdmin} />
+            <SuspectAliasesPanel isAdmin={isAdmin} />
+            <PrefixRulesPanel isAdmin={isAdmin} />
           </TabPanel>
         ) : null}
         {tab === "retention" ? (

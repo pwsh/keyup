@@ -95,18 +95,19 @@ export function primeAudio(element: HTMLAudioElement | null): void {
   // element — the ordinary state while the player is closed — needs the silence.
   if (element.currentSrc !== "" || element.getAttribute("src") !== null) return;
   try {
+    // Not muted: the clip is silence already, and the tap that primes is often the tap
+    // that picks a call (a Calls row) — that call then starts on this element inside the
+    // same gesture, and a muted start could only be unmuted later, outside it, which iOS
+    // refuses: the call would play in silence.
     element.src = SILENCE;
-    const wasMuted = element.muted;
-    element.muted = true;
     const started = element.play();
+    // WebKit settles this after a call picked by the same tap has started: only the
+    // silence may be paused, never what replaced it.
     const settle = () => {
-      element.pause();
-      element.muted = wasMuted;
+      if (element.getAttribute("src") === SILENCE) element.pause();
     };
     if (started && typeof started.then === "function") {
-      void started.then(settle, () => {
-        element.muted = wasMuted;
-      });
+      void started.then(settle, () => {});
     } else {
       settle();
     }

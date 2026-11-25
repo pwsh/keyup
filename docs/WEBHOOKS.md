@@ -54,7 +54,7 @@ Each delivery is a JSON `POST` with three headers:
 
 | header | meaning |
 |---|---|
-| `X-Keyup-Event` | `call.stored`, `call.transcribed`, `link.created`, `link.deleted` |
+| `X-Keyup-Event` | `call.stored`, `call.transcribed`, `call.paged`, `link.created`, `link.deleted` |
 | `X-Keyup-Delivery` | this delivery's id — also in the body, so either is enough to dedupe on |
 | `X-Keyup-Signature` | `sha256=<hex>`, HMAC-SHA256 of the **exact request bytes** under `webhook_secret`. Absent when no secret is set |
 
@@ -93,11 +93,52 @@ consumer that wants the audio does not wait on an engine. `call.transcribed` fir
     "emergency": false, "encrypted": false,
     "ingest_source": "trunkd", "ingest_priority": "live",
     "transcript_status": "pending", "transcript_text": null, "transcript_quality": null,
+    "pages": [],
     "url": "https://keyup.example.com/calls/5894",
     "audio_url": "https://keyup.example.com/api/calls/5894/audio"
   }
 }
 ```
+
+`call.paged` fires when the audio pass matches a **live** call's tones to the tone plan
+(docs/TONE_PAGES.md) — typically 10–30 s after the call starts, before any transcript. It is the
+push form of a department page: no polling, and the queue's retries and signature apply as to every
+other event. It is not sent for an archive call, a call older than 30 minutes, a call whose pages were
+already stored (a reprocess or `keyup pages rematch`), or a call whose tones matched no enabled entry.
+
+```jsonc
+// X-Keyup-Event: call.paged   ("call" is the call.stored shape; "pages" is filled in)
+{
+  "delivery_id": 4201,
+  "event": "call.paged",
+  "at": "2026-08-29T14:30:22.004118+00:00",
+  "call": {
+    "id": 5910, "tgid": 1801, "talkgroup_alias": "EXAMPLE FIRE DISPATCH",
+    "started_at": "2026-08-29T19:30:01+00:00", "tone_detected": true, "alert": true,
+    "transcript_status": "pending", "transcript_text": null,
+    "pages": [
+      {"entry_id": 3, "label": "Riverbend FD", "role": "department", "kind": "two_tone",
+       "a_hz": 621.4, "b_hz": 849.8, "start_s": 0.42, "page_at": "2026-08-29T19:30:01.420000+00:00",
+       "event_id": 5910, "is_test": false}
+    ],
+    "…": "every other call.stored field"
+  },
+  "page": {"event_id": 5910, "twin_call_id": null, "new_entry_ids": [3], "is_test": false}
+}
+```
+
+- `call.pages` lists every page heard in the call, in order. A tone pair no entry matched is listed
+  with `entry_id` and `label` null. `role` is `department` or `general` (an all-call or alert tone).
+- **One page heard on two channels** (a P25 talkgroup and a VHF channel carrying the same dispatch)
+  is two `call.paged` deliveries, one per call, sharing `page.event_id` — the id of the copy stored
+  first. Count pages by `page.event_id`, not by delivery. On the second copy `twin_call_id` names
+  the first, and `new_entry_ids` holds only the entries the first did not already carry.
+- `is_test` is true inside `page_test_windows` (the weekly pager test). A transcript that says
+  "pager test" marks the page a test only **after** `call.paged` went out; the mark arrives on that
+  call's `call.transcribed`, whose `call.pages` carries the updated `is_test`.
+
+Every call payload carries `pages`: an empty list until the audio pass has matched tones, so
+`call.stored` almost always has `[]`.
 
 ```jsonc
 // X-Keyup-Event: link.created   (link.deleted is the same shape, sent just before the row goes)

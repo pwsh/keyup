@@ -519,6 +519,7 @@ PLAYLIST_XML = """<?xml version="1.0" encoding="UTF-8"?>
   </alias>
   <alias name="NEVER HEARD" list="Central" group="Law" color="-65536">
     <id xsi:type="talkgroup" value="99999" protocol="APCO25"/>
+    <id xsi:type="radio" value="9839999" protocol="APCO25"/>
   </alias>
   <alias name="A DMR GROUP" list="Other" group="Other">
     <id xsi:type="talkgroup" value="1234" protocol="DMR"/>
@@ -549,6 +550,9 @@ def test_playlist_import(session, settings, fixture_audio, tmp_path) -> None:  #
     assert unheard.color == "#ff0000"
     # the radio that was heard picked up the playlist's name
     assert session.execute(select(Radio.alias)).scalar_one() == "EXAMPLE EMS OPS RENAMED"
+    # ...and the one that was never heard was reported, not created (scalar_one above
+    # already proves there is still exactly one radio row)
+    assert summary.radios_not_heard == 1
 
 
 BILLION_LAUGHS = """<?xml version="1.0"?>

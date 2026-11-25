@@ -59,6 +59,7 @@ BODY_LIMITS: dict[str, int] = {
     "/api/units/import": MAX_IMPORT_BYTES,
     "/api/personnel/import": MAX_IMPORT_BYTES,
     "/api/admin/bcfy-stats/import": MAX_BCFY_IMPORT_BYTES,
+    "/api/admin/radios/import": MAX_IMPORT_BYTES,
 }
 
 LENGTH_REQUIRED_DETAIL = "Content-Length is required on an upload"
@@ -87,7 +88,13 @@ def check_content_length(headers: dict[str, str] | Any, limit: int) -> None:  # 
 
 
 def enforce_body_limit(request: HTTPConnection) -> None:
-    """Apply :data:`BODY_LIMITS` to this request, or do nothing."""
+    """Apply :data:`BODY_LIMITS` to this request, or do nothing.
+
+    Only a request that may carry a body is checked: a ``GET`` of a listed path (the radio
+    import's batch list shares its path with the upload) has nothing to measure.
+    """
+    if request.scope.get("method", "GET").upper() in {"GET", "HEAD", "OPTIONS"}:
+        return
     limit = limit_for(request.scope.get("path", ""))
     if limit is None:
         return

@@ -95,8 +95,10 @@ __all__ = [
     "MAX_PATTERN_GAP_S",
     "MAX_SINGLE_SPREAD_HZ",
     "MAX_REPEAT_GAP_S",
+    "MAX_TONE_GAP_S",
     "MIN_DOMINANT_FRACTION",
     "MIN_LEVEL_DB",
+    "MIN_PAIR_SPREAD_HZ",
     "MIN_PAIR_TONE_S",
     "MIN_PATTERN_SEGMENTS",
     "MIN_SINGLE_FRACTION",
@@ -105,6 +107,7 @@ __all__ = [
     "MIN_TONE_S",
     "PAGE_PATTERNS",
     "PATTERNS",
+    "SAME_TONE_HZ",
     "SPAN_MARGIN_S",
     "TONE_HI_HZ",
     "TONE_LO_HZ",
@@ -190,6 +193,12 @@ _MAX_TONE_GAP_S = 0.4
 #: Two tones must differ by at least this much to be a *pair* rather than one tone the
 #: detector split at a dropout.
 _MIN_PAIR_SPREAD_HZ = 50.0
+#: The three pairing limits above, public for the tone-plan matcher
+#: (:mod:`app.audioproc.pages`), which reads the stored segments back with the same rules
+#: the detector paired them by.
+SAME_TONE_HZ = _FREQ_TOLERANCE_HZ
+MAX_TONE_GAP_S = _MAX_TONE_GAP_S
+MIN_PAIR_SPREAD_HZ = _MIN_PAIR_SPREAD_HZ
 
 
 #: The patterns that mean somebody was paged rather than somebody keyed a tone over.  Public

@@ -16,11 +16,13 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app import webhooks
-from app.auth import WritePrincipal
+from app.auth import OptionalPrincipal, WritePrincipal
 from app.db import get_session
 from app.models import Call, ExternalLink
+from app.runtime_settings import effective_settings
 from app.schemas import ExternalLinkIn, ExternalLinkOut, Page
 from app.services.calls import row_to_call
+from app.services.visibility import session_viewer_policy
 
 DbSession = Annotated[Session, Depends(get_session)]
 
@@ -137,7 +139,9 @@ def delete_link(link_id: int, db: DbSession, principal: WritePrincipal) -> Respo
     ),
     response_model=dict[str, Any],
 )
-def links_for(source: str, external_id: str, db: DbSession) -> dict[str, Any]:
+def links_for(
+    source: str, external_id: str, db: DbSession, principal: OptionalPrincipal
+) -> dict[str, Any]:
     rows = list(
         db.scalars(
             select(ExternalLink)
@@ -161,7 +165,8 @@ def links_for(source: str, external_id: str, db: DbSession) -> dict[str, Any]:
             )
             .order_by(Call.started_at)
         )
-        calls = [row_to_call(r) for r in db.execute(stmt)]
+        guest = effective_settings(db) if session_viewer_policy(principal, db) else None
+        calls = [row_to_call(r, guest=guest) for r in db.execute(stmt)]
     return {
         "source": source,
         "external_id": external_id,

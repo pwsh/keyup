@@ -12,6 +12,7 @@ import type {
   AdminAgency,
   AdminIngestResponse,
   AlertRule,
+  AliasCandidate,
   ApiTokenCreated,
   ApiTokenInfo,
   AssignedRadio,
@@ -45,9 +46,13 @@ import type {
   Paginated,
   Person,
   PersonDetail,
+  PrefixRuleList,
+  Radio,
   RadioAssignment,
   RadioDetail,
   RadioHistory,
+  RadioPatch,
+  RadioSighting,
   RadioStat,
   Recorder,
   RecorderPolicyInput,
@@ -62,12 +67,17 @@ import type {
   SiteMessageKind,
   SiteOccupancy,
   SiteProfile,
+  SiteRoamerGroup,
+  SiteRoamers,
   StatsOverview,
   SttBackendDeleteResult,
   SttBackendProbe,
   SttBackendStat,
   SttBackendsView,
   Suggestion,
+  SuggestionDecisionResult,
+  SuspectAliasReport,
+  SuspectRule,
   SyndicationFeed,
   SystemChannelAudit,
   SystemInfo,
@@ -77,6 +87,9 @@ import type {
   TalkgroupStat,
   TimelinePoint,
   TokenScope,
+  TonePlanEntry,
+  ToneRematchResult,
+  ToneSuggestion,
   TranscribeAccepted,
   Transcript,
   TranscriptionStats,
@@ -86,7 +99,7 @@ import type {
   User,
   Waveform,
 } from "../types";
-import { AGENCY_CODE_RE } from "../types";
+import { AGENCY_CODE_RE, SUSPECT_RULES } from "../types";
 import {
   ADMIN_AGENCIES,
   AFFILIATIONS,
@@ -144,11 +157,13 @@ import {
   sparkFor,
   TALKGROUPS,
   TOKENS,
+  TONE_PLAN,
   UNITS,
   USERS,
   VOCABULARY,
 } from "./dataset";
 import { buildFacets, filterCalls, list, page, sortCalls, toCall } from "./filter";
+import { mockRadioImport, resetMockRadioImport } from "./radioImport";
 
 /* ---------------------------------------------------------- mutable state */
 
@@ -235,6 +250,7 @@ const FEED_PRESETS: FeedPreset[] = [
   },
 ];
 let alerts: AlertRule[] = [...ALERTS];
+let tonePlan: TonePlanEntry[] = TONE_PLAN.map((entry) => ({ ...entry }));
 let tokens: ApiTokenInfo[] = [...TOKENS];
 let agencies: AdminAgency[] = ADMIN_AGENCIES.map((agency) => ({ ...agency }));
 let users: User[] = [...USERS];
@@ -348,17 +364,28 @@ let nextId = 90_000;
 /** The profiles, as a mutable copy: the editor creates, renames and deletes them. */
 let audioProfiles: AudioProfile[] = AUDIO_PROFILES.map((profile) => ({ ...profile }));
 
+/** `guest_radio_visibility` in the mock archive. `public` unless a test sets it. */
+let mockGuestRadioVisibility: MeResponse["guest_radio_visibility"] & string = "public";
+
+export function setMockGuestRadioVisibility(value: "public" | "on_air_only" | "hidden"): void {
+  mockGuestRadioVisibility = value;
+}
+
 /** `GET /auth/me` — the same envelope for a signed-in and an anonymous caller. */
 const me = (user: User | null): MeResponse => ({
   user,
   scopes: user?.scopes ?? [],
   auth_kind: user ? "session" : null,
   auth_required_read: false,
+  // The demo archive shows guests every radio; tests that need another policy override it.
+  radio_visibility: user ? "public" : mockGuestRadioVisibility,
+  guest_radio_visibility: mockGuestRadioVisibility,
 });
 
 /** Tests start each case signed out with the fixtures untouched. */
 export function resetMockState(): void {
   session = null;
+  mockGuestRadioVisibility = "public";
   favorites = [
     { talkgroup_id: 1, tgid: 1101, alias: "EC FIRE DISPATCH", muted: false },
     { talkgroup_id: 6, tgid: 50051, alias: "RC LAW DISPATCH", muted: false },
@@ -366,6 +393,7 @@ export function resetMockState(): void {
   savedSearches = [...SAVED_SEARCHES];
   feeds = [];
   alerts = [...ALERTS];
+  tonePlan = TONE_PLAN.map((entry) => ({ ...entry }));
   tokens = [...TOKENS];
   agencies = ADMIN_AGENCIES.map((agency) => ({ ...agency }));
   users = [...USERS];
@@ -385,6 +413,7 @@ export function resetMockState(): void {
   ingestConfigVersion = 3;
   nextSourceId = 5;
   exports.clear();
+  resetMockRadioImport();
 }
 
 /** True while someone is signed in — the mock's stand-in for a session cookie. */
@@ -399,6 +428,206 @@ const ok = <T>(data: T, extraHeaders?: Record<string, string>): ApiResponse<T> =
 
 const notFound = (path: string): never => {
   throw new ApiError("404 Not Found", 404, path, `No such resource: ${path}`);
+};
+
+/** Names proposed for each radio, by radio id: the recorder's alias plus manual entries. */
+const mockAliasExtras = new Map<number, AliasCandidate[]>();
+/** The recorder alias each radio started with, captured the first time it is asked for. */
+const mockAliasOrigin = new Map<number, string | null>();
+
+const mockAliasCandidates = (radio: Radio): AliasCandidate[] => {
+  if (!mockAliasOrigin.has(radio.id)) {
+    mockAliasOrigin.set(radio.id, radio.alias_source === "recorder" ? radio.alias : null);
+  }
+  const seeded: AliasCandidate[] = [];
+  const seed = mockAliasOrigin.get(radio.id);
+  if (seed) {
+    seeded.push({
+      id: radio.id * 10,
+      source: "recorder",
+      value: seed,
+      confidence: "unknown",
+      first_seen_at: radio.first_seen_at,
+      last_seen_at: radio.last_seen_at,
+      sightings: Math.max(1, radio.call_count),
+      batch_id: null,
+    });
+  }
+  return [...(mockAliasExtras.get(radio.id) ?? []), ...seeded];
+};
+
+/** The suspect-alias rules the mock can tell from a radio row alone (the server knows all eight). */
+const mockSuspectRules = (radio: Radio): SuspectRule[] => {
+  const alias = (radio.alias ?? "").trim();
+  if (!alias) return [];
+  const rules: SuspectRule[] = [];
+  if (radio.alias_confidence === "head7") rules.push("head7");
+  if (/[?~*]/.test(alias)) rules.push("corrupt_chars");
+  if (/^[0-9][0-9 ._\-/#]*$/.test(alias)) {
+    rules.push("numeric_only");
+    if (alias.replace(/[^0-9]/g, "").replace(/^0+/, "") === String(radio.radio_id))
+      rules.push("equals_radio_id");
+  }
+  if (/test/i.test(alias)) rules.push("test_keyword");
+  return rules;
+};
+
+/** A radio as a guest is sent it: no alias provenance (`guest_radio_out`). */
+const withoutAliasProvenance = (radio: Radio): Radio => ({
+  ...radio,
+  alias_source: null,
+  alias_confidence: null,
+  alias_updated_at: null,
+  // Where it was last heard is staff-only too (P5), under every policy.
+  last_site_id: null,
+  last_tgid: null,
+  // …and so are the inference's suggestions (P4).
+  agency_suggested: null,
+  kind_suggested: null,
+  home_system_suggested: null,
+  suggestion_meta: null,
+});
+
+/**
+ * The mock's `GET /radios/{id}/sightings`: a call row and a control-channel row at the site
+ * the radio was last heard at, and — for every fifth radio — an external list's report of
+ * a site the archive never heard it at, so the "not heard here" label has something to show.
+ */
+const mockSightings = (radio: Radio): RadioSighting[] => {
+  const site = sites.find((row) => row.id === radio.last_site_id) ?? null;
+  const affiliation = AFFILIATIONS.find((aff) => aff.radio_id === radio.id) ?? null;
+  const last = radio.last_seen_at ?? new Date().toISOString();
+  const base = {
+    site_id: site?.id ?? null,
+    site_name: site?.name ?? null,
+    system_id: site?.system_id ?? null,
+    system_name: site?.system_name ?? null,
+    site_text: null,
+    tgid: affiliation?.tgid ?? null,
+    talkgroup_id: affiliation?.talkgroup_id ?? null,
+    talkgroup_alias: affiliation?.talkgroup_alias ?? null,
+    system_p25: null,
+    wacn: null,
+    nac: null,
+    control_frequency_hz: null,
+    first_at: radio.first_seen_at,
+    last_at: last,
+    batch_id: null,
+    origin: null,
+  };
+  const rows: RadioSighting[] = site
+    ? [
+        { ...base, id: radio.id * 10 + 1, source: "call", heard: true, count: Math.max(1, radio.call_count) },
+        {
+          ...base,
+          id: radio.id * 10 + 2,
+          source: "event",
+          heard: true,
+          count: 3,
+          tgid: null,
+          talkgroup_id: null,
+          talkgroup_alias: null,
+        },
+      ]
+    : [];
+  if (radio.id % 5 === 0) {
+    rows.push({
+      ...base,
+      id: radio.id * 10 + 3,
+      source: "import",
+      heard: false,
+      site_id: null,
+      site_name: null,
+      system_id: null,
+      system_name: null,
+      site_text: "Example Site 7",
+      nac: 0x3a7,
+      first_at: null,
+      last_at: "2026-08-20T00:00:00Z",
+      count: 1,
+      batch_id: 1,
+      origin: "external monitor (example)",
+    });
+  }
+  return rows;
+};
+
+/** The mock's `GET /sites/{id}/roamers`, from each radio's last-heard site. */
+const mockRoamers = (siteId: number, days: number): SiteRoamers | null => {
+  const site = sites.find((row) => row.id === siteId);
+  if (!site) return null;
+  const system = SYSTEMS.find((row) => row.id === site.system_id) ?? null;
+  const here = RADIOS.filter((radio) => radio.last_site_id === siteId);
+  const kindOf = (radio: Radio): SiteRoamerGroup["kind"] =>
+    !radio.home_system_id ? "local" : radio.home_system_id === system?.system_id ? "home" : "roaming";
+  const groups = new Map<string, SiteRoamerGroup>();
+  for (const radio of here) {
+    const kind = kindOf(radio);
+    const key = kind === "local" ? "local" : `${radio.wacn}-${radio.home_system_id}`;
+    const group = groups.get(key) ?? {
+      wacn: kind === "local" ? null : radio.wacn,
+      home_system_id: kind === "local" ? null : radio.home_system_id,
+      home_system_name: SYSTEMS.find((row) => row.system_id === radio.home_system_id)?.name ?? null,
+      kind,
+      radios: 0,
+      sightings: 0,
+      last_at: null,
+    };
+    group.radios += 1;
+    group.sightings += Math.max(1, radio.call_count);
+    group.last_at = radio.last_seen_at ?? group.last_at;
+    groups.set(key, group);
+  }
+  const roaming = here.filter((radio) => kindOf(radio) === "roaming");
+  return {
+    site_id: site.id,
+    site_name: site.name,
+    system_id: site.system_id,
+    system_name: site.system_name,
+    system_p25: system?.system_id ?? null,
+    days,
+    radios: here.length,
+    home: here.filter((radio) => kindOf(radio) === "home").length,
+    local: here.filter((radio) => kindOf(radio) === "local").length,
+    roaming: roaming.length,
+    groups: [...groups.values()],
+    roamers: roaming.slice(0, 50).map((radio) => ({
+      radio_pk: radio.id,
+      radio_id: radio.radio_id,
+      label: radio.unit_id ?? radio.alias,
+      wacn: radio.wacn,
+      home_system_id: radio.home_system_id,
+      home_system_name: SYSTEMS.find((row) => row.system_id === radio.home_system_id)?.name ?? null,
+      tgid: null,
+      count: Math.max(1, radio.call_count),
+      first_at: radio.first_seen_at,
+      last_at: radio.last_seen_at,
+    })),
+  };
+};
+
+const setMockManualAlias = (radio: Radio, value: string | null) => {
+  mockAliasCandidates(radio); // capture the recorder's alias before it is replaced
+  const now = new Date().toISOString();
+  radio.alias = value;
+  radio.alias_source = value ? "manual" : null;
+  radio.alias_confidence = value ? "full" : null;
+  radio.alias_updated_at = now;
+  if (!value) return;
+  const extras = mockAliasExtras.get(radio.id) ?? [];
+  if (!extras.some((row) => row.value === value)) {
+    extras.unshift({
+      id: radio.id * 10 + 1 + extras.length,
+      source: "manual",
+      value,
+      confidence: "full",
+      first_seen_at: now,
+      last_seen_at: now,
+      sightings: 1,
+      batch_id: null,
+    });
+    mockAliasExtras.set(radio.id, extras);
+  }
 };
 
 /** Mutations need a session, exactly as the real API requires one. */
@@ -435,6 +664,33 @@ const paginate = <T>(items: T[], params: QueryParams): Paginated<T> => {
 
 const findCall = (id: number): MockCall | undefined => CALLS.find((call) => call.id === id);
 
+/** A tone-plan entry as the API would store it: defaults filled, a single without a B tone. */
+function toneEntry(input: Partial<TonePlanEntry>): TonePlanEntry {
+  const now = new Date().toISOString();
+  const kind = input.kind ?? "two_tone";
+  return {
+    id: input.id ?? 0,
+    label: input.label ?? "",
+    kind,
+    a_hz: input.a_hz ?? 0,
+    b_hz: kind === "single" ? null : (input.b_hz ?? null),
+    tolerance_hz: input.tolerance_hz ?? 15,
+    system_id: input.system_id ?? null,
+    system_name: input.system_name ?? null,
+    talkgroup_id: input.talkgroup_id ?? null,
+    tgid: input.tgid ?? null,
+    talkgroup_alias: input.talkgroup_alias ?? null,
+    role: input.role ?? "department",
+    enabled: input.enabled ?? true,
+    notes: input.notes ?? null,
+    source: input.source ?? "manual",
+    pages_30d: input.pages_30d ?? 0,
+    last_paged_at: input.last_paged_at ?? null,
+    created_at: input.created_at ?? now,
+    updated_at: now,
+  };
+}
+
 /** Wrap the query's terms in `<mark>` the way `ts_headline` would. */
 function highlight(text: string, query: string | undefined): string {
   if (!query) return text;
@@ -465,12 +721,17 @@ const detailFor = (call: MockCall): CallDetail => {
     talkgroup: TALKGROUPS.find((tg) => tg.id === call.talkgroup_id) ?? null,
     radio: RADIOS.find((radio) => radio.id === call.radio_id) ?? null,
     target_radio: RADIOS.find((radio) => radio.id === call.target_radio_id) ?? null,
+    // The roster identity, as the API puts it on the detail (`radio_unit`, `radio_person`).
+    radio_unit: RADIOS.find((radio) => radio.id === call.radio_id)?.current_unit ?? null,
+    radio_person: RADIOS.find((radio) => radio.id === call.radio_id)?.current_person ?? null,
     patch: PATCHES.find((patch) => patch.id === call.patch_id) ?? null,
     raw: call.raw,
     sources: call.sources,
     // Reconciliation (docs/RECONCILIATION.md): the demo archive has one recorder, so no
     // call in it has a second copy.
     duplicates: [],
+    // …and one system, so no page in it was heard on a second channel.
+    page_twins: [],
     reconcile_reason: null,
     reconciled_at: null,
     // One call was heard by the second receiver, so the detail page's source line renders.
@@ -1030,7 +1291,22 @@ export async function handleMock<T>(
       ) {
         throw new ApiError("409 Conflict", 409, path, "A system with that name already exists.");
       }
-      Object.assign(system, payload);
+      // The server's shape: the two keys are write-only, so they are folded into the
+      // `*_set` flags and never stored on the row the listing hands back. A blank key keeps
+      // the one already set; null clears it.
+      const { bcfy_api_key, openmhz_api_key, ...rest } = payload as Record<string, unknown>;
+      Object.assign(system, rest);
+      if (bcfy_api_key === null) system.bcfy_api_key_set = false;
+      else if (typeof bcfy_api_key === "string" && bcfy_api_key.trim()) system.bcfy_api_key_set = true;
+      if (openmhz_api_key === null) system.openmhz_api_key_set = false;
+      else if (typeof openmhz_api_key === "string" && openmhz_api_key.trim())
+        system.openmhz_api_key_set = true;
+      system.has_bcfy_destination = system.bcfy_api_key_set && !!system.bcfy_system_id?.trim();
+      system.has_openmhz_destination = system.openmhz_api_key_set && !!system.openmhz_short_name?.trim();
+      if ("default_audio_profile_id" in payload) {
+        system.default_audio_profile_name =
+          audioProfiles.find((profile) => profile.id === system.default_audio_profile_id)?.name ?? null;
+      }
       return as(system);
     }
     if (!system.deletable) {
@@ -1300,6 +1576,8 @@ export async function handleMock<T>(
       aliases: 20,
       skipped_service_tags: 0,
       skipped_agency_codes: 0,
+      kept_manual: 0,
+      radios_not_heard: 0,
     });
   }
   const talkgroupMatch = /^\/talkgroups\/(\d+)(\/stats)?$/.exec(path);
@@ -1352,6 +1630,12 @@ export async function handleMock<T>(
     );
     if (activity === "transmitted") items = items.filter((radio) => radio.call_count > 0);
     else if (activity === "seen") items = items.filter((radio) => radio.call_count === 0);
+    if (params.flag !== undefined) {
+      // Staff-only, as the API has it; the mock knows two of the report's rules.
+      requireSession(path);
+      const rules = new Set(Array.isArray(params.flag) ? params.flag.map(String) : [String(params.flag)]);
+      items = items.filter((radio) => mockSuspectRules(radio).some((rule) => rules.has(rule)));
+    }
     const sort = String(params.sort ?? "-call_count");
     const descending = sort.startsWith("-");
     const key = descending ? sort.slice(1) : sort;
@@ -1373,19 +1657,104 @@ export async function handleMock<T>(
       const cmp = typeof left === "number" ? left - (right as number) : left.localeCompare(right as string);
       return descending ? -cmp : cmp;
     });
+    // Provenance is staff-only under every guest policy, as the API has it.
+    if (!session) items = items.map(withoutAliasProvenance);
     return as(paginate(items, { ...params, page_size: params.page_size ?? 200 }));
+  }
+  // The radio list import (P3): admin routes, as the API has them.
+  if (path.startsWith("/admin/radios/import")) {
+    const user = requireSession(path);
+    const answer = await mockRadioImport(method, path, params, body, user.username);
+    if (answer !== undefined) return as(answer);
+  }
+  if (path === "/admin/radios/suspect-aliases" && method === "GET") {
+    requireSession(path);
+    const flagged = RADIOS.filter((radio) => mockSuspectRules(radio).length > 0);
+    const count = (rule: SuspectRule) =>
+      flagged.filter((radio) => mockSuspectRules(radio).includes(rule)).length;
+    return as<SuspectAliasReport>({
+      rules: SUSPECT_RULES.map((rule) => ({
+        rule,
+        label: rule.replace(/_/g, " "),
+        available: rule !== "county_prefix_mismatch",
+        count: rule === "county_prefix_mismatch" ? 0 : count(rule),
+        note: rule === "county_prefix_mismatch" ? "needs the county-prefix convention" : null,
+      })),
+      items: [],
+      total: flagged.length,
+      page: 1,
+      page_size: Number(params.page_size ?? 100),
+    });
+  }
+  // The alias prefix rules (P4): the mock keeps none and suggests nothing.
+  if (path === "/admin/radios/prefix-rules" && method === "GET") {
+    requireSession(path);
+    return as<PrefixRuleList>({
+      items: [],
+      county_prefix: { enabled: false, digits: 2, suggested: 0 },
+      suggested: { agency: 0, kind: 0, home_system: 0 },
+    });
+  }
+  if (/^\/admin\/radios\/suggestions\/(accept|reject)$/.test(path) && method === "POST") {
+    requireSession(path);
+    return as<SuggestionDecisionResult>({
+      action: path.endsWith("accept") ? "accept" : "reject",
+      radios: 0,
+      by_field: { agency: 0, kind: 0, home_system: 0 },
+      skipped: [],
+      skipped_count: 0,
+    });
   }
   if (path === "/radios/import" && method === "POST") {
     requireSession(path);
     return as<ImportResult>({
-      created: 2,
+      created: 0,
       updated: 38,
       skipped: 0,
       source: "playlist",
       aliases: 40,
       skipped_service_tags: 0,
       skipped_agency_codes: 0,
+      kept_manual: 0,
+      radios_not_heard: 2,
     });
+  }
+  // Where a radio was heard, and who roams through a site: signed-in only under every
+  // guest policy, as the API has them (`require_principal`).
+  const sightingsMatch = /^\/radios\/(\d+)\/sightings$/.exec(path);
+  if (sightingsMatch) {
+    requireSession(path);
+    const radio = RADIOS.find((candidate) => candidate.id === Number(sightingsMatch[1]));
+    if (!radio) return notFound(path);
+    return as(mockSightings(radio));
+  }
+  const roamersMatch = /^\/sites\/(\d+)\/roamers$/.exec(path);
+  if (roamersMatch) {
+    requireSession(path);
+    const body = mockRoamers(Number(roamersMatch[1]), Number(params.days ?? 30));
+    return body ? as(body) : notFound(path);
+  }
+  const aliasMatch = /^\/radios\/(\d+)\/aliases(\/accept)?$/.exec(path);
+  if (aliasMatch) {
+    // Signed-in only, as the API has it (`require_principal`).
+    requireSession(path);
+    const radio = RADIOS.find((candidate) => candidate.id === Number(aliasMatch[1]));
+    if (!radio) return notFound(path);
+    const proposed = mockAliasCandidates(radio);
+    if (aliasMatch[2] === "/accept" && method === "POST") {
+      const value = String((payload as { value?: unknown } | undefined)?.value ?? "");
+      if (!proposed.some((candidate) => candidate.value === value)) {
+        throw new ApiError(
+          "422 Unprocessable Entity",
+          422,
+          path,
+          `'${value}' is not an alias proposed for this radio`,
+        );
+      }
+      setMockManualAlias(radio, value);
+      return as(radio);
+    }
+    return as(proposed);
   }
   const radioMatch = /^\/radios\/(\d+)(\/affiliations|\/history)?$/.exec(path);
   if (radioMatch) {
@@ -1421,13 +1790,16 @@ export async function handleMock<T>(
     }
     if (method === "PATCH") {
       requireSession(path);
-      Object.assign(radio, payload);
+      const { alias, ...rest } = (payload ?? {}) as RadioPatch;
+      Object.assign(radio, rest);
+      // An alias typed in is `manual`; null clears it and its source (app.services.alias).
+      if (alias !== undefined && alias !== radio.alias) setMockManualAlias(radio, alias || null);
       return as(radio);
     }
     const events = RADIO_EVENTS.filter((row) => row.radio_pk === id);
     const affiliations = AFFILIATIONS.filter((aff) => aff.radio_id === id);
     return as<RadioDetail>({
-      ...radio,
+      ...(session ? radio : withoutAliasProvenance(radio)),
       system_name: "Example Network",
       agency_name: null,
       audio_seconds: CALLS.filter((call) => call.radio_id === id).reduce(
@@ -1452,6 +1824,7 @@ export async function handleMock<T>(
       },
       events: events.slice(0, 50),
       event_count: events.length,
+      alias_candidates: session ? mockAliasCandidates(radio) : [],
     });
   }
   if (/^\/radios\/(\d+)\/events$/.test(path)) {
@@ -1512,6 +1885,8 @@ export async function handleMock<T>(
       aliases: 13,
       skipped_service_tags: 0,
       skipped_agency_codes: 0,
+      kept_manual: 0,
+      radios_not_heard: 0,
     });
   }
   const unitMatch = /^\/units\/(\d+)(\/radios)?$/.exec(path);
@@ -1590,6 +1965,8 @@ export async function handleMock<T>(
       aliases: 8,
       skipped_service_tags: 0,
       skipped_agency_codes: 0,
+      kept_manual: 0,
+      radios_not_heard: 0,
     });
   }
   const personMatch = /^\/personnel\/(\d+)(\/radios)?$/.exec(path);
@@ -2577,6 +2954,79 @@ export async function handleMock<T>(
     }
   }
   if (path === "/notifications") return as(paginate(NOTIFICATIONS, params));
+
+  /* ----------------------------------------------------------- tone plan */
+  if (path === "/tone-plan" && method === "GET") return as(tonePlan);
+  if (path === "/tone-plan" && method === "POST") {
+    requireSession(path);
+    const entry = toneEntry({ ...(payload as Partial<TonePlanEntry>), id: ++nextId });
+    tonePlan = [...tonePlan, entry];
+    return as(entry);
+  }
+  if (path === "/tone-plan/suggestions" && method === "GET") {
+    requireSession(path);
+    return as<ToneSuggestion[]>(
+      tonePlan.some((entry) => entry.a_hz === 690)
+        ? []
+        : [
+            {
+              a_hz: 690,
+              b_hz: 752,
+              n: 8,
+              named: 6,
+              label: "Lakeside Fire",
+              confidence: 0.833,
+              candidates: [
+                { label: "Lakeside Fire", count: 5 },
+                { label: "Lakeside Ambulance", count: 1 },
+              ],
+              samples: [
+                {
+                  call_id: 1,
+                  page_at: new Date().toISOString(),
+                  text: "Lakeside Fire, LFD 2, respond to a grass fire",
+                },
+              ],
+            },
+          ],
+    );
+  }
+  if (path === "/tone-plan/suggestions/accept" && method === "POST") {
+    requireSession(path);
+    const entry = toneEntry({
+      ...(payload as Partial<TonePlanEntry>),
+      id: ++nextId,
+      kind: "two_tone",
+      source: "suggested",
+    });
+    tonePlan = [...tonePlan, entry];
+    return as(entry);
+  }
+  if (path === "/tone-plan/rematch" && method === "POST") {
+    requireSession(path);
+    const paged = CALLS.filter((call) => call.pages.length > 0);
+    return as<ToneRematchResult>({
+      calls: paged.length,
+      pages: paged.length,
+      matched: paged.filter((call) => call.pages.some((page) => page.entry_id !== null)).length,
+      unmatched: paged.filter((call) => call.pages.some((page) => page.entry_id === null)).length,
+      twins: 0,
+      batches: 1,
+    });
+  }
+  const toneMatch = /^\/tone-plan\/(\d+)$/.exec(path);
+  if (toneMatch) {
+    requireSession(path);
+    const id = Number(toneMatch[1]);
+    if (method === "DELETE") {
+      tonePlan = tonePlan.filter((entry) => entry.id !== id);
+      return as<null>(null);
+    }
+    if (method === "PATCH") {
+      tonePlan = tonePlan.map((entry) => (entry.id === id ? toneEntry({ ...entry, ...payload }) : entry));
+      return as(tonePlan.find((entry) => entry.id === id) as TonePlanEntry);
+    }
+  }
 
   /* ----------------------------------------------------------- feeds */
   if (path === "/feeds/presets" && method === "GET") return as(FEED_PRESETS);

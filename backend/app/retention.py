@@ -52,6 +52,11 @@ transmitted, so the archive holds them for a shorter time than it holds the audi
 (docs/RADIO_EVENTS.md).  Nothing about a call depends on them, so the purge is a single
 DELETE and runs even when every audio policy says "for ever".
 
+``radio_sightings`` rows derived from calls and radio events (``call`` / ``event``) have
+``radio_sightings_keep_days`` (365): one rolling row per radio and site, aged on when the
+radio was last heard there.  Rows an import reported are not on any clock here; they go
+when their batch is reverted.
+
 ``activity_events`` has a fourth, for a different reason: not privacy but volume.  The
 operational log behind the Activity page writes a row per call accepted, transcribed and
 exported, which made it the archive's largest table by row count within two weeks of
@@ -95,6 +100,7 @@ __all__ = [
     "apply_retention",
     "purge_activity_events",
     "purge_radio_events",
+    "purge_radio_sightings",
     "remember_archive_root",
     "resolve_policies",
     "validate_archive_path",
@@ -163,6 +169,9 @@ class RetentionReport:
     calls_deleted: int = 0
     #: ``radio_events`` rows aged out by ``RADIO_EVENTS_KEEP_DAYS`` (its own clock)
     radio_events_deleted: int = 0
+    #: heard ``radio_sightings`` rows aged out by ``radio_sightings_keep_days`` (import rows
+    #: are never on this clock)
+    radio_sightings_deleted: int = 0
     #: ``activity_events`` rows aged out by ``ACTIVITY_RETENTION_DAYS`` (its own clock too)
     activity_events_deleted: int = 0
     bytes_freed: int = 0
@@ -182,6 +191,7 @@ class RetentionReport:
             "transcripts_deleted": self.transcripts_deleted,
             "calls_deleted": self.calls_deleted,
             "radio_events_deleted": self.radio_events_deleted,
+            "radio_sightings_deleted": self.radio_sightings_deleted,
             "activity_events_deleted": self.activity_events_deleted,
             "bytes_freed": self.bytes_freed,
             "errors": self.errors[:20],
@@ -525,6 +535,28 @@ def purge_radio_events(
     return doomed
 
 
+def purge_radio_sightings(
+    session: Session,
+    *,
+    settings: Settings,
+    now: datetime,
+    dry_run: bool = False,
+    report: RetentionReport | None = None,
+) -> int:
+    """Delete heard ``radio_sightings`` last seen more than ``radio_sightings_keep_days`` ago.
+
+    Only ``call`` / ``event`` rows: an ``import`` row is an outside list's report and is
+    removed by reverting its batch, never by age (:func:`app.services.sighting_fold.purge_heard`).
+    """
+    from app.services.sighting_fold import purge_heard  # noqa: PLC0415 - keeps this module light
+
+    keep_days = int(getattr(settings, "radio_sightings_keep_days", 0) or 0)
+    doomed = purge_heard(session, keep_days=keep_days, now=now, dry_run=dry_run)
+    if report is not None:
+        report.radio_sightings_deleted += doomed
+    return doomed
+
+
 def purge_activity_events(
     session: Session,
     *,
@@ -613,6 +645,7 @@ def apply_retention(
     # operational log, which is about the archive rather than about anybody's calls and is
     # the one table here that would grow without bound if this were skipped.
     purge_radio_events(session, settings=settings, now=now, dry_run=dry_run, report=report)
+    purge_radio_sightings(session, settings=settings, now=now, dry_run=dry_run, report=report)
     purge_activity_events(session, settings=settings, now=now, dry_run=dry_run, report=report)
 
     default, by_system, by_talkgroup = resolve_policies(session, settings)

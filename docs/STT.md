@@ -280,7 +280,9 @@ whisper-large-v3-turbo-int8:
 The six suspects in the last row are all the hotword list read back: a run of local place
 names, repeating until the token limit. Set
 `"use_hotwords": true` on the backend entry if a future model tolerates them; `"use_prompt":
-false` turns the domain prompt off too.
+false` turns the domain prompt off too. `use_hotwords` is honoured by the `openai_compatible`
+and `faster_whisper_local` kinds as well, and is off by default for all of them: the only
+hotwords Keyup sends are a system's own `stt_hotwords` (§4, "Per-system prompts").
 
 ### 3.6 Measured performance
 
@@ -799,3 +801,53 @@ Keyup gets back (`app/stt/postprocess.py`, `app/stt/prompt.py`).
 
 To see the effect before and after a change, run the same calls through
 `python -m app.stt.bench` (§1).
+
+### Per-system prompts
+
+Those settings describe one radio system. A second system that shares nothing with it, such
+as an airband receiver or a conventional analog channel, gets worse transcripts from a prompt
+full of the first system's talkgroup names and unit roster. So each system can carry its own
+transcription settings. They are columns on `systems`, edited in the system dialog on the
+Sites page, through `PATCH /api/systems/{id}`, or with `keyup system-stt`:
+
+| Field | What it does |
+|---|---|
+| `stt_prompt_lead` | Replaces the words "public safety radio traffic" in the prompt's first sentence, e.g. `air traffic control radio` gives *Example Airband air traffic control radio.* Blank keeps the default words. |
+| `stt_vocabulary` | The system's own terms, separated by commas, semicolons or lines. |
+| `stt_global_vocabulary` | On (the default) mixes in the archive-wide vocabulary: every system's talkgroup names, the unit roster, active personnel, radio aliases, `STT_PLACES` and `STT_PROMPT_EXTRA`. Turn it off for a system that should hear only its own terms. |
+| `stt_hotwords` | Terms sent as the `hotwords` request field with this system's calls. Only a backend whose `use_hotwords` is on sends them (it is off by default on every kind; §3.5 says why). |
+| `default_audio_profile_id` | Not a transcription setting, but set in the same place: the audio profile a call is processed through when its talkgroup has none (docs/AUDIO.md). |
+
+A system with no lead, no vocabulary and the switch on gets the archive-wide prompt,
+byte for byte the prompt every call got before these fields existed. Hotwords on their own
+do not change the prompt. Once any of the first three is set, the system's prompt is built
+in this order, and `build_prompt` trims from the end when it runs out of room:
+
+1. the lead sentence, opening with the system's name;
+2. `Vocabulary:` the system's own talkgroup names (busiest first), then `stt_vocabulary`,
+   then, only with the switch on, every other system's talkgroup names;
+3. with the switch on only: `Units:`, `Places:` and `STT_PROMPT_EXTRA`, as before.
+
+The worker caches each system's prompt for ten minutes, so a change reaches new jobs within
+that time. Each transcript stores the prompt it was sent in `transcripts.prompt_used`.
+
+```sh
+keyup system-stt "Example Airband"            # show the current settings
+keyup system-stt "Example Airband" \
+  --lead "air traffic control radio" \
+  --vocabulary "approach, tower, ground, runway, squawk, altimeter" \
+  --no-global-vocabulary \
+  --default-profile "AM airband"
+keyup system-stt "Example Airband" --lead ""   # an empty value clears a field
+```
+
+The same, over the API (a token with the `write` scope):
+
+```sh
+curl -X PATCH https://keyup.example/api/systems/42 \
+  -H "Authorization: Bearer kup_…" -H "Content-Type: application/json" \
+  -d '{"stt_prompt_lead": "air traffic control radio",
+       "stt_vocabulary": "approach, tower, ground, runway, squawk",
+       "stt_global_vocabulary": false,
+       "default_audio_profile_id": 4}'
+```

@@ -11,11 +11,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 
-from app.models import Call, Patch, Radio, Talkgroup
+from app.models import Call, Patch, Radio, System, Talkgroup
 
 __all__ = [
     "AmbiguousExportError",
@@ -142,6 +142,18 @@ class CallFacts:
     #: name, and it is ``None`` far more often than not (only the push path carries a
     #: talker alias at all).  Callers omit the field entirely when this is ``None``.
     radio_alias: str | None = None
+    #: Is this conventional traffic — an analog (NBFM/AM) call, or one from a system that is
+    #: not trunked (:func:`app.exporters.gate.is_conventional`)?  Such a call goes only to
+    #: its own system's destination, never to the global account, and Broadcastify Calls
+    #: files it under :attr:`bcfy_slot` rather than the channel number.
+    conventional: bool = False
+    #: The channel's Broadcastify frequency-slot id (``talkgroups.bcfy_slot``), or ``None``.
+    bcfy_slot: str | None = None
+    #: The system's own Broadcastify Calls account as ``(api_key, system_id)``, or ``None``
+    #: when it has none.  Kept out of ``repr`` because the first half is a secret.
+    bcfy_own: tuple[str, str] | None = field(default=None, repr=False)
+    #: The system's own OpenMHz destination as ``(short_name, api_key)``, or ``None``.
+    openmhz_own: tuple[str, str] | None = field(default=None, repr=False)
 
     @property
     def start_epoch(self) -> int:
@@ -154,11 +166,28 @@ class CallFacts:
         return self.start_epoch + int(round(self.duration_s))
 
 
-def facts_for(session: Session, call: Call) -> CallFacts | None:
+def _exportable_alias(radio: Radio | None, settings: Any) -> str:
+    """The directory alias of ``radio`` when an outside service may publish it, else ``""``.
+
+    The same source rule as a guest's view (:func:`app.services.visibility.guest_alias_sources`):
+    an on-air (``talker``) alias, and an operator's own (``manual``) one only when
+    ``guest_alias_sources`` includes it.  An imported, playlist or recorder alias, or one of
+    unknown origin, is never sent to Broadcastify or OpenMHz.
+    """
+    if radio is None or not (radio.alias or "").strip():
+        return ""
+    from app.services.visibility import guest_alias_sources  # noqa: PLC0415 - keeps base light
+
+    return radio.alias.strip() if radio.alias_source in guest_alias_sources(settings) else ""
+
+
+def facts_for(session: Session, call: Call, settings: Any = None) -> CallFacts | None:
     """Resolve ``call`` into :class:`CallFacts`, or ``None`` when it has no talkgroup.
 
     ``None`` is the caller's cue to skip the row: neither service can place a call that is
-    not on a talkgroup.
+    not on a talkgroup.  ``settings`` (the effective runtime settings) decides whether an
+    operator's hand-set alias may be sent (:func:`_exportable_alias`); without it only an
+    on-air alias is.
     """
     talkgroup = session.get(Talkgroup, call.talkgroup_id) if call.talkgroup_id else None
     if talkgroup is None:
@@ -178,8 +207,19 @@ def facts_for(session: Session, call: Call) -> CallFacts | None:
     # in the directory: it is what the service's source-alias field is for, and it is the
     # radio's own claim about who is talking.  ``talkgroups.alias`` is deliberately NOT a
     # candidate — the talkgroup name is not the name of the unit transmitting on it.
-    radio_alias = (call.talker_alias or "").strip() or (
-        (radio.alias or "").strip() if radio is not None else ""
+    radio_alias = (call.talker_alias or "").strip() or _exportable_alias(radio, settings)
+    from .gate import is_conventional  # noqa: PLC0415 - the gate imports the ingest flow
+
+    system = session.get(System, call.system_id) if call.system_id else None
+    bcfy_own = (
+        (system.bcfy_api_key.strip(), system.bcfy_system_id.strip())
+        if system is not None and system.has_bcfy_destination
+        else None
+    )
+    openmhz_own = (
+        (system.openmhz_short_name.strip(), system.openmhz_api_key.strip())
+        if system is not None and system.has_openmhz_destination
+        else None
     )
     return CallFacts(
         call_id=int(call.id),
@@ -192,6 +232,10 @@ def facts_for(session: Session, call: Call) -> CallFacts | None:
         patched=patched,
         patch_id=patch_id,
         radio_alias=radio_alias or None,
+        conventional=is_conventional(system, call),
+        bcfy_slot=(talkgroup.bcfy_slot or "").strip() or None,
+        bcfy_own=bcfy_own,
+        openmhz_own=openmhz_own,
     )
 
 

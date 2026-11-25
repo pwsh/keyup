@@ -48,6 +48,7 @@ from app.models import (
     Transcript,
     Unit,
 )
+from app.runtime_settings import effective_settings
 from app.schemas import (
     CallCopyOut,
     CallDetail,
@@ -57,6 +58,7 @@ from app.schemas import (
     ExternalLinkOut,
     FacetBucket,
     FacetsOut,
+    PageTwinOut,
     PatchOut,
     RadioOut,
     RawMetadata,
@@ -66,6 +68,9 @@ from app.schemas import (
     TranscriptOut,
 )
 from app.services import counts as counts_service
+from app.services import pages as page_service
+from app.services import roster as roster_service
+from app.services import visibility
 
 log = logging.getLogger("app.services.calls")
 
@@ -77,14 +82,28 @@ def audio_url(call_id: int) -> str:
     return f"/api/calls/{call_id}/audio"
 
 
-def row_to_call(row: Row[Any] | Any, *, highlight: str | None = None) -> CallOut:
-    """Turn one denormalized row (see ``CALL_COLUMNS``) into a :class:`CallOut`."""
+def guest_settings(session: Session, f: CallFilters) -> Any | None:
+    """The settings to redact ``f``'s rows with — ``None`` when its reader sees everything."""
+    return effective_settings(session) if f.guest_radio else None
+
+
+def row_to_call(
+    row: Row[Any] | Any, *, highlight: str | None = None, guest: Any | None = None
+) -> CallOut:
+    """Turn one denormalized row (see ``CALL_COLUMNS``) into a :class:`CallOut`.
+
+    ``guest`` is the settings a guest's row is redacted with
+    (:func:`app.services.visibility.redact_call_mapping`); ``None`` leaves it whole.
+    """
     data = dict(row._mapping) if hasattr(row, "_mapping") else dict(row)
+    if guest is not None:
+        visibility.redact_call_mapping(data, guest)
     data["duration_s"] = float(data.get("duration_s") or 0)
     data["notes"] = data.get("notes") or ""
     data["tags"] = list(data.get("tags") or ())
     data["talkgroup_ids"] = list(data.get("talkgroup_ids") or ())
     data["patch_member_tgids"] = list(data.get("patch_member_tgids") or ())
+    data["pages"] = list(data.get("pages") or ())
     if data.get("patch_id") is None:
         data["patch_label"] = None
     data["audio_url"] = audio_url(data["id"])
@@ -131,7 +150,8 @@ def list_calls(session: Session, f: CallFilters, paging: PageParams) -> CallPage
     else:
         stmt = base_call_select(f).order_by(*order_by(f)).limit(paging.page_size)
     rows = list(session.execute(stmt))
-    items = [row_to_call(r) for r in rows]
+    guest = guest_settings(session, f)
+    items = [row_to_call(r, guest=guest) for r in rows]
     next_cursor = None
     if items and len(items) == paging.page_size:
         last = rows[-1]._mapping
@@ -302,11 +322,17 @@ def _facets(session: Session, f: CallFilters, *, limit: int = 50) -> FacetsOut:
         func.coalesce(Talkgroup.alias, func.cast(Talkgroup.tgid, String), "(unknown)"),
         group=(Talkgroup.tgid, Talkgroup.alias),
     )
-    radio = counts(
-        "radio",
-        Call.radio_id,
-        func.coalesce(Radio.unit_id, Radio.alias, func.cast(Radio.radio_id, String), "(unknown)"),
-        group=(Call.radio_id, Radio.unit_id, Radio.alias, Radio.radio_id),
+    # A ranking of radios by name is the radio directory in another shape: a guest gets
+    # none while ``guest_radio_visibility`` keeps the directory from them (P6).
+    radio = (
+        []
+        if f.guest_radio
+        else counts(
+            "radio",
+            Call.radio_id,
+            func.coalesce(Radio.unit_id, Radio.alias, func.cast(Radio.radio_id, String), "(unknown)"),
+            group=(Call.radio_id, Radio.unit_id, Radio.alias, Radio.radio_id),
+        )
     )
     agency = counts("agency", Talkgroup.agency_code, Talkgroup.agency_code, group=(Talkgroup.agency_code,))
     category = counts("category", Talkgroup.category, Talkgroup.category, group=(Talkgroup.category,))
@@ -358,7 +384,7 @@ def call_if_matches(session: Session, f: CallFilters, call_id: int) -> CallOut |
     """
     f = resolve_filter_sets(session, f)
     row = session.execute(base_call_select(f).where(Call.id == call_id)).first()
-    return row_to_call(row) if row is not None else None
+    return row_to_call(row, guest=guest_settings(session, f)) if row is not None else None
 
 
 def transcript_out(row: Transcript) -> TranscriptOut:
@@ -409,12 +435,15 @@ def _id3_frames(call: Call) -> dict[str, str]:
     return {key: str(value) for key, value in call.raw_meta.items() if isinstance(value, str)}
 
 
-def call_sources(session: Session, call_id: int) -> list[CallSourceOut]:
+def call_sources(session: Session, call_id: int, *, guest: Any | None = None) -> list[CallSourceOut]:
     """Every radio that keyed up inside the call, in order, with a label for each.
 
     The label is resolved the same way ``CallOut.radio_label`` is — unit id, then alias,
     then the bare number — with the recorder's own ``tag`` as the last resort, because a
     source whose radio was never added to the directory still has a name on the sidecar.
+
+    ``guest`` is the settings to redact a guest's copy with
+    (:func:`app.services.visibility.redact_sources`).
     """
     rows = session.execute(
         select(CallSource, Radio)
@@ -423,7 +452,9 @@ def call_sources(session: Session, call_id: int) -> list[CallSourceOut]:
         .order_by(CallSource.seq, CallSource.id)
     ).all()
     out: list[CallSourceOut] = []
+    unit_ids: dict[int, str | None] = {}
     for source, radio in rows:
+        unit_ids[source.id] = radio.unit_id if radio is not None else None
         label = None
         if radio is not None:
             label = radio.unit_id or radio.alias or (str(radio.radio_id) if radio.radio_id else None)
@@ -441,19 +472,22 @@ def call_sources(session: Session, call_id: int) -> list[CallSourceOut]:
                 seq=source.seq,
             )
         )
-    return out
+    return out if guest is None else visibility.redact_sources(out, guest, unit_ids=unit_ids)
 
 
-def call_detail(session: Session, call_id: int) -> CallDetail | None:
+def call_detail(session: Session, call_id: int, *, guest: Any | None = None) -> CallDetail | None:
     """The full detail document: the row, the directory objects, the primary transcript,
-    the adjacent calls on the same talkgroup, the conversation and the external links."""
+    the adjacent calls on the same talkgroup, the conversation and the external links.
+
+    ``guest`` is the settings to redact a guest's copy with
+    (:func:`app.services.visibility.redact_call_detail`)."""
     row = call_row(session, call_id)
     if row is None:
         return None
     call = session.get(Call, call_id)
     if call is None:  # pragma: no cover - defensive, the row above proves it exists
         return None
-    base = row_to_call(row).model_dump()
+    base = row_to_call(row, guest=guest).model_dump()
 
     transcripts = list(
         session.scalars(
@@ -540,8 +574,14 @@ def call_detail(session: Session, call_id: int) -> CallDetail | None:
     radio = session.get(Radio, call.radio_id) if call.radio_id else None
     target_radio = session.get(Radio, call.target_radio_id) if call.target_radio_id else None
     patch = session.get(Patch, call.patch_id) if call.patch_id else None
+    # Who the roster says holds the talking radio right now: one query, current rows only.
+    radio_unit, radio_person = (
+        roster_service.current_identities(session, [call.radio_id]).get(call.radio_id, (None, None))
+        if call.radio_id
+        else (None, None)
+    )
 
-    return CallDetail(
+    detail = CallDetail(
         **base,
         system=SystemOut.model_validate(system) if system else None,
         site=SiteOut.model_validate(site) if site else None,
@@ -549,7 +589,9 @@ def call_detail(session: Session, call_id: int) -> CallDetail | None:
         radio=RadioOut.model_validate(radio) if radio else None,
         target_radio=RadioOut.model_validate(target_radio) if target_radio else None,
         patch=PatchOut.model_validate(patch) if patch else None,
-        sources=call_sources(session, call_id),
+        radio_unit=radio_unit,
+        radio_person=radio_person,
+        sources=call_sources(session, call_id, guest=guest),
         raw=RawMetadata(
             file_path=call.file_path,
             file_name=call.file_name,
@@ -572,6 +614,11 @@ def call_detail(session: Session, call_id: int) -> CallDetail | None:
         next_call_id=next_id,
         conversation=conversation,
         conversation_call_ids=conversation_ids,
+        # The same page heard on another channel (docs/TONE_PAGES.md): only a paged call
+        # can have one, so the rest skip the query.
+        page_twins=[PageTwinOut(**twin) for twin in page_service.twins_of(session, call_id)]
+        if base.get("pages")
+        else [],
         links=links,
         # The other recorders' copies of this transmission, with the score each was given
         # when the primary was chosen (§5.1 step 4, docs/RECONCILIATION.md).
@@ -584,6 +631,7 @@ def call_detail(session: Session, call_id: int) -> CallDetail | None:
         source_instance=call.source_instance,
         source_quality=call.source_quality,
     )
+    return visibility.redact_call_detail(detail, guest) if guest is not None else detail
 
 
 def conversation_out(session: Session, row: Conversation) -> ConversationOut:
@@ -639,9 +687,12 @@ def search_calls(
         .offset(paging.offset)
     )
     hits = []
+    guest = guest_settings(session, f)
     for row in session.execute(stmt):
         mapping = row._mapping
-        hits.append((row_to_call(row), mapping["highlight"] or "", float(mapping["rank"] or 0)))
+        hits.append(
+            (row_to_call(row, guest=guest), mapping["highlight"] or "", float(mapping["rank"] or 0))
+        )
     return hits, total, capped
 
 
@@ -660,10 +711,25 @@ def like_contains(value: str) -> str:
 FUZZY_SUGGEST_MIN_LENGTH = 4
 
 
+#: The suggestion kinds that name the roster: unit callsigns and personnel names.
+ROSTER_SUGGESTION_KINDS = frozenset({"unit", "person"})
+
+
 def suggestions(
-    session: Session, q: str, limit: int = 12, *, fuzzy: bool = False
+    session: Session,
+    q: str,
+    limit: int = 12,
+    *,
+    fuzzy: bool = False,
+    roster: bool = True,
+    radio_aliases: bool = True,
+    ranks: bool = True,
 ) -> list[dict[str, Any]]:
     """Suggestions from talkgroup aliases, the roster, radio labels and user tags (§4.3).
+
+    What a guest is offered (``app.services.visibility``, P6) is three switches:
+    ``roster`` (unit callsigns and names, personnel names), ``radio_aliases`` (the radios
+    table's stored aliases, kind ``radio``) and ``ranks`` (a person's rank as the label).
 
     The roster (``units``, ``personnel``) is offered *before* the radio-derived unit ids and
     aliases: a curated callsign is a better thing to hand somebody than a label ingest
@@ -681,7 +747,7 @@ def suggestions(
         .group_by(RadioAssignment.unit_id)
         .subquery()
     )
-    for callsign, name, count in session.execute(
+    for callsign, name, count in () if not roster else session.execute(
         select(Unit.callsign, Unit.name, func.coalesce(unit_radios.c.radios, 0))
         .outerjoin(unit_radios, unit_radios.c.unit_id == Unit.id)
         .where(
@@ -700,14 +766,16 @@ def suggestions(
         .group_by(RadioAssignment.person_id)
         .subquery()
     )
-    for name, rank, count in session.execute(
+    for name, rank, count in () if not roster else session.execute(
         select(Person.name, Person.rank, func.coalesce(person_radios.c.radios, 0))
         .outerjoin(person_radios, person_radios.c.person_id == Person.id)
         .where(Person.name.ilike(pattern, escape="\\"))
         .order_by(func.coalesce(person_radios.c.radios, 0).desc(), Person.name)
         .limit(limit)
     ):
-        out.append({"value": name, "kind": "person", "count": int(count or 0), "label": rank})
+        out.append(
+            {"value": name, "kind": "person", "count": int(count or 0), "label": rank if ranks else None}
+        )
     for alias, count in session.execute(
         select(Talkgroup.alias, Talkgroup.call_count)
         .where(Talkgroup.alias.ilike(pattern, escape="\\"))
@@ -715,14 +783,14 @@ def suggestions(
         .limit(limit)
     ):
         out.append({"value": alias, "kind": "talkgroup", "count": int(count or 0)})
-    for unit, count in session.execute(
+    for unit, count in () if not roster else session.execute(
         select(Radio.unit_id, Radio.call_count)
         .where(Radio.unit_id.isnot(None), Radio.unit_id.ilike(pattern, escape="\\"))
         .order_by(Radio.call_count.desc())
         .limit(limit)
     ):
         out.append({"value": unit, "kind": "unit", "count": int(count or 0)})
-    for alias, count in session.execute(
+    for alias, count in () if not radio_aliases else session.execute(
         select(Radio.alias, Radio.call_count)
         .where(Radio.alias.isnot(None), Radio.alias.ilike(pattern, escape="\\"))
         .order_by(Radio.call_count.desc())
@@ -751,6 +819,12 @@ def suggestions(
         unique.append(row)
     if fuzzy and len(unique) < limit and len(q.strip()) >= FUZZY_SUGGEST_MIN_LENGTH:
         for row in _near_suggestions(session, q.strip(), limit):
+            if not roster and row["kind"] in ROSTER_SUGGESTION_KINDS:
+                continue
+            if not radio_aliases and row["kind"] == "radio":
+                continue
+            if not ranks and row["kind"] == "person":
+                row["label"] = None
             key = (str(row["kind"]), str(row["value"]))
             if key not in seen:
                 seen.add(key)

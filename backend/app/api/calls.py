@@ -55,6 +55,7 @@ from app.schemas import (
     WaveformOut,
 )
 from app.services import calls as call_service
+from app.services.visibility import guest_call_radios, session_viewer_policy
 
 router = APIRouter(prefix="/calls", tags=["calls"])
 exports_router = APIRouter(prefix="/exports", tags=["calls"])
@@ -321,11 +322,15 @@ CallId = Annotated[int, PathParam(description="Call id", examples=[1])]
 )
 def get_call(call_id: CallId, db: DbSession, principal: OptionalPrincipal) -> CallDetail:
     _withhold_hidden(db, call_id, principal)
-    detail = call_service.call_detail(db, call_id)
+    guest = effective_settings(db) if session_viewer_policy(principal, db) else None
+    detail = call_service.call_detail(db, call_id, guest=guest)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"no call {call_id}")
     if principal is None and detail.transcript is not None:
         detail = detail.model_copy(update={"transcript": _for_guest(detail.transcript)})
+    if principal is None:
+        # Under ``public`` the radio records are sent, but never their alias provenance.
+        detail = guest_call_radios(detail)
     return detail
 
 

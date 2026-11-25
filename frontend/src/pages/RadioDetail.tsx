@@ -4,10 +4,12 @@ import { Link, useNavigate, useParams } from "react-router";
 import { useCalls, useCurrentUser, useRadio, useRadioAffiliations, useRadioHistory } from "../api/hooks";
 import { isUnitCall } from "../api/types";
 import { BarChart } from "../components/charts/BarChart";
+import { AliasCard } from "../components/directory/AliasCard";
 import { AssignmentCard } from "../components/directory/AssignmentCard";
 import { EditRadioDialog } from "../components/directory/EditRadioDialog";
 import { RadioEventTimeline } from "../components/directory/RadioEventTimeline";
 import { RadioPresenceCard } from "../components/directory/RadioPresence";
+import { WhereHeardCard } from "../components/directory/WhereHeardCard";
 import { PageHeader } from "../components/layout/PageHeader";
 import { Button } from "../components/ui/Button";
 import { Card, CardHeader } from "../components/ui/Card";
@@ -134,6 +136,14 @@ export function RadioDetail() {
         </div>
 
         <AssignmentCard radio={detail} />
+
+        {/* Provenance and candidates are never sent to a guest; a signed-in reader is an
+            operator here (`canWrite`), so the card is theirs alone. */}
+        {canWrite ? <AliasCard radio={detail} canWrite={canWrite} /> : null}
+
+        {/* Where the radio was heard is presence data about its user: staff-only, and the
+            API answers a guest 401 under every policy. */}
+        {canWrite ? <WhereHeardCard radioId={detail.id} /> : null}
 
         <div className="grid gap-4 lg:grid-cols-[20rem_1fr]">
           <RadioPresenceCard presence={detail.presence} />

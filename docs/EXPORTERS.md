@@ -46,13 +46,20 @@ ledger row at all, so a worker that was down for an afternoon starts from the la
 rather than replaying the whole gap. It does not touch rows that already exist — those keep
 retrying on their own backoff until they succeed or park.
 
-## Broadcastify Calls publishes trunked systems only
+## Conventional systems go only to a destination of their own
 
-A rule, not a setting: **no call from a system that is not trunked is ever uploaded to
-Broadcastify Calls.**  Calls files every upload under a system id issued for a trunked
-system; a conventional channel has nothing to be filed under, and keyup archives both kinds
-side by side.  Neither the Feed nor OpenMHz is gated on this — conventional traffic is
-perfectly at home on a live stream and on OpenMHz.
+A rule, not a setting: **no conventional call is ever uploaded to the global Broadcastify
+Calls or OpenMHz account.**  Both services file every upload under one remote system — the
+global `broadcastify_system_id` / `openmhz_short_name` — and that system is the trunked
+one; keyup archives trunked and conventional systems (NBFM fire/EMS channels, AM airband)
+side by side, and a conventional channel filed under the trunked system would be filed
+under somebody else's system.  A **conventional call** is one whose system is not trunked
+(below), or one the recorder marked analog (below that), whatever its system.
+
+A conventional system is published to Calls or OpenMHz **only through a destination of its
+own** — see *Per-system destinations*.  Without one its calls are never discovered for that
+service.  The live **Feed** is not gated on any of this: a feed is just audio, with no
+system identity attached, and conventional traffic is at home on it.
 
 Whether a system is trunked is `systems.trunked`, a nullable boolean an operator edits
 (`PATCH /api/systems/{id}`, and the Systems list on the Sites page):
@@ -67,35 +74,89 @@ Whether a system is trunked is `systems.trunked`, a nullable boolean an operator
   an existing system's answer is a stored fact; only systems created later fall back to the
   guess.
 
-`GET /api/admin/exports` reports `trunked_systems`, and the Exports page uses it three ways:
-the Calls card lists them, its enable switch is **disabled with the reason** when the list
-is empty, and the `export_broadcastify_systems` field is a picker over that list rather than
-a free-text box (a conventional system's id typed there would be refused anyway).
+`GET /api/admin/exports` reports `trunked_systems` (unchanged: the trunked ones) and
+`export_systems` (every system, with `trunked`, `bcfy_destination` and
+`openmhz_destination`).  The Exports page uses them three ways: the Calls card lists the
+trunked systems, its enable switch is **disabled with the reason** when Calls has nothing it
+could publish (no trunked system and no conventional one with a Calls account of its own),
+and the `export_broadcastify_systems` / `export_openmhz_systems` fields are pickers over what
+that service could publish rather than free-text boxes.  The Feed's own picker
+(`export_broadcastify_feed_systems`) lists every system.
 
 The rule is enforced twice, the same way the two safety rules are.  Discovery filters
-non-trunked systems out in SQL, so no ledger row is created for a call that could never go;
-and a row that was discovered before somebody corrected a system's protocol is refused at
-upload time with the distinct ledger reason **`not_trunked`**, which is the one skip reason
-worth grepping for when the answer to "why is nothing uploading" is not the switch.
+conventional calls with nowhere to go out in SQL, so no ledger row is created for a call
+that could never go; and a row that was discovered before somebody corrected a system's
+protocol or removed its destination is refused at upload time with the distinct ledger
+reason **`not_trunked`**, which is the one skip reason worth grepping for when the answer to
+"why is nothing uploading" is not the switch.  The clients refuse such a call a third time
+on their own, before anything is sent.
 
-**Analog calls never go to Broadcastify Calls, whatever system they are filed under.**  A call
-whose recorder said it is analog narrowband FM — `raw_meta.mode` or `raw_meta.decoder` equal
-to `nbfm` (any case), which trunkd sends on every call from a conventional `[[channel]]` and
-on nothing else — is refused by the same two layers with the same reason `not_trunked`, even
-when its system is trunked or an operator set `systems.trunked = true`.  That covers a
-conventional channel deliberately filed under a P25 system's label.  Nothing else marks a
-call analog here: trunk-recorder's `audio_type=analog` is also what an analog talkgroup on a
-trunked system says, so it is not read.  A system that keyup *first* sees from such a push is
-created with `protocol = 'NBFM'` (from the push's `decoder` field), so its `trunked` guess is
-false as well; an existing system's protocol is never changed by it.  The Feed and OpenMHz
-take analog calls as before.
+**Analog calls are conventional, whatever system they are filed under.**  A call whose
+recorder said it is analog — `raw_meta.mode` or `raw_meta.decoder` equal to `nbfm` or `am`
+(any case, whole word), which trunkd sends on every call from a conventional NBFM or AM
+`[[channel]]` and on nothing else — is treated as conventional even when its system is
+trunked or an operator set `systems.trunked = true`.  That covers a conventional channel
+deliberately filed under a P25 system's label: it goes nowhere unless that system has a
+destination of its own.  Nothing else marks a call analog here: trunk-recorder's
+`audio_type=analog` is also what an analog talkgroup on a trunked system says, so it is not
+read.  A system that keyup *first* sees from such a push is created with
+`protocol = 'NBFM'` or `'AM'` (from the push's `decoder` field), so its `trunked` guess is
+false as well; an existing system's protocol is never changed by it.
 
 This is keyup's own uploader.  With `broadcastify_upload_at = recorder` the recorder
-decides at call end from the desired-state block below, which carries no rule about analog
-calls: in `allow`/`deny` mode its talkgroup list holds only trunked systems' talkgroups (so
-a channel on a non-trunked system is never listed), but in `all` mode, or for a channel
-filed under a trunked system with its Calls box ticked, the recorder itself must refuse
-conventional-channel calls.
+decides at call end from the desired-state block below, which carries only the global
+account: its talkgroup list holds only the talkgroups of trunked systems that use the
+global account (a system with an account of its own is left to keyup, and with one in the
+archive even `all` mode is sent as a list).  trunkd never uploads conventional channels to
+Broadcastify itself.
+
+### Per-system destinations
+
+Each system may carry a destination of its own per service, set in the system's *Export
+destinations* on the Sites page (`PATCH /api/systems/{id}`, **admin only**):
+
+| Service | Fields on `systems` | Destination when both are set |
+| --- | --- | --- |
+| Broadcastify Calls | `bcfy_api_key` + `bcfy_system_id` | that Calls account, against the production endpoint |
+| OpenMHz | `openmhz_short_name` + `openmhz_api_key` | that OpenMHz system |
+
+* **Conventional system** — sent **only** to its own destination, never to the global one.
+  Without one it is not published to that service at all (`not_trunked`).
+* **Trunked system** — exactly as before: the global account, unless the system sets its
+  own, in which case its own.  One half set and the other blank is not a destination; the
+  system then uses the global account.
+* **Broadcastify Calls, conventional channels** — Broadcastify identifies a conventional
+  channel by a predefined **frequency-slot id** instead of a talkgroup.  Each conventional
+  talkgroup carries its own (`talkgroups.bcfy_slot`, the *Broadcastify slot* field in the
+  talkgroup edit dialog, shown for conventional systems only), and it is sent as `tg`.  A
+  conventional channel without one is discovered and then skipped with the ledger reason
+  **`no_bcfy_slot`**, so the ledger names the channel that needs one.  The global
+  `broadcastify_slot` setting belongs to the global account and is never applied to a
+  conventional call.
+* **Development environment** — per-system Calls accounts are production credentials and
+  are not used under `broadcastify_environment = development`; only the global development
+  pair is, so conventional systems are not uploaded there.
+* **No global account** — a service with no global credentials still runs when some system
+  carries a destination of its own; it then discovers that system's calls alone, and any
+  other call claimed by it is skipped with **`no_destination`**.
+* The two keys are stored the way the global `broadcastify_api_key` / `openmhz_api_key`
+  settings are, and are **write-only**: the API returns `bcfy_api_key_set` /
+  `openmhz_api_key_set` and never the key; an empty string on save keeps the stored key and
+  `null` clears it.  Error text that could carry one is redacted the same way the global
+  key is.
+* `export_bcfy_calls` (the per-talkgroup Calls checkbox) is held **false** on a talkgroup
+  Calls could never publish — a conventional system without its own Calls account — at
+  ingest creation and on every directory write, and removing a system's destination holds
+  every one of its talkgroups' Calls boxes false again.
+
+What an operator enters to send a conventional system somewhere:
+
+1. **Broadcastify Calls:** on the system, the Calls API key and Broadcastify's Calls system id
+   for that conventional system; on each of its channels (talkgroups), the frequency-slot id
+   Broadcastify issued for that channel.  Then, as for any system, the Calls switch, and the
+   system in `export_broadcastify_systems` if that list is not empty.
+2. **OpenMHz:** on the system, its OpenMHz short name and API key.  Then the OpenMHz switch,
+   and the system in `export_openmhz_systems` if that list is not empty.
 
 ## Which talkgroups — the selection rule
 
@@ -280,10 +341,14 @@ Unchanged from the two rules at the top of this document: **live band only**, an
 after this service's own watermark** (`export_broadcastify_feed_enabled_at`, stamped when
 the feed's switch goes on and cleared when it goes off). On top of them the feed obeys the
 **Broadcastify** selection — `export_broadcastify_talkgroup_mode`, the per-talkgroup and
-per-frequency `export_broadcastify` checkboxes, `export_broadcastify_systems`,
-`export_include_encrypted` and `export_min_duration_s`. One set of checkboxes governs both
-Broadcastify products: excluding a talkgroup from the Calls uploads excludes it from the
-feed.
+per-frequency `export_broadcastify` checkboxes, `export_include_encrypted` and
+`export_min_duration_s`.
+
+**Systems.** The feed has a system list of its own, `export_broadcastify_feed_systems`:
+blank (the default) follows `export_broadcastify_systems`, which is what the feed always
+did, `all` is every system, and a comma list is its own choice.  Its picker on the Exports
+page offers every system, conventional ones included — the feed is not gated on trunked
+systems or on destinations, because a stream is just audio.
 
 The one place the two part company is **unit-to-unit calls**: Calls never publishes one and
 the feed does unless `broadcastify_feed_include_unit_calls` is turned off (see *Which
@@ -416,11 +481,11 @@ An RFC 1867 `multipart/form-data` POST of **metadata only, no audio**:
 
 | Field | Type | Value |
 | --- | --- | --- |
-| `apiKey` | string | the environment's key (see below) |
-| `systemId` | int | the environment's system id |
+| `apiKey` | string | the environment's key (see below), or the call's system's own (*Per-system destinations*) |
+| `systemId` | int | the environment's system id, or the call's system's own |
 | `callDuration` | float | seconds |
 | `ts` | int | unix timestamp of call **start** |
-| `tg` | string | trunked: the decimal talkgroup. **Patched: the patch id first, then every talkgroup in the patch, comma-delimited.** Conventional: the predefined Frequency Slot ID (`broadcastify_slot`) |
+| `tg` | string | trunked: the decimal talkgroup. **Patched: the patch id first, then every talkgroup in the patch, comma-delimited.** Conventional: the predefined Frequency Slot ID — the channel's `talkgroups.bcfy_slot` for a conventional call (sent with its system's own account), or the global `broadcastify_slot` when that is set for the global account |
 | `src` | int | source unit id, decimal; `0` when the recorder never resolved one |
 | `freq` | float | **MHz** — Hz is OpenMHz's spelling of the same-named field |
 | `enc` | string | optional; `m4a` default, or `mp3` |

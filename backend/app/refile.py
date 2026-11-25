@@ -787,6 +787,9 @@ def _drop_sites(session: Session, sites: list[dict[str, Any]]) -> list[dict[str,
         if blocking:
             site["blocked_by"] = blocking
             continue
+        from app.services.sites import forget_site_sightings  # noqa: PLC0415 - import cycle
+
+        forget_site_sightings(session, site["id"])
         session.execute(delete(Site).where(Site.id == site["id"]))
         dropped.append({"id": site["id"], "name": site["name"], "system": site["system"]})
     if dropped:

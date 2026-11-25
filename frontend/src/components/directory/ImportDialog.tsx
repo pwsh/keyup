@@ -25,7 +25,7 @@ const COPY: Record<ImportKind, { description: string; label: string; placeholder
   },
   radios: {
     description:
-      "An sdrtrunk playlist (default.xml) or a CSV. Existing entries are updated; new ones are created.",
+      "An sdrtrunk playlist (default.xml) or a CSV. Radios this archive has heard are updated; a radio it has never heard is skipped, never created.",
     label: "Playlist file",
     placeholder: '<alias name="RC FIRE ENGINE 1" group="County Fire">…',
   },
@@ -83,9 +83,14 @@ export function ImportDialog({
                     const badTags = result.skipped_service_tags
                       ? ` ${result.skipped_service_tags} unrecognized service tag${result.skipped_service_tags === 1 ? "" : "s"} ignored.`
                       : "";
+                    // A playlist never creates a radio keyup has not heard; say how many
+                    // it named so the operator is not left wondering where they went.
+                    const notHeard = result.radios_not_heard
+                      ? ` ${result.radios_not_heard} radio${result.radios_not_heard === 1 ? "" : "s"} not heard by this archive (skipped).`
+                      : "";
                     toast("Import finished", {
                       tone: "success",
-                      body: `${result.created} created, ${result.updated} updated, ${result.skipped} skipped.${badTags}`,
+                      body: `${result.created} created, ${result.updated} updated, ${result.skipped} skipped.${badTags}${notHeard}`,
                     });
                     onOpenChange(false);
                     setContent("");

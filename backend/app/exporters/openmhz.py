@@ -48,7 +48,7 @@ from .base import (
 
 log = logging.getLogger("app.exporters.openmhz")
 
-__all__ = ["OpenMhzClient", "audio_filename", "form_fields", "source_list"]
+__all__ = ["OpenMhzClient", "audio_filename", "destination", "form_fields", "source_list"]
 
 SERVICE = "openmhz"
 
@@ -117,10 +117,29 @@ def source_list(facts: CallFacts) -> str:
     return json.dumps([entry])
 
 
+def destination(facts: CallFacts | None, settings: Settings) -> tuple[str, str]:
+    """``(short_name, api_key)`` this call is sent to; ``("", "")`` when it has nowhere.
+
+    A system with a destination of its own (:attr:`~app.exporters.base.CallFacts.openmhz_own`)
+    uses it.  A conventional call whose system has none has **nowhere** to go: the global
+    ``shortName`` is the trunked system's, and a conventional channel filed there would be
+    filed under somebody else's system.  Everything else is the global destination, exactly
+    as before.
+    """
+    if facts is not None and facts.openmhz_own is not None:
+        return facts.openmhz_own
+    if facts is not None and facts.conventional:
+        return "", ""
+    return (
+        str(settings.openmhz_short_name or "").strip(),
+        str(settings.openmhz_api_key or ""),
+    )
+
+
 def form_fields(facts: CallFacts, settings: Settings) -> dict[str, str]:
     """Every non-file part of the request."""
     fields = {
-        "api_key": settings.openmhz_api_key,
+        "api_key": destination(facts, settings)[1],
         "talkgroup_num": str(facts.talkgroup),
         # Hz, integer-formatted — ``setprecision(0)`` on a double in the reference client.
         "freq": str(facts.frequency_hz or 0),
@@ -202,10 +221,23 @@ class OpenMhzClient:
 
     @property
     def url(self) -> str:
+        return self.url_for(None)
+
+    def url_for(self, facts: CallFacts | None) -> str:
+        """The upload URL for this call — its own system's ``shortName`` when it has one."""
         base = (self.settings.openmhz_url or "").rstrip("/")
+        short = destination(facts, self.settings)[0]
         # The server lowercases the segment itself (``req.params.shortName.toLowerCase()``);
         # sending it lowercase keeps their access log matching what we configured.
-        return f"{base}/{self.settings.openmhz_short_name.strip().lower()}/upload"
+        return f"{base}/{short.strip().lower()}/upload"
+
+    def _require_destination(self, facts: CallFacts) -> None:
+        """Refuse a call with nowhere to go — the gate already did; this is the backstop."""
+        short, key = destination(facts, self.settings)
+        if not (short.strip() and key.strip()):
+            from .gate import NOT_TRUNKED  # noqa: PLC0415 - the gate imports the ingest flow
+
+            raise SkipCall(NOT_TRUNKED)
 
     @property
     def calls_url(self) -> str:
@@ -275,8 +307,9 @@ class OpenMhzClient:
         when it is not, and raises :class:`ExportError` when the question could not be
         answered — which the worker treats as "still do not know", never as "not there".
         """
+        self._require_destination(facts)
         base = (self.settings.openmhz_url or "").rstrip("/")
-        short = (self.settings.openmhz_short_name or "").strip().lower()
+        short = destination(facts, self.settings)[0].strip().lower()
         client, owned = self._http()
         try:
             response = client.get(
@@ -316,10 +349,11 @@ class OpenMhzClient:
         return None
 
     def upload(self, facts: CallFacts, audio: bytes) -> UploadResult:
+        self._require_destination(facts)
         client, owned = self._http()
         try:
             response = client.post(
-                self.url,
+                self.url_for(facts),
                 data=form_fields(facts, self.settings),
                 files={"call": (audio_filename(facts), audio, AUDIO_CONTENT_TYPE)},
             )

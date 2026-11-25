@@ -264,6 +264,7 @@ export const ALERT_KINDS = [
   "disk_low",
   "health",
   "emergency",
+  "page",
 ] as const satisfies readonly AlertKind[];
 
 /** `channels` is `string[]` on the wire; these are the transports the UI offers. */
@@ -1001,12 +1002,20 @@ export interface Radio extends Omit<Concrete<Schemas["RadioOut"]>, "current_unit
  * be `… | undefined` for a field the server always sends.
  */
 export interface RadioDetail
-  extends Omit<Concrete<Schemas["RadioDetail"]>, "presence" | "events" | "current_unit" | "current_person"> {
+  extends Omit<
+    Concrete<Schemas["RadioDetail"]>,
+    "presence" | "events" | "current_unit" | "current_person" | "alias_candidates"
+  > {
   presence: RadioPresence;
   events: RadioEvent[];
+  /** Every alias a source proposed; always empty for a guest. */
+  alias_candidates: AliasCandidate[];
   current_unit: UnitRef | null;
   current_person: PersonRef | null;
 }
+
+/** One alias proposed for a radio by one source (`radio_alias_candidates`). */
+export interface AliasCandidate extends Concrete<Schemas["AliasCandidateOut"]> {}
 
 export interface RadioPresence extends Omit<Concrete<Schemas["RadioPresence"]>, "affiliations"> {
   affiliations: RadioPresenceAffiliation[];
@@ -1028,6 +1037,20 @@ export interface Patch extends Concrete<Schemas["PatchOut"]> {}
 
 export interface RadioAffiliation extends Concrete<Schemas["RadioAffiliationOut"]> {}
 
+/**
+ * Where a radio was heard (`GET /radios/{id}/sightings`, P5): one rolling row per site and
+ * source. `import` rows are an outside list's report, not heard here. Staff-only.
+ */
+export interface RadioSighting extends Concrete<Schemas["RadioSightingOut"]> {}
+
+/** Radios heard at a site, by the home system their ids carry (`GET /sites/{id}/roamers`). */
+export interface SiteRoamers extends Omit<Concrete<Schemas["SiteRoamersOut"]>, "groups" | "roamers"> {
+  groups: SiteRoamerGroup[];
+  roamers: SiteRoamer[];
+}
+export interface SiteRoamerGroup extends Concrete<Schemas["SiteRoamerGroupOut"]> {}
+export interface SiteRoamer extends Concrete<Schemas["SiteRoamerOut"]> {}
+
 export interface Agency extends Concrete<Schemas["AgencyOut"]> {}
 
 /** Where an agency row came from: the seeded agency list, or somebody adding it here. */
@@ -1035,6 +1058,149 @@ export type AgencySource = NonNullable<Schemas["AgencyOut"]["source"]>;
 
 /** One agency as the Admin page edits it: no id lists, but the counts a delete checks. */
 export interface AdminAgency extends Concrete<Schemas["AdminAgencyOut"]> {}
+
+/* ---------------------------------------------------- suspect aliases (P8) */
+
+export type SuspectRule = Schemas["SuspectRuleCount"]["rule"];
+/** The report's rules in the order it lists them; `types.test.ts` keeps it in step. */
+export const SUSPECT_RULES = [
+  "head7",
+  "corrupt_chars",
+  "numeric_only",
+  "equals_radio_id",
+  "shared_alias",
+  "county_prefix_mismatch",
+  "test_keyword",
+  "conflicting_talker",
+] as const satisfies readonly SuspectRule[];
+export interface SuspectRuleCount extends Concrete<Schemas["SuspectRuleCount"]> {}
+export interface SuspectAliasRow extends Concrete<Schemas["SuspectAliasRow"]> {}
+export interface SuspectAliasReport extends Omit<Concrete<Schemas["SuspectAliasReport"]>, "rules" | "items"> {
+  rules: SuspectRuleCount[];
+  items: SuspectAliasRow[];
+}
+
+/* ---------------------------------------------------- radio inference (P4) */
+
+/** What a suggestion is for: `agency_code`, `kind` or `home_system_id`. */
+export type SuggestionField = NonNullable<Schemas["SuggestionDecisionIn"]["fields"]>[number];
+export const SUGGESTION_FIELDS = [
+  "agency",
+  "kind",
+  "home_system",
+] as const satisfies readonly SuggestionField[];
+/** One field's entry in `Radio.suggestion_meta`: which rule, why, how sure. */
+export interface SuggestionReason {
+  rule_id: number | "county_prefix";
+  rule: string;
+  evidence: string;
+  confidence: "high" | "medium" | "low";
+  at?: string;
+}
+export interface PrefixRule extends Concrete<Schemas["PrefixRuleOut"]> {}
+export interface PrefixRuleList extends Omit<Concrete<Schemas["PrefixRuleList"]>, "items"> {
+  items: PrefixRule[];
+}
+export type PrefixRuleIn = Schemas["PrefixRuleIn"];
+export type PrefixRulePatch = Schemas["PrefixRulePatch"];
+export type SuggestionDecision = Schemas["SuggestionDecisionIn"];
+export interface SuggestionDecisionResult extends Concrete<Schemas["SuggestionDecisionOut"]> {}
+
+/* ---------------------------------------------------- radio list import (P3) */
+
+/**
+ * One radio alias list import. `status` is `dry_run`, `committed` or `reverted` today; a
+ * long commit may also report a working state (`committing`, `reverting`) with progress
+ * fields, so it stays a string and the UI shows any status it does not know as it is.
+ */
+export interface ImportBatch extends Concrete<Schemas["ImportBatchOut"]> {}
+export interface ImportBatchPage extends Omit<Concrete<Schemas["ImportBatchPage"]>, "items"> {
+  items: ImportBatch[];
+}
+export interface ImportBatchDetail extends ImportBatch {
+  report?: ImportReportBody | null;
+}
+/** The list formats the import reads; `auto` lets the server decide from the file. */
+export const IMPORT_FORMATS = ["auto", "sighting_csv", "generic_csv", "sdrtrunk_xml"] as const;
+export type ImportFormat = (typeof IMPORT_FORMATS)[number];
+
+type Counts = Record<string, number>;
+/** A report section a later step fills in; `available: false` says it did not run. */
+interface ReportHook {
+  available?: boolean;
+  note?: string | null;
+}
+export interface ControlChannelFinding {
+  kind: string;
+  site?: string | null;
+  wacn_hex?: string | null;
+  system_id_hex?: string | null;
+  nac_hex?: string | null;
+  list?: { control_mhz?: number | null; rows?: number; control_rows?: number; majority_share?: number };
+  disagrees_with?: string[];
+}
+/**
+ * The dry-run report as stored on the batch (the server's `build_report`; the per-row
+ * table is the CSV). Every section is optional: an older batch may predate one.
+ */
+export interface ImportReportBody {
+  origin?: string | null;
+  source_format?: string;
+  system_map?: Record<string, string>;
+  rows?: {
+    read?: number;
+    planned?: number;
+    rejected?: number;
+    rejected_by_reason?: Counts;
+    skipped_by_system?: Counts;
+    unmapped_by_system?: Counts;
+    warnings?: Counts;
+  };
+  match?: { matched?: number; not_heard?: number; ambiguous?: number; radios?: number };
+  alias?: { by_outcome?: Counts; by_reason?: Counts };
+  shared_aliases?: { min_ids?: number; count?: number; items?: { alias: string; radio_ids: number }[] };
+  numeric_only?: { count?: number; radio_ids?: number[] };
+  unknown_sites?: { site: string; rows: number }[];
+  unknown_talkgroups?: { tgid: number; rows: number }[];
+  would_change?: Counts;
+  control_channels?: ReportHook & {
+    summary?: { sites_with_control?: number; by_kind?: Counts; majority_share?: number | null };
+    findings?: ControlChannelFinding[];
+    csv?: string;
+  };
+  inference_preview?: ReportHook & {
+    would_suggest?: Counts;
+    new_suggestions?: Counts;
+    items?: { field: string; rule: string; value: unknown; radios: number }[];
+  };
+  county_prefix_mismatch?: ReportHook & {
+    digits?: number;
+    count?: number;
+    items?: {
+      line_no: number;
+      radio_id: number;
+      alias: string;
+      alias_prefix: string;
+      id_prefix: string;
+      status: string;
+    }[];
+  };
+  commit?: { by?: string; at?: string; radios_changed?: number; forced?: boolean } & Record<string, unknown>;
+  inference?: Record<string, unknown>;
+}
+/** The `409` a commit can answer: an identical list already committed, or a moved plan. */
+export interface ImportRefusal {
+  detail: string;
+  duplicate_of?: number;
+  drift?: {
+    rows_changed?: number;
+    note?: string;
+    reviewed?: Record<string, unknown>[];
+    now?: Record<string, unknown>[];
+    reviewed_summary?: Record<string, unknown>;
+    now_summary?: Record<string, unknown>;
+  };
+}
 
 export type AgencyIn = Schemas["AgencyIn"];
 export type AgencyPatch = Schemas["AgencyPatchIn"];
@@ -1153,9 +1319,19 @@ export type RadioAssignmentInput = Schemas["RadioAssignmentIn"];
 
 /* ------------------------------------------------------------------ calls */
 
+/**
+ * One page heard in a call: the tone-plan entry its tones matched (docs/TONE_PAGES.md).
+ * `entry_id` and `label` are null for a pair no entry names yet.
+ */
+export interface CallPage extends Concrete<Schemas["CallPageOut"]> {}
+
+/** Another channel the same page was heard on (a P25 talkgroup and its VHF twin). */
+export interface PageTwin extends Concrete<Schemas["PageTwinOut"]> {}
+
 /** One row of the calls table / live feed. */
-export interface Call extends Omit<Concrete<Schemas["CallOut"]>, "category"> {
+export interface Call extends Omit<Concrete<Schemas["CallOut"]>, "category" | "pages"> {
   category: string | null;
+  pages: CallPage[];
 }
 
 export interface RawMetadata extends Concrete<Schemas["RawMetadata"]> {}
@@ -1198,8 +1374,13 @@ export interface CallDetail
     | "patch"
     | "duplicates"
     | "source_quality"
+    | "pages"
+    | "page_twins"
   > {
   category: string | null;
+  pages: CallPage[];
+  /** Other channels the same page was heard on; empty unless the call was paged. */
+  page_twins: PageTwin[];
   /** What the receiver that recorded this said about hearing it; null when it said nothing. */
   source_quality: CallSourceQuality | null;
   /** The other recorders' copies of this transmission, scored (docs/RECONCILIATION.md). */
@@ -1235,6 +1416,25 @@ export interface Conversation extends Concrete<Schemas["ConversationOut"]> {}
 export interface ConversationThread extends Omit<Concrete<Schemas["ConversationThread"]>, "calls"> {
   calls: Call[];
 }
+
+/* ------------------------------------------------------------- tone plan */
+
+/** One line of the tone plan: these tones mean this department was paged. */
+export interface TonePlanEntry extends Concrete<Schemas["TonePlanEntryOut"]> {}
+export type TonePlanEntryInput = Schemas["TonePlanEntryIn"];
+export type TonePlanKind = TonePlanEntry["kind"];
+export type TonePlanRole = TonePlanEntry["role"];
+
+/** The runtime lists behind the pickers; `types.test.ts` keeps them honest. */
+export const TONE_PLAN_KINDS = ["two_tone", "warble", "single"] as const satisfies readonly TonePlanKind[];
+export const TONE_PLAN_ROLES = ["department", "general"] as const satisfies readonly TonePlanRole[];
+
+/** An unnamed pair heard often enough to name, with the unit dispatch said after it. */
+export interface ToneSuggestion extends Omit<Concrete<Schemas["ToneSuggestionOut"]>, "samples"> {
+  samples: Concrete<Schemas["ToneSuggestionSample"]>[];
+}
+export type ToneSuggestionAccept = Schemas["ToneSuggestionAccept"];
+export interface ToneRematchResult extends Concrete<Schemas["ToneRematchOut"]> {}
 
 /* ---------------------------------------------------------------- filters */
 
@@ -1281,6 +1481,10 @@ export interface CallFilterParams {
   tone_detected?: boolean;
   /** Only pages: a two-tone or alert pattern in the call's first seconds. Not `emergency`. */
   alert?: boolean;
+  /** Only calls in which the tone plan recognised a page (a named department or alert tone). */
+  paged?: boolean;
+  /** Only calls where one of these tone-plan entries was paged. */
+  paged_entry?: number[];
   /** Only calls with their recording on hand (`true`), or only the metadata-only rows (`false`). */
   has_audio?: boolean;
   audio_type?: string[];
@@ -1394,6 +1598,8 @@ export type LiveEvent =
   | { type: "call.new"; call: Call }
   | { type: "call.transcribed"; call: Call }
   | { type: "call.updated"; call: Call }
+  /** The audio pass matched the call's tones to the tone plan: its `pages` are now known. */
+  | { type: "call.paged"; call: Call }
   /**
    * Reconciliation demoted a call that was the primary copy: `id` is the row a live
    * list may be showing, `by` the copy that took its place (which arrives on its own

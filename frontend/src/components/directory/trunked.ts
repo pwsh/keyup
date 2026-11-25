@@ -20,6 +20,23 @@ export function useTrunkedSystemIds(enabled = true): Set<number> {
   );
 }
 
+/**
+ * Which systems Broadcastify **Calls** could publish at all: the trunked ones, and a
+ * conventional one that carries a Calls account of its own (set in the system's
+ * "Export destinations"). A conventional system is never sent to the global account,
+ * which is the trunked system's — so without one of its own, its Calls checkbox is fixed off.
+ */
+export function useCallsSystemIds(enabled = true): Set<number> {
+  const systems = useSystems(enabled);
+  return useMemo(
+    () =>
+      new Set(
+        (systems.data ?? []).filter((row) => row.is_trunked || row.has_bcfy_destination).map((row) => row.id),
+      ),
+    [systems.data],
+  );
+}
+
 /** Why the Calls checkbox is fixed off, in the one wording every screen uses. */
 export const NOT_TRUNKED_TIP =
-  "This channel's system is not trunked, and Broadcastify Calls publishes trunked systems only. Mark the system trunked on the Systems list if that is wrong.";
+  "This channel's system is conventional and has no Broadcastify Calls account of its own; the global account is the trunked system's. Give the system its own account under Export destinations on the Sites page (or mark it trunked if that is wrong).";

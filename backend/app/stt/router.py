@@ -482,6 +482,7 @@ def build_backends(
                     concurrency=int(entry.get("concurrency", 4)),
                     priority=int(entry.get("priority", 10)),
                     attempts=int(entry.get("attempts", 3)),
+                    use_hotwords=bool(entry.get("use_hotwords", False)),
                 )
             )
         elif kind == "ovms":
@@ -515,6 +516,7 @@ def build_backends(
                     cpu_threads=int(entry.get("cpu_threads", 4)),
                     concurrency=int(entry.get("concurrency", 1)),
                     priority=int(entry.get("priority", 90)),
+                    use_hotwords=bool(entry.get("use_hotwords", False)),
                 )
             )
         elif kind == "openvino_genai":

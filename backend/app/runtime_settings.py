@@ -13,6 +13,10 @@ Only the keys in :data:`SETTINGS_SPEC` may be overridden, and the spec deliberat
 ``auth_require_read``
     :func:`app.auth.mutation_guard`, so closing the archive takes effect on the next
     request rather than the next deploy.
+``guest_radio_visibility``, ``guest_alias_sources``
+    :mod:`app.services.visibility` — what a guest is shown of the radios, and which stored
+    alias sources among them, read per request, so tightening it takes effect on the next
+    request.
 ``auth_session_days`` / ``auth_idle_hours``
     :mod:`app.auth`'s two session deadlines — the absolute one, read when a session is
     created, and the sliding idle one, read on every request.  Runtime rather than
@@ -52,6 +56,18 @@ Only the keys in :data:`SETTINGS_SPEC` may be overridden, and the spec deliberat
     ``keyup mark-shared``'s default agency for the shared dispatch channels, read when the
     command runs, so the deployment's dispatch-center code lives in its settings rather
     than in code.
+``alias_promote_*``
+    :mod:`app.services.alias_promotion` — the worker's on-air alias promotion, which re-reads
+    the switch and the three consensus knobs on every 15-minute pass.
+``suspect_shared_alias_min`` / ``suspect_test_keywords``
+    :mod:`app.services.suspect_aliases` — the suspect-alias report's two thresholds, read
+    each time the report (or the Radios page's ``?flag=`` filter) is computed.
+``page_test_windows`` / ``page_test_pattern`` / ``page_twin_window_s``
+    :mod:`app.services.pages` — the pager-test marking and the twin-page window, read every
+    time a call's pages are stored or its transcript lands.
+``radio_id_county_prefix_enabled`` / ``radio_id_county_prefix_digits``
+    :mod:`app.services.radio_inference` (the home-system suggestion) and the suspect-alias
+    report's ``county_prefix_mismatch`` rule, read on every inference run and report.
 
 ``export_broadcastify_*`` / ``export_openmhz_*`` / ``broadcastify_*`` / ``openmhz_*``
     :mod:`app.exporters` — the outbound exporters, all of it: the three enable switches
@@ -293,6 +309,13 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "How long to keep radio presence and affiliation events — data about identifiable people's movements — before purging. Kept short by default for privacy; 0 = keep forever.",
     ),
     (
+        "radio_sightings_keep_days",
+        "int",
+        "Retention",
+        "Keep radio sightings days",
+        "How long to keep where each radio was heard — one row per radio and site, from calls and radio events — after it was last heard there. Rows an imported list reported are kept until that import is reverted. 0 = keep forever.",
+    ),
+    (
         "activity_retention_days",
         "int",
         "Retention",
@@ -361,6 +384,20 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "Access",
         "Require sign-in to read",
         "Require a sign-in even to read the archive, closing it to anonymous viewers. Takes effect on the next request. Uploads and admin actions always require auth regardless of this.",
+    ),
+    (
+        "guest_radio_visibility",
+        "enum",
+        "Access",
+        "Radio identities for guests",
+        "What a reader who is not signed in sees of the radios. `on_air_only` (the default): each call keeps the talker alias decoded from that transmission, the talking radio's id, and the roster's unit callsign and personnel names for it, but the radio directory, the radio pages, the radio filter and rankings, and every alias that was typed in, imported or configured on a recorder are for signed-in readers only. `hidden`: no radio ids, aliases, callsigns or personnel names at all on a guest's view of a call. `public`: guests see everything, the radio directory included. Signed-in readers always see everything. Takes effect within seconds.",
+    ),
+    (
+        "guest_alias_sources",
+        "enum",
+        "Access",
+        "Stored aliases guests see",
+        "Under `on_air_only`, which radio aliases stored in the directory a guest may be shown, by where the alias came from. `talker` (the default): only the radio's own on-air alias. `talker,manual`: also the aliases an operator typed in or accepted. Aliases from an imported radio list, a recorder playlist or a recorder are never shown to guests. Has no effect under `hidden` (nothing is shown) or `public` (everything is). Takes effect within seconds.",
     ),
     (
         "auth_session_days",
@@ -538,6 +575,83 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "The agency code `keyup mark-shared` gives the shared dispatch and interop channels — the ones every department keys up on and none owns — when they have no agency yet. Usually the dispatch center's own code, which makes those channels answer `?agency=` for the dispatch center rather than for nobody. Blank flags them `shared` and leaves their agency alone. It must be a code in the agency list; an unknown one is reported and not applied.",
     ),
     (
+        "alias_promote_enabled",
+        "bool",
+        "Directory",
+        "Promote on-air aliases",
+        "Every 15 minutes the worker counts the talker alias each radio sent on air and, when one value clearly dominates, makes it the radio's alias (source `talker`). An alias an operator typed in or accepted is never replaced. Values that are only digits or carry unreadable characters (`?`, `~`, `*`) are kept as candidates on the radio's page but never promoted. Off: nothing is counted or promoted, and the worker catches up from where it stopped when it is turned back on. History before the first run is folded in by `keyup radios promote-aliases`.",
+    ),
+    (
+        "alias_promote_window_days",
+        "int",
+        "Directory",
+        "Consensus window (days)",
+        "Only on-air sightings from this many recent days take part in the consensus, so a radio that was reprogrammed months ago is judged on what it says now.",
+    ),
+    (
+        "alias_promote_min_sightings",
+        "int",
+        "Directory",
+        "Minimum sightings",
+        "How many calls in the window must carry a value before it can become the radio's alias. One or two transmissions are not enough to name a radio.",
+    ),
+    (
+        "alias_promote_min_share",
+        "float",
+        "Directory",
+        "Minimum share",
+        "The share (0–1) of the radio's on-air sightings in the window the top value must have. 0.8 means four calls in five. A console or a shared position that keys up under several names never reaches it, and its alias is left alone; the radio's page shows the conflicting values.",
+    ),
+    (
+        "suspect_shared_alias_min",
+        "int",
+        "Directory",
+        "Shared alias: more than",
+        "The suspect-alias report (Admin → Radios) flags an alias carried by more than this many different radio ids in one system as `shared_alias`: a console, a dispatch position or a fleet-wide default name rather than one radio's. Report only; nothing is changed.",
+    ),
+    (
+        "suspect_test_keywords",
+        "string",
+        "Directory",
+        "Test-radio keywords",
+        "Comma-separated words that mark a bench, demo or test radio. The suspect-alias report flags any alias containing one of them (case-insensitive) as `test_keyword`. Blank turns that rule off. Report only; nothing is changed.",
+    ),
+    (
+        "page_test_windows",
+        "string",
+        "Pages",
+        "Pager test windows",
+        "When the scheduled pager test runs, local time: comma-separated `<day> HH:MM-HH:MM`, for example `sun 09:50-10:20` (days `sun`..`sat`; an end before the start crosses midnight). A page heard inside one is marked a test, and a page alert rule with *skip tests* on does not fire for it. Blank means no window.",
+    ),
+    (
+        "page_test_pattern",
+        "string",
+        "Pages",
+        "Pager test phrase",
+        "A regular expression (case-insensitive) that marks a page as a test when the call's transcript matches it, for example `pager test`. The transcript arrives after the alert has gone out, so this cannot stop an alert; it labels the page for the call list and the counts. Blank turns it off.",
+    ),
+    (
+        "page_twin_window_s",
+        "float",
+        "Pages",
+        "Twin page window",
+        "Two pages on different channels or systems whose tones start within this many seconds of each other, with the same department matched (or the same tones, when neither matched one), are one page heard twice — the P25 talkgroup and the VHF channel carrying the same dispatch. They are linked, counted once, and a page alert fires once for the pair.",
+    ),
+    (
+        "radio_id_county_prefix_enabled",
+        "bool",
+        "Directory",
+        "County-prefixed radio ids",
+        "Turn on where the radio numbering plan starts every seven-digit radio id with its home county's P25 system number (`5212345` belongs to system 52). Keyup then *suggests* that home system for a radio filed without one (Radios page, \"Suggested\"; an admin accepts or rejects it), and the suspect-alias report flags an alias whose own county prefix (`52-E1`) differs from the id's. Nothing is changed without an admin accepting it. Off: no home-system suggestions and no `county_prefix_mismatch` rule.",
+    ),
+    (
+        "radio_id_county_prefix_digits",
+        "int",
+        "Directory",
+        "County prefix digits",
+        "How many leading digits of a seven-digit radio id name the county (its P25 system number), and how many leading digits make an alias county-prefixed (`52-E1`: exactly this many digits, then something else). Only read while county-prefixed radio ids are on.",
+    ),
+    (
         "webhook_url",
         "string",
         "Webhooks",
@@ -556,7 +670,7 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "string",
         "Webhooks",
         "Webhook events",
-        "Which events to send, comma separated: `call.stored` (a recording is in the archive and playable — sent before transcription, so a consumer that wants the audio does not wait on an engine), `call.transcribed` (text now exists for it), `link.created` and `link.deleted` (somebody confirmed or removed a link between a call and an outside record). Empty sends nothing, even with a URL set.",
+        "Which events to send, comma separated: `call.stored` (a recording is in the archive and playable — sent before transcription, so a consumer that wants the audio does not wait on an engine), `call.transcribed` (text now exists for it), `call.paged` (the call's tones matched the tone plan — a department was paged; sent before transcription), `link.created` and `link.deleted` (somebody confirmed or removed a link between a call and an outside record). Empty sends nothing, even with a URL set.",
     ),
     (
         "webhook_call_scope",
@@ -783,7 +897,7 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "string",
         "Export",
         "Broadcastify conventional slot",
-        "The predefined frequency-slot id a *conventional* Broadcastify Calls system uses in place of a talkgroup. Leave blank for a trunked system — which this deployment is — and the talkgroup is sent instead. Setting it makes **every** call report that slot.",
+        "The predefined frequency-slot id a *conventional* Broadcastify Calls system uses in place of a talkgroup, for the **global** account. Leave blank for a trunked system and the talkgroup is sent instead; setting it makes every call sent through the global account report that slot. A conventional system on keyup is never sent to the global account: it carries an account of its own on the Systems list, and each of its channels its own slot on the talkgroup.",
     ),
     (
         "broadcastify_url",
@@ -951,14 +1065,21 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "string",
         "Export",
         "Broadcastify systems",
-        "Comma-separated **keyup** system ids (`systems.id`) Broadcastify may publish; empty means every system. This is the local key, not Broadcastify's numeric system id. Useful where one keyup archives several systems and only one of them is registered upstream.",
+        "Comma-separated **keyup** system ids (`systems.id`) Broadcastify Calls may publish; empty means every system Calls can take — the trunked ones, and any conventional one with a Calls account of its own (set on the Systems list). This is the local key, not Broadcastify's numeric system id. The live Feed follows this list too unless it has one of its own.",
+    ),
+    (
+        "export_broadcastify_feed_systems",
+        "string",
+        "Export",
+        "Feed systems",
+        "Comma-separated keyup system ids the live **Feed** streams. Blank follows the Broadcastify Calls list above, which is what the Feed always did; `all` streams every system. Unlike Calls, the Feed takes conventional systems (NBFM and AM channels) as readily as trunked ones: a feed is just audio, with no system identity attached.",
     ),
     (
         "export_openmhz_systems",
         "string",
         "Export",
         "OpenMHz systems",
-        "Comma-separated keyup system ids OpenMHz may publish; empty means every system. One OpenMHz `shortName` is one system on their side, so a keyup holding several should usually name the one it belongs to.",
+        "Comma-separated keyup system ids OpenMHz may publish; empty means every system OpenMHz can take — the trunked ones, and any conventional one with an OpenMHz destination of its own (set on the Systems list). One OpenMHz `shortName` is one system on their side: the global short name and key are the trunked system's, and a conventional system is only ever sent to its own.",
     ),
     (
         "export_ntp_server",
@@ -1132,6 +1253,8 @@ SETTINGS_OPTIONS: dict[str, list[str]] = {
     "broadcastify_upload_at": ["keyup", "recorder"],
     "export_broadcastify_talkgroup_mode": ["all", "allow", "deny"],
     "export_openmhz_talkgroup_mode": ["all", "allow", "deny"],
+    "guest_alias_sources": ["talker", "talker,manual"],
+    "guest_radio_visibility": ["public", "on_air_only", "hidden"],
     "tls_acme_ca": ["production", "staging"],
     "tls_challenge": ["auto", "dns", "http"],
     "webhook_call_scope": ["all", "live", "linked", "live+linked"],
@@ -1158,6 +1281,17 @@ SETTINGS_BOUNDS: dict[str, tuple[float | None, float | None]] = {
     "health_ingest_lag_minutes": (0, None),
     "health_stt_backlog_minutes": (0, None),
     "health_backup_max_age_hours": (0, None),
+    # A share outside 0-1 promotes nothing or everything; a zero window or count promotes
+    # on no evidence at all.
+    "alias_promote_min_share": (0, 1),
+    "alias_promote_window_days": (1, None),
+    "alias_promote_min_sightings": (1, None),
+    # Zero would flag every alias two radios share.
+    "suspect_shared_alias_min": (1, None),
+    # Twins are copies of one page; a minute apart is two pages.
+    "page_twin_window_s": (0, 60),
+    # A seven-digit id has at most six leading digits before its own number.
+    "radio_id_county_prefix_digits": (1, 6),
 }
 
 #: ``kind``s whose value is stored but never read back out.  ``secret`` is one: the Admin

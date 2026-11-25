@@ -85,6 +85,7 @@ from app.schemas import (
     ExportLedgerRow,
     ExportServiceStatus,
     ExportStatusOut,
+    ExportSystem,
     ExportTestRequest,
     ExportTestResult,
     IngestFileOut,
@@ -1391,6 +1392,14 @@ def delete_audio_profile(profile_id: int, db: DbSession, principal: AdminPrincip
             f"{row.name!r} is still assigned to {used} talkgroup(s); move them to another "
             "profile (or to none) first",
         )
+    systems = db.execute(
+        select(func.count()).select_from(System).where(System.default_audio_profile_id == row.id)
+    ).scalar_one()
+    if systems:
+        raise HTTPException(
+            409,
+            f"{row.name!r} is the default profile of {systems} system(s); clear it there first",
+        )
     name = row.name
     db.delete(row)
     db.commit()
@@ -1501,21 +1510,29 @@ def apply_audio_profile(
     # who assigns one channel and presses apply means "make this channel right", and one
     # who edits the chain and presses apply means "make every channel on it right".  The
     # union is both, and re-queueing a call twice is a no-op the queue's own index absorbs.
-    tgids = list(
+    # A channel with no profile of its own on a system that defaults to this one is on it
+    # too (``systems.default_audio_profile_id``).  Selected by talkgroup *row*, never by
+    # tgid: the same number is a different channel on another system, and its calls were
+    # never going to be rendered through this profile.
+    defaulting = select(System.id).where(System.default_audio_profile_id == row.id)
+    rows_on_profile = list(
         db.scalars(
-            select(Talkgroup.tgid).where(Talkgroup.audio_profile_id == row.id).distinct()
+            select(Talkgroup.id).where(
+                (Talkgroup.audio_profile_id == row.id)
+                | (Talkgroup.audio_profile_id.is_(None) & Talkgroup.system_id.in_(defaulting))
+            )
         )
     )
     matched: list[int] = []
     # The assignment above stands whatever the switch says; the re-render does not, since
     # the worker would cancel it on its next idle cycle.  ``queued`` 0 of ``matched``
     # 0 is the answer, and the tab says why.
-    if tgids and _audio_on(settings):
+    if rows_on_profile and _audio_on(settings):
         matched = select_for_reprocess(
             db,
             settings,
             since=datetime.now(UTC) - timedelta(hours=body.hours),
-            talkgroups=tgids,
+            talkgroup_rows=rows_on_profile,
             force=True,
             limit=body.limit,
         )
@@ -1533,20 +1550,20 @@ def apply_audio_profile(
         level="info",
         kind="audio.profile_applied",
         message=(
-            f"{principal.label} applied audio profile {row.name!r} to {len(tgids)} talkgroup(s) "
+            f"{principal.label} applied audio profile {row.name!r} to {len(rows_on_profile)} talkgroup(s) "
             f"and queued {queued} call(s)"
         ),
     )
     db.commit()
     log.info(
         "audio: %s applied profile %r (%d assigned, %d talkgroups, %d calls queued)",
-        principal.label, row.name, assigned, len(tgids), queued,
+        principal.label, row.name, assigned, len(rows_on_profile), queued,
     )  # fmt: skip
     return AudioProfileApplyOut(
         profile_id=row.id,
         profile_name=row.name,
         assigned=assigned,
-        talkgroups=len(tgids),
+        talkgroups=len(rows_on_profile),
         matched=len(matched),
         queued=queued,
         already_open=len(matched) - queued,
@@ -1962,7 +1979,9 @@ def export_status(db: DbSession) -> ExportStatusOut:
                 **extra,
                 service=service,
                 enabled=enabled_for(settings, service),
-                configured=client.configured(),
+                # The global account, or any system with a destination of its own: either
+                # is enough for the worker to run the service.
+                configured=client.configured() or gate.any_own_destination(db, service, settings),
                 enabled_at=mark,
                 talkgroup_mode=gate.selection_mode(settings, service),
                 systems=sorted(gate.systems_for(settings, service)),
@@ -2004,6 +2023,18 @@ def export_status(db: DbSession) -> ExportStatusOut:
         # answer to "why is the Calls switch disabled".
         trunked_systems=[
             TrunkedSystem(id=row.id, name=row.name) for row in gate.trunked_systems(db)
+        ],
+        # Every system, for the pickers: Calls and OpenMHz offer the trunked ones and the
+        # conventional ones carrying a destination of their own; the Feed offers them all.
+        export_systems=[
+            ExportSystem(
+                id=row.id,
+                name=row.name,
+                trunked=row.is_trunked,
+                bcfy_destination=row.has_bcfy_destination,
+                openmhz_destination=row.has_openmhz_destination,
+            )
+            for row in db.scalars(select(System).order_by(System.name))
         ],
     )
 
@@ -2434,7 +2465,9 @@ def copy_talkgroup_export_flags(
             more = f" (+{len(missing) - 10} more)" if len(missing) > 10 else ""
             raise HTTPException(status_code=404, detail=f"no talkgroup {listed}{more}")
 
-    trunked = system_service.trunked_ids(db, {row.system_id for row in rows})
+    # Calls-capable rather than trunked: a conventional system with a Calls account of its
+    # own may carry a ticked flag (docs/EXPORTERS.md, "Per-system destinations").
+    trunked = system_service.calls_capable_ids(db, {row.system_id for row in rows})
     updated = unchanged = skipped = 0
     for row in rows:
         value = bool(getattr(row, source))

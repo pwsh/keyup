@@ -58,7 +58,7 @@ from app.models import CALL_EXPORT_SERVICES
 from app.runtime_settings import effective_settings
 from app.stt.normalize import ffmpeg_audio_filter
 
-from . import claims, clock, ledger
+from . import claims, clock, gate, ledger
 from .base import (
     AmbiguousExportError,
     ExportClient,
@@ -325,7 +325,10 @@ class ExportWorker:
         session.commit()
         if not enabled:
             return 0
-        if not client.configured():
+        # A service with no global account still runs when some system carries a
+        # destination of its own; discovery then finds that system's calls alone
+        # (:func:`app.exporters.gate.trunked_clause`).
+        if not client.configured() and not gate.any_own_destination(session, service, settings):
             with self._state_lock:
                 first = service not in self._unconfigured_noted
                 self._unconfigured_noted.add(service)
@@ -511,7 +514,7 @@ class ExportWorker:
                 session.commit()
                 return False
 
-            facts = facts_for(session, call)
+            facts = facts_for(session, call, settings)
             if facts is None:
                 ledger.mark_skipped(session, claimed.export_id, "no talkgroup")
                 session.commit()

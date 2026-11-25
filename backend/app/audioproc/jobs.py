@@ -50,9 +50,10 @@ from app.audioproc.process import (
 )
 from app.audioproc.profiles import ProfileError, render_steps
 from app.config import Settings, get_settings
-from app.db import SessionLocal, lock_calls
-from app.models import AudioJob, AudioProfile, Call, Talkgroup, TranscriptionJob
+from app.db import SessionLocal, lock_calls, notify
+from app.models import AudioJob, AudioProfile, Call, System, Talkgroup, TranscriptionJob
 from app.runtime_settings import effective_settings
+from app.services import pages as page_service
 
 log = logging.getLogger("app.audioproc.jobs")
 
@@ -280,25 +281,33 @@ def empty_clip_meta(session: Session, call: Call, reason: str) -> dict[str, Any]
 
 
 def profile_for(session: Session, call: Call) -> tuple[list[str] | None, str | None]:
-    """This call's talkgroup's filter stages and the profile's name, or ``(None, None)``.
+    """This call's filter stages and the profile's name, or ``(None, None)``.
 
-    ``(None, None)`` — no talkgroup, no profile on it, or a chain that no longer renders —
-    means the global chain, which is what every talkgroup got before profiles existed.  The
-    *primary* talkgroup decides: a patch call is carried on several, and the one the call
-    is filed under is the one whose noise it has.
+    The *primary* talkgroup's profile decides: a patch call is carried on several, and the
+    one the call is filed under is the one whose noise it has.  A talkgroup with none
+    falls back to its system's ``default_audio_profile_id`` — an airband system whose
+    every channel has the same hiss is assigned once, not channel by channel.
+    ``(None, None)`` — neither set, or a chain that no longer renders — means the global
+    chain, which is what every talkgroup got before profiles existed.
 
     A stored chain that fails to render is logged and ignored rather than failing the job.
     It should be impossible — a chain is validated when it is written — but the alternative
     is a talkgroup whose every call parks in the queue because of one bad row, and a call
     processed by the global chain is a call an operator can still hear.
     """
-    if call.talkgroup_id is None:
-        return None, None
-    row = session.execute(
-        select(AudioProfile.name, AudioProfile.chain)
-        .join(Talkgroup, Talkgroup.audio_profile_id == AudioProfile.id)
-        .where(Talkgroup.id == call.talkgroup_id)
-    ).first()
+    row = None
+    if call.talkgroup_id is not None:
+        row = session.execute(
+            select(AudioProfile.name, AudioProfile.chain)
+            .join(Talkgroup, Talkgroup.audio_profile_id == AudioProfile.id)
+            .where(Talkgroup.id == call.talkgroup_id)
+        ).first()
+    if row is None and call.system_id is not None:
+        row = session.execute(
+            select(AudioProfile.name, AudioProfile.chain)
+            .join(System, System.default_audio_profile_id == AudioProfile.id)
+            .where(System.id == call.system_id)
+        ).first()
     if row is None:
         return None, None
     try:
@@ -416,6 +425,13 @@ def process_call(
     call.audio_meta = result.meta
     call.tone_detected = result.tone_detected
     call.alert = result.alert
+    # Who was paged, from the tones just measured and the tone plan as it stands — in this
+    # transaction, so the page rows commit with the meta they were read from.  A live call
+    # paged for the first time is announced: ``call.paged`` is what a ``page`` alert rule
+    # fires on, seconds after the audio pass, without waiting for a transcript.  In a
+    # savepoint: a fault in the page step is logged and costs the pages, never the pass —
+    # the processed copy, the meta and the job still commit, and nothing is announced.
+    _record_pages(session, call, settings)
     # Nobody said anything, or nothing but static (``audio_meta.content``, §5.5).  The row
     # stays — the archive still knows this radio keyed up on this talkgroup at this second,
     # and that is the fact a pattern is read from — but there is no reason to keep half a
@@ -435,6 +451,32 @@ def process_call(
             result.meta.get("content"),
         )
     return result.meta
+
+
+def _record_pages(session: Session, call: Call, settings: Settings) -> None:
+    """Store the call's pages in a savepoint; announce them only if it committed."""
+    try:
+        with session.begin_nested():
+            pages = page_service.record_pages(session, call, settings)
+    except Exception:  # noqa: BLE001 - the page step must never fail the audio pass
+        log.exception("audioproc: could not store the pages of call %s", call.id)
+        return
+    if page_service.should_announce(call, pages):
+        notify(
+            session,
+            "call.paged",
+            {
+                "id": call.id,
+                "event_id": pages.event_id,
+                "twin_call_id": pages.twin_call_id,
+                "entry_ids": sorted(pages.new_entries),
+            },
+        )
+        # The outbound webhook's copy of the same moment: queued in this transaction, so
+        # it commits with the page rows it describes (docs/WEBHOOKS.md).
+        from app import webhooks  # noqa: PLC0415 - imports httpx
+
+        webhooks.enqueue_page_event(session, call.id, pages)
 
 
 class AudioProcessWorker:
@@ -792,6 +834,7 @@ def select_for_reprocess(
     since: datetime | None = None,
     talkgroup: int | None = None,
     talkgroups: list[int] | None = None,
+    talkgroup_rows: list[int] | None = None,
     ids: list[int] | None = None,
     only_tone_flagged: bool = False,
     force: bool = False,
@@ -811,7 +854,10 @@ def select_for_reprocess(
 
     ``talkgroup`` takes one tgid, ``talkgroups`` a set of them — the selection an audio
     profile is applied over, where the caller has just assigned the profile to a handful of
-    channels and wants their recent traffic re-rendered through it.
+    channels and wants their recent traffic re-rendered through it.  Both match a tgid on
+    *any* system; ``talkgroup_rows`` takes ``talkgroups.id`` values and matches the call's
+    primary talkgroup, which is the row :func:`profile_for` reads — the selection to use
+    whenever the caller knows which system it means.
 
     Only ``present``/``archived`` rows: a purged call has no bytes to process.  ``limit``
     is a guard rail on a single invocation, not a page — a bigger archive is done by
@@ -827,6 +873,8 @@ def select_for_reprocess(
         # tgids, and the GIN index on `talkgroup_ids` answers the array-overlap operator
         # directly.  Applying a profile to a shift's worth of channels is one query.
         stmt = stmt.where(Call.talkgroup_ids.overlap(talkgroups))
+    if talkgroup_rows:
+        stmt = stmt.where(Call.talkgroup_id.in_(talkgroup_rows))
     if ids:
         stmt = stmt.where(Call.id.in_(ids))
     if only_tone_flagged:

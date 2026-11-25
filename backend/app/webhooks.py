@@ -53,7 +53,7 @@ import httpx
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
-from app.alerts import scrub_secrets
+from app.alerts import call_pages, scrub_secrets
 from app.config import Settings, get_settings
 from app.db import SessionLocal
 from app.models import WEBHOOK_EVENTS, Call, ExternalLink, Radio, Talkgroup, WebhookDelivery
@@ -229,9 +229,21 @@ def _call_payload(session: Session, call_id: int, settings: Settings) -> dict[st
         "transcript_status": call.transcript_status,
         "transcript_text": call.transcript_text,
         "transcript_quality": call.transcript_quality,
+        # Who was paged (docs/TONE_PAGES.md), empty until the audio pass has matched the
+        # call's tones — so ``call.stored`` usually has none, ``call.paged`` always has
+        # some, and ``call.transcribed`` carries a pager-test mark the transcript added.
+        "pages": _pages(session, call.id) if call.tone_detected else [],
         "url": f"{base}/calls/{call.id}",
         "audio_url": f"{base}/api/calls/{call.id}/audio",
     }
+
+
+def _pages(session: Session, call_id: int) -> list[dict[str, Any]]:
+    """The call's ``call_pages`` rows, as the alert summary reads them, ready for JSON."""
+    return [
+        {**page, "page_at": page["page_at"].isoformat() if page.get("page_at") else None}
+        for page in call_pages(session, call_id)
+    ]
 
 
 def _link_payload(link: ExternalLink, settings: Settings) -> dict[str, Any]:
@@ -304,9 +316,17 @@ def enqueue(
 
 
 def enqueue_call_event(
-    session: Session, event: str, call_id: int, *, settings: Settings | None = None
+    session: Session,
+    event: str,
+    call_id: int,
+    *,
+    settings: Settings | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> WebhookDelivery | None:
-    """``call.stored`` / ``call.transcribed`` for one call.
+    """``call.stored`` / ``call.transcribed`` / ``call.paged`` for one call.
+
+    ``extra`` is merged into the body beside ``call`` (``call.paged`` puts its ``page``
+    block there).
 
     The subscription is checked *before* the call is loaded, so a deployment with webhooks
     off — the default — pays one cached settings read on the ingest path and no query.
@@ -314,7 +334,7 @@ def enqueue_call_event(
     ``webhook_call_scope`` is checked *after*, because the field it filters on
     (``ingest_priority``) is one the payload has already loaded: asking the question first
     would mean a second query for every call to answer what the row in hand already says.
-    Only these two call events are scoped; :func:`enqueue_link_event` is untouched.
+    Only the call events are scoped; :func:`enqueue_link_event` is untouched.
     """
     try:
         with session.begin_nested():
@@ -332,11 +352,41 @@ def enqueue_call_event(
             ):
                 return None
             return enqueue(
-                session, event=event, subject_id=call_id, body={"call": payload}, settings=resolved
+                session,
+                event=event,
+                subject_id=call_id,
+                body={"call": payload, **(extra or {})},
+                settings=resolved,
             )
     except Exception:  # noqa: BLE001
         log.warning("webhooks: could not queue %s for call %s", event, call_id, exc_info=True)
         return None
+
+
+def enqueue_page_event(
+    session: Session, call_id: int, record: Any, *, settings: Settings | None = None
+) -> WebhookDelivery | None:
+    """``call.paged`` for one call, from what :func:`app.services.pages.record_pages` did.
+
+    Raised wherever the bus's ``call.paged`` is — a live call paged for the first time —
+    and in the same transaction as the page rows.  Every copy of a page heard on two
+    channels is its own delivery: ``page.event_id`` (the id of the copy stored first) is
+    what a consumer counts pages by, and ``page.new_entry_ids`` is what this copy adds.
+    """
+    return enqueue_call_event(
+        session,
+        "call.paged",
+        call_id,
+        settings=settings,
+        extra={
+            "page": {
+                "event_id": record.event_id,
+                "twin_call_id": record.twin_call_id,
+                "new_entry_ids": sorted(record.new_entries),
+                "is_test": any(row.is_test for row in record.matched),
+            }
+        },
+    )
 
 
 def enqueue_link_event(

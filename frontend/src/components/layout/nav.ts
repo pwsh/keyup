@@ -32,6 +32,11 @@ export interface NavItem {
    * operator's working state, not part of what a guest is shown.
    */
   requiresAuth?: boolean;
+  /**
+   * Only listed while the reader may browse the radio directory: anybody signed in, and
+   * guests only while the deployment's `guest_radio_visibility` is `public`.
+   */
+  requiresRadioDirectory?: boolean;
   /** Only listed for an admin; the page itself stays reachable by URL. */
   requiresAdmin?: boolean;
   /**
@@ -52,7 +57,14 @@ export const NAV_ITEMS: NavItem[] = [
     icon: Waypoints,
     help: "app.nav.talkgroups",
   },
-  { to: "/radios", label: "Radios", short: "Radios", icon: RadioTower, help: "app.nav.radios" },
+  {
+    to: "/radios",
+    label: "Radios",
+    short: "Radios",
+    icon: RadioTower,
+    help: "app.nav.radios",
+    requiresRadioDirectory: true,
+  },
   { to: "/units", label: "Units", short: "Units", icon: Truck, help: "app.nav.units", requiresAuth: true },
   {
     to: "/personnel",

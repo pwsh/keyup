@@ -5,7 +5,11 @@ live-bus event:
 
 * ``call.new`` runs the ``talkgroup``, ``radio`` and ``emergency`` rules — they only need
   the metadata, so the alert fires within a second of the recording landing;
-* ``call.transcribed`` runs the ``keyword`` and ``regex`` rules, which need the text.
+* ``call.transcribed`` runs the ``keyword`` and ``regex`` rules, which need the text;
+* ``call.paged`` runs the ``page`` rules — raised by the audio pass the moment a live
+  call's tones match the tone plan (:mod:`app.services.pages`), so a page alert does not
+  wait for the transcript.  A page heard on two channels is one *event*, and a rule fires
+  once per event: the twin that arrives second is stepped over (docs/TONE_PAGES.md).
 
 A rule that matches and is out of its cooldown is delivered to each of its ``channels``
 and logged in ``notifications`` — one row per channel, carrying ``ok``/``error``, so a
@@ -17,11 +21,12 @@ invalid regex are all recorded and stepped over.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
 import smtplib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
@@ -33,7 +38,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.models import AlertRule, Call, Notification, Radio, Talkgroup
+from app.models import AlertRule, Call, CallPage, Notification, Radio, Talkgroup, TonePlanEntry
 from app.runtime_settings import effective_settings
 
 log = logging.getLogger("app.alerts")
@@ -45,9 +50,11 @@ __all__ = [
     "SELF_RAISED_EVENTS",
     "SKIPPED_SEVERITY",
     "CallSummary",
+    "call_pages",
     "deliver",
     "emergency_scope",
     "evaluate",
+    "page_hits",
     "redact_channel_config",
     "scrub_secrets",
     "summarize",
@@ -67,6 +74,7 @@ __all__ = [
 KINDS_BY_EVENT: dict[str, tuple[str, ...]] = {
     "call.new": ("talkgroup", "radio", "emergency"),
     "call.transcribed": ("keyword", "regex"),
+    "call.paged": ("page",),
     "site.message": ("new_kind", "exemplar_changed"),
     # the worker's five-minute disk check (:mod:`app.disk_watch`): free space crossed the
     # warning or the critical threshold
@@ -83,6 +91,13 @@ KINDS_BY_EVENT: dict[str, tuple[str, ...]] = {
 SELF_RAISED_EVENTS = frozenset({"site.message", "system.disk_low", "system.health"})
 
 CHANNELS = ("webhook", "discord", "ntfy", "email")
+
+
+def _header_safe(value: str) -> str:
+    """An HTTP header value: as is when ASCII, else an RFC 2047 UTF-8 encoded-word."""
+    if value.isascii():
+        return value
+    return "=?UTF-8?B?" + base64.b64encode(value.encode()).decode("ascii") + "?="
 
 
 @dataclass
@@ -109,6 +124,12 @@ class CallSummary:
     #: (``law``, ``fire``, ``ems`` …) — what an ``emergency`` rule narrows on.
     emergency: bool = False
     talkgroup_category: str | None = None
+    #: The call's pages (``call_pages`` with the entry's label and role), in order — what a
+    #: ``page`` rule narrows on.  Empty for a call with no tones.
+    pages: list[dict[str, Any]] = field(default_factory=list)
+    #: Set on the copy a ``page`` rule delivers: the labels *that rule* matched, which the
+    #: title leads with.
+    page_labels: list[str] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -129,17 +150,30 @@ class CallSummary:
             "quality": self.quality,
             "url": self.url,
             "audio_url": self.audio_url,
+            "pages": [
+                {key: value for key, value in page.items() if key != "page_at"} for page in self.pages
+            ],
         }
 
     @property
     def title(self) -> str:
         where = self.talkgroup_alias or (str(self.talkgroup_tgid) if self.talkgroup_tgid else "unknown")
+        if self.page_labels:
+            return f"Paged: {', '.join(self.page_labels)} — {where}"
         return f"Keyup: EMERGENCY on {where}" if self.emergency else f"Keyup: {where}"
 
     @property
     def message(self) -> str:
         when = self.started_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
         body = self.transcript or "(no transcript)"
+        if self.page_labels:
+            tones = ", ".join(
+                f"{page['label'] or '?'} {page['a_hz']:.0f}"
+                + (f"/{page['b_hz']:.0f}" if page.get("b_hz") else "")
+                + " Hz"
+                for page in self.pages
+            )
+            body = f"Tones: {tones}" + (f"\n{self.transcript}" if self.transcript else "")
         unit = f" [{self.radio_label}]" if self.radio_label else ""
         return f"{when}{unit} ({self.duration_s:.1f}s)\n{body}"
 
@@ -157,6 +191,7 @@ def summarize(session: Session, call_id: int, settings: Settings | None = None) 
         return None
     call, talkgroup, radio = row
     base = settings.public_base_url.rstrip("/")
+    pages = call_pages(session, call.id) if call.tone_detected else []
     return CallSummary(
         call_id=call.id,
         started_at=call.started_at,
@@ -176,7 +211,33 @@ def summarize(session: Session, call_id: int, settings: Settings | None = None) 
         quality=call.transcript_quality,
         url=f"{base}/calls/{call.id}",
         audio_url=f"{base}/api/calls/{call.id}/audio",
+        pages=pages,
     )
+
+
+def call_pages(session: Session, call_id: int) -> list[dict[str, Any]]:
+    """The call's ``call_pages`` rows with the entry's label and role, in order."""
+    rows = session.execute(
+        select(CallPage, TonePlanEntry.label, TonePlanEntry.role)
+        .outerjoin(TonePlanEntry, TonePlanEntry.id == CallPage.entry_id)
+        .where(CallPage.call_id == call_id)
+        .order_by(CallPage.seq)
+    ).all()
+    return [
+        {
+            "entry_id": page.entry_id,
+            "label": label,
+            "role": role,
+            "kind": page.kind,
+            "a_hz": page.a_hz,
+            "b_hz": page.b_hz,
+            "start_s": page.start_s,
+            "event_id": page.event_id,
+            "is_test": page.is_test,
+            "page_at": page.page_at,
+        }
+        for page, label, role in rows
+    ]
 
 
 # --------------------------------------------------------------------------------------
@@ -401,8 +462,48 @@ def _emergency_matches(rule: AlertRule, call: Call, summary: CallSummary) -> boo
     return bool(tgids & scope["tgids"]) or bool(category and category in scope["categories"])
 
 
+def _page_wanted(rule: AlertRule, page: dict[str, Any]) -> bool:
+    """Is this one page (a ``call_pages`` row with its entry's role) in the rule's scope?"""
+    filters = rule.filters if isinstance(rule.filters, dict) else {}
+    entry_id = page.get("entry_id")
+    if entry_id is None:
+        return False
+    wanted = _ids(filters.get("entry_ids"))
+    if wanted:
+        return entry_id in wanted
+    return page.get("role") == "department" or bool(filters.get("include_general", False))
+
+
+def page_hits(rule: AlertRule, call: Call, summary: CallSummary) -> list[dict[str, Any]]:
+    """The pages a ``page`` rule fires on in this call — empty when it does not fire.
+
+    ``filters``: ``entry_ids`` (empty = any *department* page), ``include_general`` (also
+    fire on a ``general`` entry — an all-call or alert tone — default off), ``skip_tests``
+    (default on: a page marked a test fires nothing), ``talkgroup_ids`` (on-air tgids) and
+    ``system`` as for every other kind.  An entry named in ``entry_ids`` fires whatever its
+    role.  A pair nobody has named (no entry) never fires.
+    """
+    filters = rule.filters if isinstance(rule.filters, dict) else {}
+    if not summary.pages or not _system_matches(rule, call, summary):
+        return []
+    tgids = _ids(filters.get("talkgroup_ids"))
+    if tgids:
+        heard = set(summary.talkgroup_ids)
+        if summary.talkgroup_tgid is not None:
+            heard.add(summary.talkgroup_tgid)
+        if not tgids & heard:
+            return []
+    hits = [page for page in summary.pages if _page_wanted(rule, page)]
+    if hits and bool(filters.get("skip_tests", True)) and any(p.get("is_test") for p in summary.pages):
+        return []
+    return hits
+
+
 def matches(rule: AlertRule, call: Call, summary: CallSummary) -> bool:
     """Does this rule fire on this call?  Pure, so the tests can be exhaustive."""
+    if rule.kind == "page":
+        return bool(page_hits(rule, call, summary))
+
     if rule.kind == "talkgroup":
         # Ids are on-air tgids — what the radio network calls them, and what
         # ``calls.talkgroup_ids`` holds — and nothing else.  They used to match the
@@ -455,6 +556,37 @@ def matches(rule: AlertRule, call: Call, summary: CallSummary) -> bool:
             return False
 
     return False  # pragma: no cover - the enum has no other member
+
+
+def _entries_already_alerted(
+    session: Session, rule: AlertRule, call_id: int, summary: CallSummary
+) -> set[int]:
+    """The entries this rule was already **delivered** for on another call of this page event.
+
+    Per entry rather than per event: when one copy of a page was heard with Riverbend and
+    the other channel's copy caught Station 7 as well, Station 7 is news.  A delivery that
+    failed does not count — the other copy is a second chance to get the page out.
+    """
+    events = {p["event_id"] for p in summary.pages if p.get("event_id") is not None}
+    if not events:
+        return set()
+    twins = select(CallPage.call_id).where(CallPage.event_id.in_(events), CallPage.call_id != call_id)
+    delivered = select(Notification.call_id).where(
+        Notification.rule_id == rule.id,
+        Notification.call_id.in_(twins),
+        Notification.ok.is_(True),
+        Notification.severity != SKIPPED_SEVERITY,
+    )
+    rows = session.execute(
+        select(CallPage.entry_id, TonePlanEntry.role)
+        .join(TonePlanEntry, TonePlanEntry.id == CallPage.entry_id)
+        .where(CallPage.call_id.in_(delivered))
+    ).all()
+    return {
+        int(entry_id)
+        for entry_id, role in rows
+        if _page_wanted(rule, {"entry_id": entry_id, "role": role})
+    }
 
 
 def _in_cooldown(rule: AlertRule, now: datetime) -> bool:
@@ -523,6 +655,10 @@ def deliver(
             "Priority": str(config.get("priority") or 3),
             "Actions": f"view, Play audio, {summary.audio_url}",
         }
+        # HTTP headers are ASCII; an em dash in a page title ("Paged: X — TG") or an accent
+        # in a talkgroup alias raised UnicodeEncodeError and the alert never left
+        # (2026-11-23).  ntfy decodes RFC 2047 encoded-words in its headers.
+        headers = {name: _header_safe(str(value)) for name, value in headers.items()}
         client.post(f"{base}/{topic}", content=summary.message.encode(), headers=headers).raise_for_status()
         return
 
@@ -619,10 +755,25 @@ def evaluate(
             except Exception:  # noqa: BLE001 - a broken rule must not stop the others
                 log.exception("alerts: rule %s failed to match", rule.id)
                 continue
+            fresh: list[dict[str, Any]] = []
+            if rule.kind == "page":
+                already = _entries_already_alerted(session, rule, call.id, summary)
+                fresh = [p for p in page_hits(rule, call, summary) if p["entry_id"] not in already]
+                if not fresh:
+                    # The same page heard on the other channel already went out for this
+                    # rule; stepped over without a row, exactly as a rule in cooldown is.
+                    log.debug("alerts: rule %s already fired for call %s's page event", rule.id, call.id)
+                    continue
             if _in_cooldown(rule, now):
                 log.debug("alerts: rule %s is in cooldown", rule.id)
                 continue
 
+            outgoing = summary
+            if rule.kind == "page":
+                # Only what this copy adds to the event: a twin's alert names the
+                # departments its sibling had not.
+                labels = list(dict.fromkeys(p["label"] for p in fresh))
+                outgoing = replace(summary, page_labels=labels)
             rule.last_fired_at = now
             for channel in rule.channels or ():
                 notification = Notification(
@@ -630,12 +781,12 @@ def evaluate(
                     call_id=call.id,
                     channel=channel,
                     severity="info",
-                    subject=summary.title,
-                    body=summary.message[:4000],
+                    subject=outgoing.title,
+                    body=outgoing.message[:4000],
                     ok=True,
                 )
                 try:
-                    deliver(rule, channel, summary, settings, http)
+                    deliver(rule, channel, outgoing, settings, http)
                 except Exception as exc:  # noqa: BLE001 - delivery failures are data
                     notification.ok = False
                     # The message quotes the URL it could not reach, and for a Discord or

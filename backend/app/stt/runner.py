@@ -38,6 +38,8 @@ class Job:
     talkgroup_alias: str | None = None
     duration_s: float | None = None
     prefer: str | None = None  # backend requested for this job (POST /calls/{id}/transcribe)
+    #: the call's system: its prompt and hotwords are per system (docs/STT.md)
+    system_id: int | None = None
     #: ``path`` is the processed copy (§5.5), not the recorder's own file.  It has already
     #: been trimmed, gated and loudness-normalized, so the audio-prep pass must not
     #: normalize it a second time.

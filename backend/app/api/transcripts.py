@@ -38,7 +38,9 @@ from app.api.filters import (
 )
 from app.db import get_session
 from app.models import TALKGROUP_CATEGORIES, Call
+from app.runtime_settings import effective_settings
 from app.schemas import EmbedPresetOut, RecentTranscriptOut, RecentTranscriptsOut
+from app.services.visibility import redact_call_mapping
 
 router = APIRouter(prefix="/transcripts", tags=["live"])
 DbSession = Annotated[Session, Depends(get_session)]
@@ -65,6 +67,12 @@ ROW_COLUMNS = (
     "transcript_text",
     "transcript_status",
     "transcript_quality",
+    # Not printed: what a guest's ``radio_label`` is rebuilt from (app.services.visibility).
+    "unit_id",
+    "radio_alias",
+    "radio_alias_source",
+    "radio_number",
+    "radio_raw",
 )
 
 
@@ -76,6 +84,11 @@ def _column(name: str) -> Any:
 
 
 _SELECTED = tuple(_column(name) for name in ROW_COLUMNS)
+
+
+def _row(row: Any, guest: Any | None) -> dict[str, Any]:
+    data = dict(row._mapping)
+    return data if guest is None else redact_call_mapping(data, guest)
 
 
 def preset_categories(db: Session, slug: str) -> tuple[str, ...] | None:
@@ -198,13 +211,14 @@ def recent_transcripts(  # noqa: PLR0913 - the embed's URL parameters, one each
     if cursor and len(rows) < limit:
         next_cursor = None
     response.headers["Cache-Control"] = "no-store"
+    guest = effective_settings(db) if resolved.guest_radio else None
     return RecentTranscriptsOut(
         minutes=minutes,
         since=since,
         preset=slug,
         filter=live_filter(f),
         next_cursor=next_cursor,
-        items=[RecentTranscriptOut.model_validate(dict(row._mapping)) for row in rows],
+        items=[RecentTranscriptOut.model_validate(_row(row, guest)) for row in rows],
         presets=(
             [
                 EmbedPresetOut(slug=p.slug, name=p.name.removeprefix("Keyup · "))

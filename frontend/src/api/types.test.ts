@@ -28,6 +28,7 @@ import {
   SYSTEM,
   TALKGROUPS,
   TOKENS,
+  TONE_PLAN,
   USERS,
 } from "./mock/dataset";
 import { handleMock } from "./mock/index";
@@ -54,10 +55,16 @@ import type {
   RetentionScope,
   STT_ENGINES,
   SttEngine,
+  SUSPECT_RULES,
+  SuspectRule,
   TIME_SOURCES,
   TimeSource,
   TOKEN_SCOPES,
+  TONE_PLAN_KINDS,
+  TONE_PLAN_ROLES,
   TokenScope,
+  TonePlanKind,
+  TonePlanRole,
   TRANSCRIPT_STATUSES,
   TranscriptQuality,
   TranscriptStatus,
@@ -87,6 +94,9 @@ const ENUM_COVERAGE = {
   alert_kind: true as Same<(typeof ALERT_KINDS)[number], AlertKind>,
   token_scope: true as Same<(typeof TOKEN_SCOPES)[number], TokenScope>,
   retention_scope: true as Same<(typeof RETENTION_SCOPES)[number], RetentionScope>,
+  suspect_rule: true as Same<(typeof SUSPECT_RULES)[number], SuspectRule>,
+  tone_plan_kind: true as Same<(typeof TONE_PLAN_KINDS)[number], TonePlanKind>,
+  tone_plan_role: true as Same<(typeof TONE_PLAN_ROLES)[number], TonePlanRole>,
 } satisfies Record<string, true>;
 
 /* -------------------------------------------------- filter keys are real */
@@ -119,6 +129,7 @@ const contract = {
   token: TOKENS[0] satisfies Schemas["ApiTokenInfo"] | undefined,
   user: USERS[0] satisfies Schemas["UserOut"] | undefined,
   alert: ALERTS[0] satisfies Schemas["AlertRuleOut"] | undefined,
+  tonePlan: TONE_PLAN[0] satisfies Schemas["TonePlanEntryOut"] | undefined,
 };
 
 describe("mock fixtures match the generated OpenAPI schema", () => {

@@ -35,9 +35,12 @@ const TAGLINE = "Trunked radio archive";
 
 /** Sidebar from `md` up, bottom tab bar below it. */
 export function AppLayout({ children }: { children: ReactNode }) {
-  const { user } = useCurrentUser();
+  const { user, radioDirectory } = useCurrentUser();
   const navItems = NAV_ITEMS.filter(
-    (item) => (!item.requiresAuth || user !== null) && (!item.requiresAdmin || user?.is_admin === true),
+    (item) =>
+      (!item.requiresAuth || user !== null) &&
+      (!item.requiresAdmin || user?.is_admin === true) &&
+      (!item.requiresRadioDirectory || radioDirectory),
   );
   const mode = useTheme();
   const [expanded, setExpanded] = usePanelOpen(SIDEBAR_PANEL);

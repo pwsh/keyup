@@ -1,3 +1,4 @@
+import { useCurrentUser } from "../api/hooks";
 import { PageHeader } from "../components/layout/PageHeader";
 import { gtmContainerId } from "../lib/publicSite";
 
@@ -10,7 +11,21 @@ function Contact({ value }: { value: string }) {
   );
 }
 
+/**
+ * What a guest is shown of the radios, in the words of the deployment's own
+ * `guest_radio_visibility` (as `/auth/me` reports it). Nothing while that is unknown.
+ */
+const RADIO_TEXT: Record<string, string> = {
+  on_air_only:
+    "Each call shows the ID of the radio that transmitted it, the name the radio sent over the air when it sent one, and the unit callsign and personnel names this archive's roster gives for that radio. The list of radios, and the names the operator or an import has given individual radios, are shown only to signed-in readers.",
+  hidden: "Radio IDs, radio names, unit callsigns and personnel names are shown only to signed-in readers.",
+  public:
+    "Each call shows the radio that transmitted it, by its ID or by the name this archive has for it, and the list of radios is public.",
+};
+
 export function Privacy() {
+  // What the public sees, which is what a signed-in reader reading this page is told too.
+  const { guestRadioVisibility: guestPolicy } = useCurrentUser();
   const contact = String(import.meta.env.VITE_PRIVACY_CONTACT ?? "").trim();
   const analytics = gtmContainerId() !== "";
   return (
@@ -19,6 +34,7 @@ export function Privacy() {
       <div className="mt-4 max-w-2xl space-y-4">
         <h2 className="text-lg font-semibold">What is published</h2>
         <p>Recordings and transcripts of radio calls are kept here and are searchable by anyone.</p>
+        {guestPolicy && RADIO_TEXT[guestPolicy] ? <p>{RADIO_TEXT[guestPolicy]}</p> : null}
         <p>
           Transcripts are made by software and contain mistakes, including wrong names and addresses. Check
           the recording before relying on one.

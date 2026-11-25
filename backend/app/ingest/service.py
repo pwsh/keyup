@@ -20,11 +20,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, case, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import TextClause
 
 from app import activity
 from app.config import Settings, get_settings
@@ -345,6 +347,14 @@ def upsert_talkgroup(
     playlist importer is the one thing that does replace aliases.
     """
     settings = settings or get_settings()
+    # Broadcastify Calls takes a conventional system's calls only through that system's own
+    # account, so a new talkgroup on a conventional system without one starts with its
+    # Calls flag held false — what every directory write would make it anyway
+    # (:func:`app.services.systems.hold_calls_flag`).  Read only on insert; an existing
+    # row's flag is never touched here.  ``session.get`` is the identity map on the hot
+    # path: the system was loaded by ``upsert_system`` a moment ago.
+    system = session.get(System, system_id)
+    calls_ok = system is None or system.is_trunked or system.has_bcfy_destination
     stmt = (
         pg_insert(Talkgroup)
         .values(
@@ -355,6 +365,7 @@ def upsert_talkgroup(
             last_seen_at=seen_at,
             call_count=1 if count else 0,
             transcribe=settings.transcribe_default,
+            export_bcfy_calls=calls_ok,
         )
         .on_conflict_do_update(
             constraint="uq_talkgroups_system_tgid",
@@ -377,6 +388,14 @@ def upsert_talkgroup(
     return session.get(Talkgroup, tg_id)
 
 
+def _filled(column: Any, excluded: str) -> Any:
+    """``excluded`` when this upsert fills an empty ``radios.alias``, else ``column``."""
+    return case(
+        (and_(Radio.alias.is_(None), text("excluded.alias IS NOT NULL")), text(excluded)),
+        else_=column,
+    )
+
+
 def upsert_radio(
     session: Session,
     system_id: int,
@@ -387,12 +406,20 @@ def upsert_radio(
     seen_at: datetime,
     count: bool = True,
     alias: str | None = None,
+    site_id: int | None = None,
+    tgid: int | None = None,
 ) -> int:
     """Create or touch one radio.
 
     ``alias`` is the recorder's own name for the unit — trunk-recorder puts one on every
     ``srcList`` entry (§1.7).  Like a talkgroup's, it is only ever *filled in*: the column
     is user-editable, so a recorder rename must not overwrite what somebody typed.
+
+    ``site_id`` / ``tgid`` are where and on what the radio was *heard* (a stored call):
+    they move ``last_site_id`` / ``last_tgid`` in this same statement, only when this
+    sighting is at least as new as ``last_seen_at`` (a spooled backlog must not walk them
+    back), and a ``None`` keeps what is there.  Only ingest of something the archive heard
+    passes them; an import never does (:mod:`app.services.sightings`).
     """
     stmt = (
         pg_insert(Radio)
@@ -402,17 +429,27 @@ def upsert_radio(
             wacn=wacn,
             home_system_id=home_system,
             alias=alias,
+            # A recorder-sent alias is the weakest claim on the name (app.services.alias).
+            alias_source="recorder" if alias else None,
+            alias_confidence="unknown" if alias else None,
+            alias_updated_at=seen_at if alias else None,
             first_seen_at=seen_at,
             last_seen_at=seen_at,
             call_count=1 if count else 0,
             # The recorder gives no hint whether a unit is a console, a portable or a
             # mobile, so ingest never guesses; the UI and the importer set it.
             kind="unknown",
+            last_site_id=site_id,
+            last_tgid=tgid,
         )
         .on_conflict_do_update(
             constraint="uq_radios_system_radio_wacn_home",
             set_={
                 "alias": func.coalesce(Radio.alias, text("excluded.alias")),
+                # Provenance moves only when this upsert is the one filling the alias.
+                "alias_source": _filled(Radio.alias_source, "excluded.alias_source"),
+                "alias_confidence": _filled(Radio.alias_confidence, "excluded.alias_confidence"),
+                "alias_updated_at": _filled(Radio.alias_updated_at, "excluded.alias_updated_at"),
                 "first_seen_at": func.least(
                     func.coalesce(Radio.first_seen_at, text("excluded.first_seen_at")),
                     text("excluded.first_seen_at"),
@@ -422,11 +459,24 @@ def upsert_radio(
                     text("excluded.last_seen_at"),
                 ),
                 "call_count": Radio.call_count + (1 if count else 0),
+                # P5: newest sighting wins; the CASE reads the row's old ``last_seen_at``.
+                "last_site_id": _newest("last_site_id"),
+                "last_tgid": _newest("last_tgid"),
             },
         )
         .returning(Radio.id)
     )
     return session.execute(stmt).scalar_one()
+
+
+def _newest(column: str) -> TextClause:
+    """``radios.<column>`` for :func:`upsert_radio`: the incoming value when the sighting is
+    not older than the stored ``last_seen_at`` and is not NULL, else the stored one.  Text
+    because both sides name the conflict row (``radios``) and ``excluded``."""
+    return text(
+        "CASE WHEN excluded.last_seen_at >= COALESCE(radios.last_seen_at, excluded.last_seen_at) "
+        f"THEN COALESCE(excluded.{column}, radios.{column}) ELSE radios.{column} END"
+    )
 
 
 def fill_radio_home(session: Session, radio_pk: int, wacn: int | None, home_system: int | None) -> bool:
@@ -525,6 +575,8 @@ def resolve_radio(
     seen_at: datetime,
     count: bool = True,
     alias: str | None = None,
+    site_id: int | None = None,
+    tgid: int | None = None,
 ) -> int:
     """The ``radios`` row for a sighting that may or may not be fully qualified.
 
@@ -565,6 +617,8 @@ def resolve_radio(
             seen_at=seen_at,
             count=count,
             alias=alias,
+            site_id=site_id,
+            tgid=tgid,
         )
 
     return upsert_radio(
@@ -576,6 +630,8 @@ def resolve_radio(
         seen_at=seen_at,
         count=count,
         alias=alias,
+        site_id=site_id,
+        tgid=tgid,
     )
 
 
@@ -644,6 +700,8 @@ def upsert_call_radios(
     primary_alias: str | None = None,
     target_radio_id: int | None = None,
     resolve_primary: bool = False,
+    site_id: int | None = None,
+    tgid: int | None = None,
 ) -> CallRadios:
     """Take every ``radios`` row this call touches, once, in ascending ``radio_id``.
 
@@ -656,6 +714,11 @@ def upsert_call_radios(
     ``resolve_primary`` is the push path's adopt-or-create :func:`resolve_radio` (the
     source-ID extension arrives beside a bare ``source``); the file path has no extension
     to disagree with and keeps the plain :func:`upsert_radio`.
+
+    ``site_id`` / ``tgid`` (the call's site and talkgroup number) become the last site and
+    talkgroup of every radio that *keyed up* on the call — the source and the ``srcList``
+    units — but not of a unit call's target, which did not transmit and may be on another
+    site.  Carried in the existing upserts: no statement is added.
     """
     radios = CallRadios()
     primary_radio_id = record.radio.radio_id if record.radio is not None else None
@@ -685,6 +748,8 @@ def upsert_call_radios(
                 seen_at=seen_at,
                 count=count,
                 alias=primary_alias,
+                site_id=site_id,
+                tgid=tgid,
             )
         else:
             radios.primary = upsert_radio(
@@ -696,6 +761,8 @@ def upsert_call_radios(
                 seen_at=seen_at,
                 count=count,
                 alias=primary_alias,
+                site_id=site_id,
+                tgid=tgid,
             )
 
     def _target() -> None:
@@ -722,6 +789,8 @@ def upsert_call_radios(
                 seen_at=record.started_at,
                 count=count,
                 alias=owner.tag,
+                site_id=site_id,
+                tgid=tgid,
             )
 
         return run
@@ -1313,6 +1382,8 @@ def _ingest_new(
         primary_wacn=record.radio.wacn if record.radio is not None else 0,
         primary_home=record.radio.home_system if record.radio is not None else 0,
         primary_alias=record.radio_alias,
+        site_id=site_id,
+        tgid=record.tgid if primary_tg is not None else None,
     )
     radio_pk = radios.primary
 

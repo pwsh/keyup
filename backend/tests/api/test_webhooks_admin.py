@@ -33,6 +33,7 @@ def test_it_reports_the_feature_as_off_by_default(client, session, read_token) -
     assert body["known_events"] == [
         "call.stored",
         "call.transcribed",
+        "call.paged",
         "link.created",
         "link.deleted",
     ]

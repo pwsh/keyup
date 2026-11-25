@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.stt.prompt import DEFAULT_PLACES, build_hotwords, build_prompt
+from app.stt.prompt import DEFAULT_PLACES, build_hotwords, build_prompt, split_terms
 
 TALKGROUPS = ["EC FIRE DISPATCH", "EC EMS OPS", "EC V-LAW 31+", "TRANSIT", "EC EVENT 1"]
 UNITS = ["Engine 1", "Medic 21", "EFD 2", "Ladder 3"]
@@ -111,3 +111,40 @@ def test_hotwords_respects_max_chars():
 def test_hotwords_dedupes():
     hotwords = build_hotwords(unit_aliases=["Engine 1", "engine 1"], places=[])
     assert hotwords == "Engine 1"
+
+
+# --------------------------------------------------------------------------------------
+# per-system settings (docs/STT.md, "Per-system prompts")
+# --------------------------------------------------------------------------------------
+
+
+def test_a_lead_replaces_the_public_safety_phrase():
+    prompt = build_prompt(system_name="Example Airband", lead="air traffic control radio", places=[])
+    assert prompt == "Example Airband air traffic control radio."
+
+
+def test_a_lead_without_a_system_name_is_capitalized_and_keeps_its_own_full_stop():
+    assert build_prompt(lead="aviation radio.", places=[]) == "Aviation radio."
+
+
+def test_a_blank_lead_is_the_default_phrase():
+    assert build_prompt(system_name="Example System", lead="  ") == build_prompt(
+        system_name="Example System"
+    )
+
+
+def test_the_talkgroup_section_label_can_be_changed():
+    prompt = build_prompt(talkgroup_aliases=["Approach", "Tower"], talkgroup_label="Vocabulary")
+    assert "Vocabulary: Approach, Tower." in prompt
+    assert "Talkgroups" not in prompt
+
+
+def test_split_terms_takes_commas_semicolons_and_newlines():
+    assert split_terms(" squawk, runway\nholding short ;altimeter,, \n") == [
+        "squawk",
+        "runway",
+        "holding short",
+        "altimeter",
+    ]
+    assert split_terms(None) == []
+    assert split_terms("") == []

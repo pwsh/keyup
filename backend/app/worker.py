@@ -35,7 +35,12 @@ them all down cleanly on SIGTERM:
    the health check that raises and clears ``system.health`` — a hot recorder silent, no
    new calls, transcription stalled, the database backup overdue (every minute;
    app/health.py) — and the hourly sweep of abandoned upload temp bodies in
-   ``uploads/.incoming``, and the fuzzy-search vocabulary every five minutes, rebuilt whole once a day.
+   ``uploads/.incoming``, and the fuzzy-search vocabulary every five minutes, rebuilt whole once a day,
+   and the on-air alias promotion every 15 minutes (dormant when ``alias_promote_enabled``
+   is off; app/services/alias_promotion.py).
+   and every fifteen minutes the radio sightings fold (where each radio was heard),
+   and nightly the radio inference suggestions (``CRON_RADIO_INFERENCE``;
+   app/services/radio_inference.py).
 
 ``--stt-only`` runs nothing but the transcription threads, which is how a backlog is
 burned down against a GPU box without touching the archive.
@@ -67,7 +72,7 @@ __all__ = ["Worker", "main"]
 LISTEN_TIMEOUT_S = 5.0
 
 #: events the alert evaluator understands; anything else on the bus is for the API
-ALERT_EVENTS = ("call.new", "call.transcribed")
+ALERT_EVENTS = ("call.new", "call.transcribed", "call.paged")
 
 #: How long a new call's transcription waits for its audio pass when audio processing is
 #: on (:data:`app.wake.AUDIO_FIRST`).  The audio worker rings the transcription bell the
@@ -119,6 +124,20 @@ EDGE_RECONCILE_MINUTES = 5
 #: a pass that finds nothing — every pass, until Record is turned off somewhere — is one
 #: probe of an empty partial index.
 AUDIO_DISCARD_INTERVAL_S = 60
+
+#: How often the on-air alias promotion folds the newly ingested calls' talker aliases into
+#: the radios' alias candidates and promotes the consensus (:mod:`app.services.alias_promotion`).
+#: Fixed: a radio's alias is not news that needs to land faster, and the knobs that decide
+#: *what* is promoted are the settings.
+ALIAS_PROMOTION_MINUTES = 15
+#: How often what arrived is folded into ``radio_sightings`` (alias-T7, P5).  Fixed: the
+#: rows are "where has this radio been heard", read by a person on a radio's page, and a
+#: quarter of an hour behind the archive is fresh enough for that.
+SIGHTINGS_INTERVAL_MINUTES = 15
+#: When the radio inference suggestions are refreshed (alias-T8, P4): once a night, off the
+#: retention and gap passes' minutes.  Suggestions wait for an admin anyway, and an import
+#: commit or a rule change refreshes the radios it touches straight away.
+CRON_RADIO_INFERENCE = "40 4 * * *"
 
 #: How many un-evaluated events may queue up between the LISTEN thread and the evaluator.
 #: Evaluating a rule set costs a query per call and a delivery per matching rule, and a
@@ -467,6 +486,60 @@ class Worker:
         finally:
             session.close()
 
+    # ---- alias-T7: radio sightings (P5) -------------------------------------------------
+
+    def run_sightings(self) -> None:
+        """Fold the calls and radio events that arrived since the last pass into ``radio_sightings``.
+
+        One rolling row per radio, source and site (:mod:`app.services.sighting_fold`); the
+        watermark is a ``settings`` row over the two tables' ids, moved in the same
+        transaction as the rows it folded.  History before the first pass is
+        ``keyup radios backfill-sightings``.
+        """
+        from app.services.sighting_fold import run_pass  # noqa: PLC0415
+
+        session = SessionLocal()
+        try:
+            report = run_pass(session)
+            session.commit()
+            if report.sightings:
+                log.info("radio sightings: %s", report.as_dict())
+        except Exception:  # noqa: BLE001 - a scheduler job must never die
+            log.exception("radio sightings pass failed")
+            session.rollback()
+        finally:
+            session.close()
+
+    # ---- end alias-T7 -------------------------------------------------------------------
+
+    # ---- alias-T8: radio inference suggestions (P4) ------------------------------------
+
+    def run_radio_inference(self) -> None:
+        """Refresh the agency / kind / home-system suggestions of radios with no agency.
+
+        Also re-reads every radio still carrying a suggestion, so one whose gap was filled
+        since (an operator set the agency) loses it.  Writes only the suggestion columns
+        (:mod:`app.services.radio_inference`); with no prefix rules and the county-prefix
+        convention off it evaluates and writes nothing.
+        """
+        from app.runtime_settings import effective_settings  # noqa: PLC0415
+        from app.services.radio_inference import run  # noqa: PLC0415
+
+        session = SessionLocal()
+        try:
+            # ``commit``: a chunk of radios per transaction, never the whole table's locks
+            result = run(session, effective_settings(session, base=self.settings), nightly=True, commit=True)
+            session.commit()
+            if result.changed:
+                log.info("radio inference: %s", result.as_dict())
+        except Exception:  # noqa: BLE001 - a scheduler job must never die
+            log.exception("radio inference pass failed")
+            session.rollback()
+        finally:
+            session.close()
+
+    # ---- end alias-T8 -------------------------------------------------------------------
+
     def run_reconcile(self) -> None:
         """The batch reconciliation pass (§5.1 step 4, docs/RECONCILIATION.md).
 
@@ -490,6 +563,38 @@ class Worker:
             session.commit()
         except Exception:  # noqa: BLE001 - a scheduler job must never die
             log.exception("reconciliation pass failed")
+            session.rollback()
+        finally:
+            session.close()
+
+    def run_alias_promotion(self) -> None:
+        """One on-air alias promotion pass (:mod:`app.services.alias_promotion`, P2).
+
+        Registered unconditionally and gated inside on ``alias_promote_enabled``, re-read on
+        every pass.  Folds the talker aliases of the calls ingested since its watermark (a
+        ``settings`` row) into ``radio_alias_candidates`` and makes each touched radio's
+        on-air consensus its alias — never over one an operator set.
+        """
+        from app.services.alias_promotion import run_incremental  # noqa: PLC0415
+
+        session = SessionLocal()
+        try:
+            settings = runtime_settings.effective_settings(session, base=self.settings)
+            report = run_incremental(session, settings)
+            session.commit()
+            if report.calls or report.promoted:
+                log.info(
+                    "alias promotion: %d call(s), %d radio(s) touched, %d promoted",
+                    report.calls,
+                    len(report.radios),
+                    report.promoted,
+                )
+            elif report.skipped == "initialised":
+                log.info(
+                    "alias promotion: watermark set; run `keyup radios promote-aliases` for history"
+                )
+        except Exception:  # noqa: BLE001 - a scheduler job must never die
+            log.exception("alias promotion failed")
             session.rollback()
         finally:
             session.close()
@@ -857,6 +962,25 @@ class Worker:
                 coalesce=True,
                 next_run_time=datetime.now(UTC),
             )
+            # ---- alias-T7: radio sightings (P5) -----------------------------------------
+            self.scheduler.add_job(
+                self.run_sightings,
+                "interval",
+                minutes=SIGHTINGS_INTERVAL_MINUTES,
+                id="radio_sightings",
+                max_instances=1,
+                coalesce=True,
+            )
+            # ---- end alias-T7 -----------------------------------------------------------
+            # ---- alias-T8: radio inference suggestions (P4) ---------------------------
+            self.scheduler.add_job(
+                self.run_radio_inference,
+                CronTrigger.from_crontab(CRON_RADIO_INFERENCE, timezone=self.settings.tz),
+                id="radio_inference",
+                max_instances=1,
+                coalesce=True,
+            )
+            # ---- end alias-T8 -----------------------------------------------------------
             if self.settings.reconcile_enabled:
                 self.scheduler.add_job(
                     self.run_reconcile,
@@ -866,6 +990,14 @@ class Worker:
                     max_instances=1,
                     coalesce=True,
                 )
+            self.scheduler.add_job(
+                self.run_alias_promotion,
+                "interval",
+                minutes=ALIAS_PROMOTION_MINUTES,
+                id="alias_promotion",
+                max_instances=1,
+                coalesce=True,
+            )
             self.scheduler.add_job(
                 self.run_arbiter,
                 "interval",
@@ -927,7 +1059,8 @@ class Worker:
                 f"'{self.settings.cron_gaps}' (all), channel audit every "
                 f"{self.settings.channel_audit_minutes} min, disk check every "
                 f"{DISK_WATCH_INTERVAL_MINUTES} min, health check every "
-                f"{HEALTH_INTERVAL_S} s, arbiter every "
+                f"{HEALTH_INTERVAL_S} s, alias promotion every "
+                f"{ALIAS_PROMOTION_MINUTES} min, arbiter every "
                 f"{ARBITER_INTERVAL_S} s, webhook delivery every "
                 f"{max(1, int(self.settings.webhook_poll_seconds or 5))} s"
                 + (

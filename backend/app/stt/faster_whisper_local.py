@@ -77,8 +77,11 @@ class FasterWhisperLocalBackend:
         concurrency: int = 1,
         priority: int = 10,
         beam_size: int = 5,
+        use_hotwords: bool = True,
     ) -> None:
         self.name = name
+        #: ``stt_backends.use_hotwords``; the router passes the row's value (off by default)
+        self.use_hotwords = bool(use_hotwords)
         self.model = model
         self.device = device
         self.compute_type = compute_type
@@ -114,7 +117,7 @@ class FasterWhisperLocalBackend:
                 str(decode_path),
                 language=options.language,
                 initial_prompt=options.prompt,
-                hotwords=options.hotwords or None,
+                hotwords=(options.hotwords or None) if self.use_hotwords else None,
                 vad_filter=options.vad,
                 word_timestamps=options.word_timestamps,
                 temperature=options.temperature,

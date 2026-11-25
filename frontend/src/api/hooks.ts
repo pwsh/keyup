@@ -21,6 +21,7 @@ import {
   apiPatch,
   apiPost,
   apiPostBlob,
+  apiPostForm,
   apiPut,
   apiUrl,
   type QueryParams,
@@ -75,6 +76,9 @@ import type {
   HttpsApplyResult,
   HttpsDnsTestResult,
   HttpsStatus,
+  ImportBatchDetail,
+  ImportBatchPage,
+  ImportFormat,
   ImportResult,
   IngestFile,
   IngestLag,
@@ -92,6 +96,10 @@ import type {
   PersonDetail,
   PersonInput,
   PersonPatch,
+  PrefixRule,
+  PrefixRuleIn,
+  PrefixRuleList,
+  PrefixRulePatch,
   Radio,
   RadioAffiliation,
   RadioAssignment,
@@ -100,6 +108,7 @@ import type {
   RadioDetail,
   RadioHistory,
   RadioPatch,
+  RadioSighting,
   RadioStat,
   Recorder,
   RecorderGap,
@@ -121,6 +130,7 @@ import type {
   SiteOccupancy,
   SitePatch,
   SiteProfile,
+  SiteRoamers,
   StatsOverview,
   SttBackend,
   SttBackendConfigInput,
@@ -129,6 +139,11 @@ import type {
   SttBackendStat,
   SttBackendsView,
   Suggestion,
+  SuggestionDecision,
+  SuggestionDecisionResult,
+  SuggestionField,
+  SuspectAliasReport,
+  SuspectRule,
   SyndicationFeed,
   SyndicationFeedInput,
   SyndicationFeedPatch,
@@ -146,6 +161,11 @@ import type {
   TalkgroupStat,
   TalkgroupStatsResponse,
   TimelinePoint,
+  TonePlanEntry,
+  TonePlanEntryInput,
+  ToneRematchResult,
+  ToneSuggestion,
+  ToneSuggestionAccept,
   TranscribeAccepted,
   Transcript,
   TranscriptionJob,
@@ -612,16 +632,25 @@ export interface RadiosParams {
   sort?: string;
   /** `transmitted` = keyed up; `seen` = present but silent; omit for all. */
   activity?: "transmitted" | "seen";
+  /** Where the alias came from (`none` = no recorded source); signed-in readers only. */
+  alias_source?: (NonNullable<Radio["alias_source"]> | "none")[];
+  /** Only radios the suspect-alias report flags with one of these rules; signed-in readers only. */
+  flag?: SuspectRule[];
+  /** Only radios carrying an inference suggestion for one of these fields (P4); signed-in only. */
+  suggested?: SuggestionField[];
+  /** Only this system's radios. */
+  system?: number;
   page?: number;
   page_size?: number;
 }
 
-export function useRadios(params: RadiosParams = {}) {
+export function useRadios(params: RadiosParams = {}, enabled = true) {
   return useQuery<Paginated<Radio>>({
     queryKey: [...KEYS.radios, "list", params as QueryParams],
     queryFn: ({ signal }) => apiGet<Paginated<Radio>>("/radios", toQueryParams(params), signal),
     placeholderData: keepPreviousData,
     staleTime: 300_000,
+    enabled,
   });
 }
 
@@ -641,6 +670,15 @@ export function useRadioAffiliations(id: number | null) {
   });
 }
 
+/** Where a radio was heard, newest first. Staff-only: pass `enabled` false for a guest (401). */
+export function useRadioSightings(id: number | null, enabled = true) {
+  return useQuery<RadioSighting[]>({
+    queryKey: [...KEYS.radios, id, "sightings"],
+    queryFn: ({ signal }) => apiGet<RadioSighting[]>(`/radios/${id}/sightings`, undefined, signal),
+    enabled: id !== null && enabled,
+  });
+}
+
 export function useRadioHistory(id: number | null) {
   return useQuery<RadioHistory>({
     queryKey: [...KEYS.radios, id, "history"],
@@ -654,6 +692,21 @@ export function useUpdateRadio() {
   return useMutation({
     mutationFn: ({ id, patch }: { id: number; patch: RadioPatch }) => apiPatch<Radio>(`/radios/${id}`, patch),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: KEYS.radios }),
+  });
+}
+
+/**
+ * Make one of a radio's proposed aliases its alias (`POST /radios/{id}/aliases/accept`): it
+ * is then `manual`, which no automated source replaces.
+ */
+export function useAcceptRadioAlias(radioId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (value: string) => apiPost<Radio>(`/radios/${radioId}/aliases/accept`, { value }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: KEYS.radios });
+      void queryClient.invalidateQueries({ queryKey: KEYS.calls });
+    },
   });
 }
 
@@ -849,11 +902,12 @@ export function useSystems(enabled = true) {
  */
 const SITES_STALE = 60_000;
 
-export function useSites() {
+export function useSites(enabled = true) {
   return useQuery<SiteInfo[]>({
     queryKey: ["sites"],
     queryFn: ({ signal }) => apiGet<SiteInfo[]>("/sites", undefined, signal),
     staleTime: SITES_STALE,
+    enabled,
   });
 }
 
@@ -979,6 +1033,16 @@ export function useSiteFrequencies(siteId: number | null) {
  * card shows the services column the list route already carries, and this is
  * what the chevron opens.
  */
+/** Radios heard at a site, by home system, over the last `days`. Staff-only, like the sightings. */
+export function useSiteRoamers(siteId: number | null, days: number, enabled = true) {
+  return useQuery<SiteRoamers>({
+    queryKey: ["sites", siteId, "roamers", days],
+    queryFn: ({ signal }) => apiGet<SiteRoamers>(`/sites/${siteId}/roamers`, { days }, signal),
+    enabled: siteId !== null && enabled,
+    staleTime: LIST_STALE,
+  });
+}
+
 export function useSiteProfile(siteId: number | null) {
   return useQuery<SiteProfile>({
     queryKey: ["sites", siteId, "profile"],
@@ -1085,6 +1149,174 @@ export function useVocabulary() {
     queryFn: ({ signal }) => apiGet<Vocabulary>("/directory/vocabulary", undefined, signal),
     staleTime: Number.POSITIVE_INFINITY,
   });
+}
+
+export interface SuspectAliasParams {
+  rule?: SuspectRule[];
+  system?: number;
+  page?: number;
+  page_size?: number;
+}
+
+/**
+ * The suspect-alias report (P8): per-rule counts and a page of flagged radios.
+ * Admin scope, computed on demand by the server, so it is not polled.
+ */
+export function useSuspectAliases(params: SuspectAliasParams = {}, enabled = true) {
+  return useQuery<SuspectAliasReport>({
+    queryKey: [...KEYS.admin, "suspect-aliases", params as QueryParams],
+    queryFn: ({ signal }) =>
+      apiGet<SuspectAliasReport>("/admin/radios/suspect-aliases", toQueryParams(params), signal),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    enabled,
+  });
+}
+
+/**
+ * The alias prefix rules with their live counts (P4, Admin → Radios). Admin scope; the
+ * server re-evaluates every radio on each rule change, so a mutation refreshes the counts.
+ */
+export function usePrefixRules(enabled = true) {
+  return useQuery<PrefixRuleList>({
+    queryKey: [...KEYS.admin, "prefix-rules"],
+    queryFn: ({ signal }) => apiGet<PrefixRuleList>("/admin/radios/prefix-rules", undefined, signal),
+    staleTime: 60_000,
+    enabled,
+  });
+}
+
+/** A rule change touches suggestions, so the radio lists are refreshed with the rules. */
+function useInferenceInvalidation() {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: [...KEYS.admin, "prefix-rules"] });
+    void queryClient.invalidateQueries({ queryKey: KEYS.radios });
+  };
+}
+
+export function useCreatePrefixRule() {
+  const refresh = useInferenceInvalidation();
+  return useMutation({
+    mutationFn: (rule: PrefixRuleIn) => apiPost<PrefixRule>("/admin/radios/prefix-rules", rule),
+    onSuccess: refresh,
+  });
+}
+
+export function useUpdatePrefixRule() {
+  const refresh = useInferenceInvalidation();
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: number; patch: PrefixRulePatch }) =>
+      apiPatch<PrefixRule>(`/admin/radios/prefix-rules/${id}`, patch),
+    onSuccess: refresh,
+  });
+}
+
+export function useDeletePrefixRule() {
+  const refresh = useInferenceInvalidation();
+  return useMutation({
+    mutationFn: (id: number) => apiDelete<void>(`/admin/radios/prefix-rules/${id}`),
+    onSuccess: refresh,
+  });
+}
+
+/**
+ * Accept or reject radio suggestions (P4): `accept` writes the suggested agency / kind /
+ * home system into the radio's own column; `reject` clears it for good. Admin scope.
+ */
+export function useDecideSuggestions(action: "accept" | "reject") {
+  const refresh = useInferenceInvalidation();
+  return useMutation({
+    mutationFn: (decision: SuggestionDecision) =>
+      apiPost<SuggestionDecisionResult>(`/admin/radios/suggestions/${action}`, decision),
+    onSuccess: refresh,
+  });
+}
+
+/* ------------------------------------------------- radio list import (P3) */
+
+const IMPORT_KEY = [...KEYS.admin, "radio-imports"] as const;
+
+/** The statuses that do not change on their own; anything else is still working. */
+export const SETTLED_IMPORT = new Set(["dry_run", "committed", "reverted"]);
+
+/**
+ * The radio list imports, newest first (Admin → Radios). Admin scope. A batch in a
+ * working state (a long commit or revert in progress) is polled until it settles.
+ */
+export function useImportBatches(enabled = true) {
+  return useQuery<ImportBatchPage>({
+    queryKey: [...IMPORT_KEY, "list"],
+    queryFn: ({ signal }) => apiGet<ImportBatchPage>("/admin/radios/import", { limit: 50 }, signal),
+    staleTime: 15_000,
+    enabled,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((batch) => !SETTLED_IMPORT.has(batch.status)) ? 3_000 : false,
+  });
+}
+
+/** One import with its report (the per-row table is the CSV). */
+export function useImportBatch(id: number | null) {
+  return useQuery<ImportBatchDetail>({
+    queryKey: [...IMPORT_KEY, id],
+    queryFn: ({ signal }) => apiGet<ImportBatchDetail>(`/admin/radios/import/${id}`, undefined, signal),
+    enabled: id !== null,
+    refetchInterval: (query) =>
+      query.state.data && !SETTLED_IMPORT.has(query.state.data.status) ? 3_000 : false,
+  });
+}
+
+export interface ImportUpload {
+  file: File;
+  format: ImportFormat;
+  /** List system name -> keyup system name, or `skip`. */
+  systemMap: Record<string, string>;
+  origin: string;
+}
+
+/** Upload a list and dry-run it: stores a `dry_run` batch, changes nothing else. */
+export function useDryRunImport() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ file, format, systemMap, origin }: ImportUpload) => {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("format", format);
+      form.append("system_map", JSON.stringify(systemMap));
+      form.append("origin", origin);
+      return apiPostForm<ImportBatchDetail>("/admin/radios/import", form);
+    },
+    onSuccess: (batch) => {
+      queryClient.setQueryData([...IMPORT_KEY, batch.id], batch);
+      void queryClient.invalidateQueries({ queryKey: [...IMPORT_KEY, "list"] });
+    },
+  });
+}
+
+/** Commit or revert a batch; both change radios, so the radio lists are refreshed too. */
+function useImportAction(action: "commit" | "revert") {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, force }: { id: number; force?: boolean }) =>
+      apiPost<ImportBatchDetail>(
+        `/admin/radios/import/${id}/${action}`,
+        undefined,
+        force ? { force: true } : undefined,
+      ),
+    onSuccess: (batch) => {
+      queryClient.setQueryData([...IMPORT_KEY, batch.id], batch);
+      void queryClient.invalidateQueries({ queryKey: IMPORT_KEY });
+      void queryClient.invalidateQueries({ queryKey: KEYS.radios });
+    },
+  });
+}
+
+export function useCommitImport() {
+  return useImportAction("commit");
+}
+
+export function useRevertImport() {
+  return useImportAction("revert");
 }
 
 /** The agency table with the counts a delete checks. Admin scope; the Agencies tab. */
@@ -2097,6 +2329,79 @@ export function useDeleteAlert() {
   });
 }
 
+/* -------------------------------------------------------------- tone plan */
+
+const TONE_PLAN_KEY = ["tone-plan"] as const;
+
+/**
+ * The tone plan (docs/TONE_PAGES.md). Readable by anybody who can read the archive — the
+ * labels are on every paged call — so the Calls filter rail can offer the entries too.
+ */
+export function useTonePlan(enabled = true) {
+  return useQuery<TonePlanEntry[]>({
+    queryKey: TONE_PLAN_KEY,
+    queryFn: ({ signal }) => apiGet<TonePlanEntry[]>("/tone-plan", undefined, signal),
+    staleTime: LIST_STALE,
+    enabled,
+  });
+}
+
+/** An edit changes which label a page carries, so the call lists are refreshed with the plan. */
+function useTonePlanInvalidation() {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: TONE_PLAN_KEY });
+    void queryClient.invalidateQueries({ queryKey: KEYS.calls });
+  };
+}
+
+export function useSaveToneEntry() {
+  const refresh = useTonePlanInvalidation();
+  return useMutation({
+    mutationFn: ({ id, entry }: { id?: number; entry: TonePlanEntryInput }) =>
+      id === undefined
+        ? apiPost<TonePlanEntry>("/tone-plan", entry)
+        : apiPatch<TonePlanEntry>(`/tone-plan/${id}`, entry),
+    onSuccess: refresh,
+  });
+}
+
+export function useDeleteToneEntry() {
+  const refresh = useTonePlanInvalidation();
+  return useMutation({
+    mutationFn: (id: number) => apiDelete<null>(`/tone-plan/${id}`),
+    onSuccess: refresh,
+  });
+}
+
+/** Unnamed pairs with the unit the transcripts name after them. Admin scope. */
+export function useToneSuggestions(params: { days?: number; min_count?: number } = {}, enabled = true) {
+  return useQuery<ToneSuggestion[]>({
+    queryKey: [...TONE_PLAN_KEY, "suggestions", params as QueryParams],
+    queryFn: ({ signal }) =>
+      apiGet<ToneSuggestion[]>("/tone-plan/suggestions", toQueryParams(params), signal),
+    staleTime: 60_000,
+    enabled,
+  });
+}
+
+export function useAcceptToneSuggestion() {
+  const refresh = useTonePlanInvalidation();
+  return useMutation({
+    mutationFn: (body: ToneSuggestionAccept) => apiPost<TonePlanEntry>("/tone-plan/suggestions/accept", body),
+    onSuccess: refresh,
+  });
+}
+
+/** Re-match the last `days` of toned calls against the plan, from their stored tones. */
+export function useRematchPages() {
+  const refresh = useTonePlanInvalidation();
+  return useMutation({
+    mutationFn: (days: number) => apiPost<ToneRematchResult>("/tone-plan/rematch", { days }),
+    onSuccess: refresh,
+  });
+}
+
 export function useNotifications() {
   return useQuery<Paginated<NotificationRecord>>({
     queryKey: ["notifications"],
@@ -2151,6 +2456,16 @@ export function useCurrentUser() {
     canWrite: query.data?.user != null,
     /** Admin-scoped actions (recorder edits, tokens, users) need this, not just canWrite. */
     isAdmin: (query.data?.scopes ?? []).includes("admin"),
+    /**
+     * What this reader is shown of the radios (`guest_radio_visibility`): `public` for
+     * anybody signed in. Unknown until `/auth/me` answers, and read as closed until then
+     * so a guest never sees a radio link flash up that would answer 401.
+     */
+    radioVisibility: query.data ? (query.data.radio_visibility ?? "public") : null,
+    /** The deployment's `guest_radio_visibility`, whoever is asking (the privacy page). */
+    guestRadioVisibility: query.data?.guest_radio_visibility ?? null,
+    /** The radio directory and the radio pages: browsable by this reader. */
+    radioDirectory: query.data != null && (query.data.radio_visibility ?? "public") === "public",
     isLoading: query.isLoading,
   };
 }

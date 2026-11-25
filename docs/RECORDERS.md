@@ -413,10 +413,12 @@ group call on the channel's own system label and (synthetic) talkgroup, with no 
 system this push creates** — so a system first seen from a conventional channel is `NBFM`,
 which is not trunked — and never fills in or changes the protocol of a system that already
 exists (a P25 system's label reused for a channel keeps its protocol). A name or ID3 frame
-that names a decoder still wins over the form. **Analog calls are never sent to a
-trunked-only exporter (Broadcastify Calls)**: the export gate refuses any call whose
-`raw_meta` says `mode`/`decoder` `nbfm`, whatever its system, as well as every call on a
-system that is not trunked (docs/EXPORTERS.md). The Broadcastify Feed and OpenMHz take them.
+that names a decoder still wins over the form (an AM airband channel sends `mode=am` and
+`decoder=AM` the same way). **Analog calls are never sent to the global Broadcastify Calls
+or OpenMHz account**: the export gate treats any call whose `raw_meta` says
+`mode`/`decoder` `nbfm` or `am`, whatever its system, and every call on a system that is not
+trunked, as conventional, and sends it only to a destination its own system carries
+(docs/EXPORTERS.md, "Per-system destinations"). The Broadcastify Feed takes them as is.
 
 ### Unit-to-unit calls
 

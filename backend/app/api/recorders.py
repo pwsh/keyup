@@ -83,6 +83,7 @@ from app.models import (
     Recorder,
     RecorderObservation,
     Site,
+    System,
     Talkgroup,
     Tuner,
 )
@@ -362,14 +363,25 @@ def broadcastify_desired(db: Session, settings: Any) -> DesiredBroadcastify | No
         return None
 
     talkgroups: list[int] | None = None
-    if gate.selection_mode(settings, BROADCASTIFY_SERVICE) != "all":
+    # The recorder only ever holds the global account.  A trunked system with a Calls
+    # account of its own is left to keyup's uploader, which sends it there; with one in
+    # the archive even `all` mode has to come down as a list of everybody else's tgids.
+    # (Conventional systems never reach this path: trunkd sends them nowhere itself.)
+    trunked_rows = gate.trunked_systems(db)
+    own = {
+        row.id
+        for row in trunked_rows
+        if gate.own_destination(row, BROADCASTIFY_SERVICE, settings)
+    }
+    mode = gate.selection_mode(settings, BROADCASTIFY_SERVICE)
+    if mode != "all" or own:
         flag = gate.export_flag_column(Talkgroup, BROADCASTIFY_SERVICE)
-        trunked = {row.id for row in gate.trunked_systems(db)}
+        trunked = {row.id for row in trunked_rows} - own
         wanted = gate.systems_for(settings, BROADCASTIFY_SERVICE)
         if wanted:
             trunked &= wanted
         statement = select(Talkgroup.tgid).where(Talkgroup.system_id.in_(sorted(trunked) or [0]))
-        if flag is not None:
+        if flag is not None and mode != "all":
             statement = statement.where(flag.is_(True))
         talkgroups = sorted({int(tgid) for tgid in db.scalars(statement)})
 
@@ -402,6 +414,58 @@ def broadcastify_desired(db: Session, settings: Any) -> DesiredBroadcastify | No
 SKIP_EXPORT_SERVICES = ("broadcastify", "broadcastify_feed", "openmhz")
 
 
+def _skip_flag_columns(settings: Any) -> list[Any] | None:
+    """The export-flag columns that still want a talkgroup, or ``None`` for "all of them".
+
+    Only a service that is switched on can put audio to use: a flag on a talkgroup for an
+    exporter nobody enabled keeps nothing.  Of those, a service in ``all`` mode selects
+    every talkgroup, so nothing is skippable while it is on — ``None``.
+    """
+    from app.exporters import gate  # noqa: PLC0415 - the exporters package imports httpx
+    from app.exporters.worker import enabled_for  # noqa: PLC0415 - same package, same reason
+
+    services = [service for service in SKIP_EXPORT_SERVICES if enabled_for(settings, service)]
+    if any(gate.selection_mode(settings, service) == "all" for service in services):
+        return None
+    return [
+        column
+        for column in (gate.export_flag_column(Talkgroup, service) for service in services)
+        if column is not None
+    ]
+
+
+def conventional_upload_unwanted(db: Session, settings: Any, system: str | None, tgid: int | None) -> bool:
+    """Should an upload on this **non-trunked** channel be acknowledged and dropped?
+
+    The same rule as :func:`skip_talkgroups_desired` — ``record`` off, ``transcribe`` off,
+    and no enabled export service selecting the channel — applied at the upload instead of
+    at the recorder.  The recorder's skip list cannot carry a conventional channel: it is
+    keyed by tgid alone, and a conventional channel's tgid is a number the recorder made up
+    per system, so the same one is a different channel on the next system over.  Here the
+    system is known, so the decision is made on the one talkgroup row the call would land on.
+
+    False for anything not already in the directory (a new channel defaults to recorded),
+    for a trunked system (its channels are the recorder's to skip), and whenever an export
+    service in ``all`` mode is on.
+    """
+    if not system or tgid is None:
+        return False
+    row = db.execute(select(System).where(System.name == system)).scalar_one_or_none()
+    if row is None or row.is_trunked:
+        return False
+    flags = _skip_flag_columns(settings)
+    if flags is None:
+        return False
+    found = db.execute(
+        select(Talkgroup.record, Talkgroup.transcribe, *flags).where(
+            Talkgroup.system_id == row.id, Talkgroup.tgid == tgid
+        )
+    ).first()
+    if found is None:
+        return False
+    return not found[0] and not found[1] and not any(bool(flag) for flag in found[2:])
+
+
 def skip_talkgroups_desired(db: Session, settings: Any) -> DesiredSkipTalkgroups | None:
     """The tgids a recorder need not upload at all, or ``None`` when there are none.
 
@@ -427,20 +491,9 @@ def skip_talkgroups_desired(db: Session, settings: Any) -> DesiredSkipTalkgroups
     trunked = {row.id for row in gate.trunked_systems(db)}
     if not trunked:
         return None
-
-    from app.exporters.worker import enabled_for  # noqa: PLC0415 - same package, same reason
-
-    # Only a service that is switched on can put audio to use: a flag on a talkgroup for
-    # an exporter nobody enabled keeps nothing.  Of those, a service in ``all`` mode
-    # selects every talkgroup, so nothing is skippable.  Asked once rather than per row.
-    services = [service for service in SKIP_EXPORT_SERVICES if enabled_for(settings, service)]
-    if any(gate.selection_mode(settings, service) == "all" for service in services):
+    flags = _skip_flag_columns(settings)
+    if flags is None:
         return None
-    flags = [
-        column
-        for column in (gate.export_flag_column(Talkgroup, service) for service in services)
-        if column is not None
-    ]
 
     statement = select(Talkgroup.tgid, Talkgroup.record, Talkgroup.transcribe, *flags).where(
         Talkgroup.system_id.in_(sorted(trunked))

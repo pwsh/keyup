@@ -121,6 +121,13 @@ export interface CallFilters {
   /** Only calls with a sustained tone of any kind — the wider set `alert` sits inside. */
   tone_detected: boolean;
   /**
+   * Only calls in which the tone plan named who was paged (docs/TONE_PAGES.md) — narrower
+   * than `alert`, which is any page-shaped tone, named or not.
+   */
+  paged: boolean;
+  /** Only calls where one of these tone-plan entries was paged (entry ids). */
+  paged_entry: number[];
+  /**
    * Hide the metadata-only rows — encrypted calls and anything aged past retention have
    * no recording to play. On by default, because they are noise in a list you scan to
    * listen; turning it off widens to the whole archive. Sent as `has_audio` to the API.
@@ -169,6 +176,8 @@ export function defaultFilters(preset: DatePreset = DEFAULT_PRESET): CallFilters
     encrypted: false,
     alert: false,
     tone_detected: false,
+    paged: false,
+    paged_entry: [],
     audio_only: true,
     min_duration: DURATION_MIN,
     max_duration: DURATION_MAX,
@@ -225,6 +234,8 @@ export function parseFilters(sp: URLSearchParams, defaults: CallFilters = defaul
     encrypted: sp.get("encrypted") === "true" || sp.get("encrypted") === "1",
     alert: sp.get("alert") === "true" || sp.get("alert") === "1",
     tone_detected: sp.get("tone_detected") === "true" || sp.get("tone_detected") === "1",
+    paged: sp.get("paged") === "true" || sp.get("paged") === "1",
+    paged_entry: numbers(sp.getAll("paged_entry")),
     // Default on; `audio=all` in the URL is the only way to turn it off, so a plain
     // /calls link is audio-only and the toggle round-trips.
     audio_only: sp.get("audio") !== "all",
@@ -289,6 +300,8 @@ export function serializeFilters(
   if (filters.encrypted) sp.set("encrypted", "true");
   if (filters.alert) sp.set("alert", "true");
   if (filters.tone_detected) sp.set("tone_detected", "true");
+  if (filters.paged) sp.set("paged", "true");
+  appendAll("paged_entry", filters.paged_entry);
   if (!filters.audio_only) sp.set("audio", "all");
   if (filters.min_duration !== base.min_duration) sp.set("min_duration", String(filters.min_duration));
   if (filters.max_duration !== base.max_duration) sp.set("max_duration", String(filters.max_duration));
@@ -382,6 +395,12 @@ export function toApiParams(
     ...(filters.alert ? { alert: true } : {}),
     // `alert` already implies a tone, so the narrower filter is not sent alongside it.
     ...(filters.tone_detected && !filters.alert ? { tone_detected: true } : {}),
+    // Naming entries already implies a recognised page, so `paged` is not sent beside them.
+    ...(filters.paged_entry.length
+      ? { paged_entry: filters.paged_entry }
+      : filters.paged
+        ? { paged: true }
+        : {}),
     ...(filters.audio_only ? { has_audio: true } : {}),
     ...(filters.min_duration > DURATION_MIN ? { min_duration: filters.min_duration } : {}),
     ...(filters.max_duration < DURATION_MAX ? { max_duration: filters.max_duration } : {}),
@@ -461,6 +480,7 @@ export function activeFilterCount(filters: CallFilters, defaults: CallFilters = 
   if (filters.encrypted) count += 1;
   if (filters.alert) count += 1;
   if (filters.tone_detected) count += 1;
+  if (filters.paged || filters.paged_entry.length) count += 1;
   if (filters.min_duration > base.min_duration || filters.max_duration < base.max_duration) count += 1;
   if (filters.transcript_status.length) count += 1;
   if (filters.quality.length) count += 1;

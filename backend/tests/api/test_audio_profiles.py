@@ -36,7 +36,7 @@ AIRCRAFT = [
 
 @pytest.fixture
 def builtins(session):  # noqa: ANN001, ANN201
-    """The three shipped profiles, as a fresh database has them."""
+    """The four shipped profiles, as a fresh database has them."""
     from app.seed import seed_audio_profiles
 
     seed_audio_profiles(session)
@@ -71,7 +71,7 @@ def test_the_step_catalog_is_readable_and_complete(client, read_token) -> None: 
 
 def test_the_builtins_are_listed_with_their_rendered_chains(client, builtins, read_token) -> None:  # noqa: ANN001, ARG001
     rows = client.get("/api/admin/audio/profiles", headers=auth(read_token)).json()
-    assert [row["name"] for row in rows] == ["Aircraft cabin", "Default", "Speech band-pass"]
+    assert [row["name"] for row in rows] == ["Aircraft cabin", "AM airband", "Default", "Speech band-pass"]
     assert all(row["builtin"] for row in rows)
     aircraft = next(row for row in rows if row["name"] == "Aircraft cabin")
     assert aircraft["rendered"] == (
@@ -86,7 +86,7 @@ def test_seeding_twice_adds_nothing(session, builtins) -> None:  # noqa: ANN001,
     from app.seed import seed_audio_profiles
 
     assert seed_audio_profiles(session) == 0
-    assert len(list(session.scalars(select(AudioProfile)))) == 3
+    assert len(list(session.scalars(select(AudioProfile)))) == 4
 
 
 # --------------------------------------------------------------------------------------
@@ -506,3 +506,109 @@ def test_a_stored_chain_that_will_not_render_falls_back_to_the_global_chain(  # 
     session.commit()
 
     assert profile_for(session, call) == (None, None)
+
+
+# --------------------------------------------------------------------------------------
+# a system's default profile, and apply by talkgroup row
+# --------------------------------------------------------------------------------------
+
+
+def test_a_systems_default_profile_is_used_when_the_talkgroup_names_none(  # noqa: ANN001
+    session, archive, builtins
+) -> None:  # noqa: ARG001
+    from app.audioproc.jobs import profile_for
+    from app.models import AudioProfile, Call, System, Talkgroup
+
+    call = session.get(Call, archive.call_ids[0])
+    system = session.get(System, call.system_id)
+    airband = session.scalar(select(AudioProfile).where(AudioProfile.name == "AM airband"))
+    aircraft = session.scalar(select(AudioProfile).where(AudioProfile.name == "Aircraft cabin"))
+    system.default_audio_profile_id = airband.id
+    session.commit()
+
+    stages, name = profile_for(session, call)
+    assert name == "AM airband"
+    assert stages[:2] == ["highpass=f=300", "lowpass=f=3000"]
+
+    # the talkgroup's own profile wins
+    session.get(Talkgroup, call.talkgroup_id).audio_profile_id = aircraft.id
+    session.commit()
+    assert profile_for(session, call)[1] == "Aircraft cabin"
+
+
+def _second_system_twin(session, call):  # noqa: ANN001, ANN202
+    """A call on another system carrying the same tgid — the case that used to leak."""
+    from datetime import timedelta
+
+    from app.models import Call, System, Talkgroup
+
+    other = System(name="Example Conventional", protocol="NBFM")
+    session.add(other)
+    session.flush()
+    tgid = call.talkgroup_ids[0]
+    twin_tg = Talkgroup(system_id=other.id, tgid=tgid, alias="SAME NUMBER")
+    session.add(twin_tg)
+    session.flush()
+    twin = Call(
+        system_id=other.id,
+        talkgroup_id=twin_tg.id,
+        talkgroup_ids=[tgid],
+        recorded_at=call.recorded_at,
+        started_at=call.started_at + timedelta(seconds=1),
+        started_local=call.started_local,
+        ended_at=call.ended_at,
+        duration_s=call.duration_s,
+        file_path=f"{call.file_path}.twin.mp3",
+        file_name="twin.mp3",
+        audio_state="present",
+    )
+    session.add(twin)
+    session.commit()
+    return twin
+
+
+def test_apply_requeues_only_calls_on_the_assigned_talkgroup_row(  # noqa: ANN001
+    client, session, archive, builtins, admin_token
+) -> None:  # noqa: ARG001
+    """A tgid is not unique across systems: applying to one row must not touch the other's calls."""
+    from app.models import AudioJob, Call, Talkgroup
+
+    call = session.get(Call, archive.transcribed_id)
+    twin = _second_system_twin(session, call)
+    session.query(AudioJob).delete()
+    session.commit()
+    talkgroup = session.get(Talkgroup, call.talkgroup_id)
+    aircraft = profile_named(client, admin_token, "Aircraft cabin")
+
+    response = client.post(
+        f"/api/admin/audio/profiles/{aircraft['id']}/apply",
+        json={"talkgroup_ids": [talkgroup.id], "hours": 24 * 365},
+        headers=auth(admin_token),
+    )
+    assert response.status_code == 200, response.text
+    queued = {job.call_id for job in session.scalars(select(AudioJob))}
+    assert call.id in queued
+    assert twin.id not in queued
+
+
+def test_apply_sweeps_the_systems_that_default_to_the_profile(  # noqa: ANN001
+    client, session, archive, builtins, admin_token
+) -> None:  # noqa: ARG001
+    from app.models import AudioJob, Call, System
+
+    call = session.get(Call, archive.transcribed_id)
+    twin = _second_system_twin(session, call)
+    session.query(AudioJob).delete()
+    airband = profile_named(client, admin_token, "AM airband")
+    session.get(System, twin.system_id).default_audio_profile_id = airband["id"]
+    session.commit()
+
+    response = client.post(
+        f"/api/admin/audio/profiles/{airband['id']}/apply",
+        json={"all_with_profile": True, "hours": 24 * 365},
+        headers=auth(admin_token),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["talkgroups"] == 1
+    queued = {job.call_id for job in session.scalars(select(AudioJob))}
+    assert queued == {twin.id}

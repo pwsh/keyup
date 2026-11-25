@@ -23,7 +23,8 @@ from sqlalchemy.orm import Session
 from app import activity
 from app.api.radio_events import event_rows
 from app.api.uploads import read_import_payload
-from app.auth import AdminPrincipal, OptionalPrincipal, WritePrincipal
+from app.auth import AdminPrincipal, OptionalPrincipal, RequiredPrincipal, WritePrincipal
+from app.config import get_settings
 from app.db import get_session
 from app.ingest.playlist_import import import_file
 from app.models import (
@@ -35,6 +36,7 @@ from app.models import (
     Patch,
     Radio,
     RadioAffiliation,
+    RadioAliasCandidate,
     RadioEvent,
     Site,
     SiteFrequency,
@@ -42,8 +44,12 @@ from app.models import (
     Talkgroup,
 )
 from app.refile import site_blockers
+from app.runtime_settings import effective_settings
 from app.schemas import (
     AgencyOut,
+    AliasAcceptIn,
+    AliasCandidateOut,
+    AliasSourceName,
     ConversationOut,
     ConversationThread,
     HourCount,
@@ -79,12 +85,15 @@ from app.schemas import (
     TopRadio,
     VocabularyOut,
 )
-from app.services import bulk, site_profile
+from app.services import bulk, site_profile, suspect_aliases
 from app.services import calls as call_service
 from app.services import roster as roster_service
 from app.services import sites as site_service
 from app.services import systems as system_service
+from app.services.alias import apply_alias
+from app.services.alias import clean as clean_alias
 from app.services.calls import like_contains
+from app.services.visibility import RADIO_DIRECTORY, guest_radio_out, session_viewer_policy
 from app.vocabulary import vocabulary
 
 router = APIRouter(tags=["directory"])
@@ -356,12 +365,14 @@ def export_talkgroups(db: DbSession, principal: OptionalPrincipal) -> PlainTextR
     )
 
 
-def _run_import(db: Session, raw: bytes, suffix: str, system: str | None) -> ImportResult:
+def _run_import(
+    db: Session, raw: bytes, suffix: str, system: str | None, by: str | None = None
+) -> ImportResult:
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
         handle.write(raw)
         temp = Path(handle.name)
     try:
-        summary = import_file(db, temp, system=system)
+        summary = import_file(db, temp, system=system, by=by)
         db.commit()
     except ValueError as exc:
         db.rollback()
@@ -369,13 +380,15 @@ def _run_import(db: Session, raw: bytes, suffix: str, system: str | None) -> Imp
     finally:
         temp.unlink(missing_ok=True)
     return ImportResult(
-        created=summary.talkgroups_created + summary.radios_created,
+        created=summary.talkgroups_created,
         updated=summary.talkgroups_updated + summary.radios_updated,
         skipped=summary.skipped_non_apco25,
         source=summary.source,
         aliases=summary.aliases,
         skipped_service_tags=summary.skipped_service_tags,
         skipped_agency_codes=summary.skipped_agency_codes,
+        kept_manual=summary.radios_kept_manual,
+        radios_not_heard=summary.radios_not_heard,
     )
 
 
@@ -387,8 +400,11 @@ def _run_import(db: Session, raw: bytes, suffix: str, system: str | None) -> Imp
         "Reads an sdrtrunk `default.xml` (`<alias name group color><id type=\"talkgroup\" value/></alias>`) "
         "or a CSV and writes aliases, groups, categories, RadioReference service tags, agency codes "
         "and colors onto `talkgroups` "
-        "and `radios`. Unlike ingest, the importer **overwrites** aliases: importing a playlist is an "
-        "explicit act, and the playlist is the recorder operator's own naming. Send the file as "
+        "and `radios`. Unlike ingest, the importer **overwrites** talkgroup aliases: importing a playlist "
+        "is an explicit act, and the playlist is the recorder operator's own naming. A radio's alias is "
+        "replaced only when the alias rule allows (docs/TALKGROUPS.md): never one an operator set by hand "
+        "(counted in `kept_manual`) or the radio's own on-air alias. A radio this archive has never "
+        "heard is never created: it is counted in `radios_not_heard` and skipped. Send the file as "
         "multipart `file=@default.xml` or a JSON body `{\"content\": \"…\", \"format\": \"xml\"}`."
     ),
 )
@@ -400,14 +416,20 @@ async def import_talkgroups(
     system: Annotated[str | None, Query(description="System name (default: the only one)")] = None,
 ) -> ImportResult:
     raw, suffix = await read_import_payload(request, file)
-    return _run_import(db, raw, suffix, system)
+    return _run_import(db, raw, suffix, system, by=principal.label)
 
 
 @router.post(
     "/radios/import",
     response_model=ImportResult,
     summary="Import radio aliases from a playlist or CSV",
-    description="The same importer as `/talkgroups/import`; radio ids in the playlist become `radios` rows.",
+    description=(
+        "The same importer as `/talkgroups/import`; radio ids in the playlist name existing `radios` rows. "
+        "A radio id this archive has never heard is never created: it is counted in `radios_not_heard` "
+        "and skipped. "
+        "A radio alias set by hand is never replaced (`kept_manual`); the playlist's name is kept as a "
+        "candidate on the radio's page."
+    ),
 )
 async def import_radios(
     request: Request,
@@ -417,7 +439,7 @@ async def import_radios(
     system: Annotated[str | None, Query(description="System name (default: the only one)")] = None,
 ) -> ImportResult:
     raw, suffix = await read_import_payload(request, file)
-    return _run_import(db, raw, suffix, system)
+    return _run_import(db, raw, suffix, system, by=principal.label)
 
 
 @router.post(
@@ -602,7 +624,8 @@ def talkgroup_stats(
             .order_by(day_expr)
         )
     ]
-    top = [
+    # The busiest radios by name are the radio directory in another shape (P6).
+    top = [] if session_viewer_policy(principal, db) else [
         TopRadio(radio_id=rid, label=label or str(rid), count=int(c))
         for rid, label, c in db.execute(
             select(
@@ -636,6 +659,7 @@ def talkgroup_stats(
 
 @router.get(
     "/radios",
+    dependencies=RADIO_DIRECTORY,
     response_model=Page[RadioOut],
     summary="List radios and units",
     description="`q` matches the alias, the unit id or the radio id. Sorted by traffic by default.",
@@ -649,11 +673,32 @@ def list_radios(
     agency: Annotated[list[str] | None, Query(description="Agency code; repeat for OR")] = None,
     kind: Annotated[list[str] | None, Query(description="console/portable/mobile/unknown")] = None,
     has_unit: Annotated[bool | None, Query(description="Only radios with (or without) a unit id")] = None,
+    alias_source: Annotated[
+        list[AliasSourceName | Literal["none"]] | None,
+        Query(
+            description="Where the alias came from; repeat for OR. `none` = no recorded source "
+            "(no alias, or one stored before provenance existed). Signed-in readers only."
+        ),
+    ] = None,
     activity: Annotated[
         Literal["all", "transmitted", "seen"] | None,
         Query(
             description="`transmitted` = has keyed up (call_count > 0); `seen` = present on the "
             "control channel but silent (call_count == 0); default/`all` = both"
+        ),
+    ] = None,
+    flag: Annotated[
+        list[suspect_aliases.SuspectRule] | None,
+        Query(
+            description="Only radios the suspect-alias report flags with this rule; repeat for "
+            "OR (`GET /api/admin/radios/suspect-aliases`). Signed-in readers only."
+        ),
+    ] = None,
+    suggested: Annotated[
+        list[Literal["agency", "kind", "home_system"]] | None,
+        Query(
+            description="Only radios carrying an inference suggestion for this field (P4, not yet "
+            "accepted); repeat for OR. Signed-in readers only."
         ),
     ] = None,
     sort: Annotated[
@@ -680,6 +725,32 @@ def list_radios(
         conds.append(Radio.kind.in_([k.lower() for k in kind]))
     if has_unit is not None:
         conds.append(Radio.unit_id.isnot(None) if has_unit else Radio.unit_id.is_(None))
+    if alias_source:
+        # Provenance is staff-only (app.services.visibility), so filtering by it is too:
+        # the matching ids alone would say where each alias came from.
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Sign in to filter radios by alias source")
+        named = [value for value in alias_source if value != "none"]
+        either = [Radio.alias_source.in_(named)] if named else []
+        if "none" in alias_source:
+            either.append(Radio.alias_source.is_(None))
+        conds.append(or_(*either))
+    if flag:
+        # The report reads provenance and on-air candidates, both staff-only.
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Sign in to filter radios by suspect-alias rule")
+        flagged = suspect_aliases.evaluate(db, effective_settings(db, base=get_settings()), system_id=system)
+        conds.append(suspect_aliases.ids_any(flagged.matching(flag)))
+    if suggested:
+        # Suggestions are staff-only (app.services.visibility), so filtering by them is too.
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Sign in to filter radios by suggestion")
+        columns_ = {
+            "agency": Radio.agency_suggested,
+            "kind": Radio.kind_suggested,
+            "home_system": Radio.home_system_suggested,
+        }
+        conds.append(or_(*(columns_[name].isnot(None) for name in dict.fromkeys(suggested))))
     if activity == "transmitted":
         conds.append(Radio.call_count > 0)
     elif activity == "seen":
@@ -711,16 +782,21 @@ def list_radios(
     # list renders up to 500 radios and the assignment lookup is the only thing on it that
     # is not already on the ``radios`` row (§3.1).
     items = [RadioOut.model_validate(r) for r in rows]
-    # The roster is closed to guests, so its link on a radio is too.
+    # The roster is closed to guests, so its link on a radio is too; so is an alias's
+    # provenance.
     if principal is not None:
         identities = roster_service.current_identities(db, [item.id for item in items])
         for item in items:
             item.current_unit, item.current_person = identities.get(item.id, (None, None))
+    else:
+        items = [guest_radio_out(item) for item in items]
     response.headers["X-Total-Count"] = str(total)
     return Page[RadioOut](items=items, total=total, page=page, page_size=page_size)
 
 
-@router.get("/radios/{radio_id}", response_model=RadioDetail, summary="One radio")
+@router.get(
+    "/radios/{radio_id}", dependencies=RADIO_DIRECTORY, response_model=RadioDetail, summary="One radio"
+)
 def get_radio(radio_id: int, db: DbSession, principal: OptionalPrincipal) -> RadioDetail:
     row = db.get(Radio, radio_id)
     if row is None:
@@ -755,9 +831,11 @@ def get_radio(radio_id: int, db: DbSession, principal: OptionalPrincipal) -> Rad
         if principal is not None
         else (None, None)
     )
+    # Every alias a source proposed, newest sighting first — staff-only, like the roster.
+    candidates = _alias_candidates(db, radio_id) if principal is not None else []
     out = RadioOut.model_validate(row)
     out.current_unit, out.current_person = unit_ref, person_ref
-    return RadioDetail(
+    detail = RadioDetail(
         **out.model_dump(),
         system_name=system.name if system else None,
         agency_name=agency.name if agency else None,
@@ -772,7 +850,9 @@ def get_radio(radio_id: int, db: DbSession, principal: OptionalPrincipal) -> Rad
         ),
         events=event_rows(db, events),
         event_count=event_count,
+        alias_candidates=candidates,
     )
+    return detail if principal is not None else guest_radio_out(detail)
 
 
 def _presence_affiliations(db: Session, radio_id: int) -> list[RadioPresenceAffiliation]:
@@ -822,8 +902,70 @@ def patch_radio(radio_id: int, body: RadioPatch, db: DbSession, principal: Write
     fields = body.model_dump(exclude_unset=True)
     if fields.get("agency_code") and db.get(Agency, fields["agency_code"]) is None:
         raise HTTPException(status_code=422, detail=f"unknown agency code {fields['agency_code']!r}")
+    if "alias" in fields:
+        # An operator's alias outranks every automated source and is never replaced by one;
+        # ``null`` clears it and its source, so automation may fill it again.  A form that
+        # sends the alias back unchanged is not "typing it in": that would quietly turn an
+        # imported alias into a locked one (accepting a candidate is the explicit way).
+        alias = fields.pop("alias")
+        if clean_alias(alias) != row.alias:
+            apply_alias(db, row, alias, source="manual", by=principal.label)
     for key, value in fields.items():
         setattr(row, key, value)
+    db.commit()
+    return RadioOut.model_validate(row)
+
+
+def _alias_candidates(db: Session, radio_id: int) -> list[AliasCandidateOut]:
+    return [
+        AliasCandidateOut.model_validate(c)
+        for c in db.scalars(
+            select(RadioAliasCandidate)
+            .where(RadioAliasCandidate.radio_pk == radio_id)
+            .order_by(RadioAliasCandidate.last_seen_at.desc().nullslast(), RadioAliasCandidate.id)
+        )
+    ]
+
+
+@router.get(
+    "/radios/{radio_id}/aliases",
+    response_model=list[AliasCandidateOut],
+    summary="Every alias proposed for a radio",
+    description=(
+        "One row per source and value — an operator's entry, the radio's own on-air alias, an "
+        "imported list, a recorder playlist, a recorder — newest sighting first, whether or not it "
+        "is the alias the radio carries. Signed-in readers only."
+    ),
+)
+def radio_aliases(radio_id: int, db: DbSession, principal: RequiredPrincipal) -> list[AliasCandidateOut]:
+    if db.get(Radio, radio_id) is None:
+        raise HTTPException(status_code=404, detail=f"no radio {radio_id}")
+    return _alias_candidates(db, radio_id)
+
+
+@router.post(
+    "/radios/{radio_id}/aliases/accept",
+    response_model=RadioOut,
+    summary="Use one of a radio's proposed aliases",
+    description=(
+        "Makes `value` — one of the radio's candidates (`GET /radios/{id}/aliases`) — its alias, "
+        "as if typed in: source `manual`, so no automated source replaces it afterwards."
+    ),
+)
+def accept_radio_alias(
+    radio_id: int, body: AliasAcceptIn, db: DbSession, principal: WritePrincipal
+) -> RadioOut:
+    row = db.get(Radio, radio_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"no radio {radio_id}")
+    known = db.scalar(
+        select(func.count())
+        .select_from(RadioAliasCandidate)
+        .where(RadioAliasCandidate.radio_pk == radio_id, RadioAliasCandidate.value == body.value)
+    )
+    if not known:
+        raise HTTPException(status_code=422, detail=f"{body.value!r} is not an alias proposed for this radio")
+    apply_alias(db, row, body.value, source="manual", by=principal.label)
     db.commit()
     return RadioOut.model_validate(row)
 
@@ -859,6 +1001,7 @@ def bulk_patch_radios(body: RadioBulkPatch, db: DbSession, principal: WritePrinc
 
 @router.get(
     "/radios/{radio_id}/affiliations",
+    dependencies=RADIO_DIRECTORY,
     response_model=list[RadioAffiliationOut],
     summary="Talkgroups this radio has been heard on",
     description="The rolling affiliation view ingest maintains — the unit's channel history.",
@@ -899,6 +1042,7 @@ def radio_affiliations(radio_id: int, db: DbSession) -> list[RadioAffiliationOut
 
 @router.get(
     "/radios/{radio_id}/history",
+    dependencies=RADIO_DIRECTORY,
     response_model=RadioHistoryOut,
     summary="Activity of one radio",
     description="A 24-hour sparkline, the hours of the day it is heard, and which channels it uses.",
@@ -963,7 +1107,12 @@ def list_systems(db: DbSession) -> list[SystemOut]:
         "are ours to choose; `wacn`, `system_id`, `nac` and `protocol` are what the control "
         "channel announced about itself and are filled from what the recorder heard. "
         "`systems.name` is unique across the archive, so a clash is a 409 naming the system "
-        "that already has it."
+        "that already has it.\n\n"
+        "The export destinations (`bcfy_api_key`, `bcfy_system_id`, `openmhz_short_name`, "
+        "`openmhz_api_key`) are a system's own Broadcastify Calls account and OpenMHz system "
+        "(docs/EXPORTERS.md, \"Per-system destinations\") and need an admin. The two keys "
+        "are write-only: an empty string keeps the stored key, `null` clears it, and the "
+        "response says only whether one is set."
     ),
 )
 def patch_system(
@@ -973,6 +1122,18 @@ def patch_system(
     if row is None:
         raise HTTPException(status_code=404, detail=f"no system {system_id}")
     fields = body.model_dump(exclude_unset=True)
+    if "stt_global_vocabulary" in fields and fields["stt_global_vocabulary"] is None:
+        raise HTTPException(status_code=422, detail="stt_global_vocabulary must be true or false")
+    for key in ("stt_prompt_lead", "stt_vocabulary", "stt_hotwords"):
+        # Blank is "not set": a system whose lead is an empty string must read as one with
+        # none, or the worker would build it a prompt of its own for nothing.
+        if key in fields:
+            fields[key] = (fields[key] or "").strip() or None
+    _check_audio_profile(db, {"audio_profile_id": fields.get("default_audio_profile_id")})
+    destination = {key: fields.pop(key) for key in DESTINATION_FIELDS if key in fields}
+    if destination and not principal.is_admin:
+        # The same bar the global export credentials have (PUT /admin/settings).
+        raise HTTPException(status_code=403, detail="export destinations need an admin")
     name = fields.get("name")
     if name is not None and name != row.name:
         # Caught here rather than left to the unique index: the message names the system
@@ -985,9 +1146,27 @@ def patch_system(
             )
     for key, value in fields.items():
         setattr(row, key, value)
+    for key, value in destination.items():
+        text = (value or "").strip()
+        if key in DESTINATION_SECRETS and value is not None and not text:
+            continue  # a blank secret on save keeps the one already stored
+        setattr(row, key, text or None)
+    if destination:
+        # Whether Calls could publish this system may just have changed; a ticked Calls
+        # flag it can no longer act on is held false, as every directory write does.
+        db.flush()
+        system_service.hold_calls_flag(
+            db, list(db.scalars(select(Talkgroup).where(Talkgroup.system_id == row.id)))
+        )
     db.commit()
     db.refresh(row)
     return system_service.system_out(db, row)
+
+
+#: ``SystemPatch`` keys that are a system's own export destination — admin only.
+DESTINATION_FIELDS = ("bcfy_api_key", "bcfy_system_id", "openmhz_short_name", "openmhz_api_key")
+#: …and the two of them that are secrets: write-only, and a blank value keeps the stored one.
+DESTINATION_SECRETS = frozenset({"bcfy_api_key", "openmhz_api_key"})
 
 
 @router.delete(
@@ -1261,6 +1440,7 @@ def delete_site(site_id: int, db: DbSession, principal: AdminPrincipal) -> Respo
         message=f"Deleted site {label}",
         meta={"site_id": site_id, "system_id": row.system_id, "by": principal.label},
     )
+    site_service.forget_site_sightings(db, site_id)
     db.execute(delete(Site).where(Site.id == site_id))
     db.commit()
     site_service.forget_call_counts()
@@ -1462,7 +1642,12 @@ def get_conversation(
 
     page = call_service.list_calls(
         db,
-        CallFilters(conversation=(conversation_id,), sort="started_at", guest_view=principal is None),
+        CallFilters(
+            conversation=(conversation_id,),
+            sort="started_at",
+            guest_view=principal is None,
+            guest_radio=session_viewer_policy(principal, db),
+        ),
         PageParams(page=1, page_size=500),
     )
     return ConversationThread(

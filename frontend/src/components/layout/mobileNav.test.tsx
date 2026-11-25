@@ -13,6 +13,8 @@ const header = () => screen.getByRole("banner");
 const auth = vi.hoisted(() => ({
   user: null as { id: number; username: string; is_admin: boolean } | null,
   logout: vi.fn(),
+  // The deployment's guest_radio_visibility is `public` unless a test says otherwise.
+  radioDirectory: true,
 }));
 
 vi.mock("../../api/hooks", async (importOriginal) => ({
@@ -21,6 +23,7 @@ vi.mock("../../api/hooks", async (importOriginal) => ({
     user: auth.user,
     canWrite: auth.user !== null,
     isAdmin: auth.user?.is_admin === true,
+    radioDirectory: auth.user !== null || auth.radioDirectory,
     isLoading: false,
   }),
   useLogout: () => ({ mutate: auth.logout }),
@@ -33,6 +36,7 @@ function signIn(username = "dispatch", is_admin = true) {
 beforeEach(() => {
   auth.user = null;
   auth.logout.mockReset();
+  auth.radioDirectory = true;
 });
 
 /**
@@ -159,6 +163,16 @@ describe("the pages a guest is not shown", () => {
     for (const path of ["/calls", "/live", "/search", "/talkgroups", "/radios", "/stats", "/help"]) {
       expect(hrefs, path).toContain(path);
     }
+  });
+
+  it("leaves the radio directory out while guests may not browse it", async () => {
+    auth.radioDirectory = false;
+    const user = userEvent.setup();
+    renderWithProviders(<AppLayout>{null}</AppLayout>, "/calls");
+    await user.click(within(bar()).getByRole("button", { name: "More pages" }));
+    const hrefs = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+    expect(hrefs).not.toContain("/radios");
+    expect(hrefs).toContain("/talkgroups");
   });
 
   it("lists all four again once somebody signs in", async () => {

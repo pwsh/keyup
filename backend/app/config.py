@@ -174,6 +174,40 @@ class Settings(BaseSettings):
     #: channels are only flagged ``shared`` and their ``agency_code`` is left as it is.
     #: Also a runtime setting (Admin → Settings → Directory).
     shared_agency_code: str = ""
+    #: On-air alias promotion (app/services/alias_promotion.py, docs/TALKGROUPS.md): the
+    #: worker folds every call's decoded talker alias into the radio's alias candidates every
+    #: 15 minutes and makes the on-air consensus the radio's alias — never over one an
+    #: operator set.  A value is promoted when it is at least ``min_sightings`` of the radio's
+    #: talker sightings seen in the last ``window_days`` and at least ``min_share`` of them.
+    #: All four are also runtime settings (Admin → Settings → Directory).
+    alias_promote_enabled: bool = True
+    alias_promote_window_days: int = 90
+    alias_promote_min_sightings: int = 3
+    alias_promote_min_share: float = 0.8
+    #: The suspect-alias report (app/services/suspect_aliases.py, Admin → Radios): an alias
+    #: carried by more than ``shared_alias_min`` different radio ids in one system is
+    #: flagged ``shared_alias`` (a console or position name, not a radio's), and one
+    #: containing any of the comma-separated ``test_keywords`` is flagged ``test_keyword``.
+    #: Report only — nothing is changed.  Both are also runtime settings.
+    suspect_shared_alias_min: int = 10
+    suspect_test_keywords: str = "TEST"
+    #: Tone pages (app/services/pages.py, docs/TONE_PAGES.md).  ``page_test_windows`` is
+    #: when the weekly pager test runs, local time (``TZ``): comma-separated
+    #: ``<day> HH:MM-HH:MM`` (``sun 09:50-10:20``), blank for none — a page inside one is
+    #: marked a test.  ``page_test_pattern`` is a case-insensitive regex; a transcript that
+    #: matches it marks the call's pages a test after the fact.  ``page_twin_window_s`` is
+    #: how close two channels' copies of one page must start to be linked.  All three are
+    #: runtime settings (Pages).
+    page_test_windows: str = "sun 09:50-10:20"
+    page_test_pattern: str = r"pager test"
+    page_twin_window_s: float = 5.0
+    #: The county-prefix convention (P4, app/services/radio_inference.py): where a
+    #: seven-digit radio id starts with its home P25 system's number (``52xxxxx`` is system
+    #: 52), the inference *suggests* that home system for a radio filed without one, and the
+    #: suspect-alias report flags an alias whose own county prefix differs.  A local
+    #: numbering plan, so off by default.  Both are also runtime settings (Directory).
+    radio_id_county_prefix_enabled: bool = False
+    radio_id_county_prefix_digits: int = 2
     #: the agency CSV ``keyup seed-agencies`` loads (code,name,short_name,kind).  Blank: no
     #: seed, and the compose ``migrate`` step's ``--if-configured`` run does nothing.  The
     #: format is ``examples/agencies.example.csv``.
@@ -437,6 +471,12 @@ class Settings(BaseSettings):
     #: its user selected — and they exist whether or not that user ever transmitted
     #: (docs/RADIO_EVENTS.md, "retention and privacy").
     radio_events_keep_days: int = 90
+    #: how long a radio's *heard* sightings (``radio_sightings`` rows from calls and radio
+    #: events: site, talkgroup, first/last heard, count) are kept after it was last heard
+    #: there (0 = for ever).  Rows an import reported are not on this clock; they leave
+    #: with their batch.  A year by default: the rows are one per radio and site, so the
+    #: cost is small, and "where has this radio been heard" is the question they answer.
+    radio_sightings_keep_days: int = 365
     #: how long ``activity_events`` rows (the operational activity log) are kept.  The
     #: nightly retention pass prunes older rows so the table stays bounded (0 = for ever).
     activity_retention_days: int = 30
@@ -665,6 +705,10 @@ class Settings(BaseSettings):
     #: service's system id — that is ``broadcastify_system_id`` / ``openmhz_short_name``.
     export_broadcastify_systems: str = ""
     export_openmhz_systems: str = ""
+    #: The live **Feed**'s own system list.  Blank (the default) follows
+    #: ``export_broadcastify_systems``, which is what the Feed always did; ``all`` is every
+    #: system, conventional ones included.
+    export_broadcastify_feed_systems: str = ""
 
     #: How many times one call is retried against one service before it is parked as
     #: ``failed`` in ``call_exports`` and never retried automatically again.
@@ -839,6 +883,26 @@ class Settings(BaseSettings):
     #: somebody else's proxy would be a hole rather than a feature.
     edge_admin_url: str = "http://edge:2019"
 
+    @field_validator("guest_radio_visibility", mode="before")
+    @classmethod
+    def _guest_radio_enum(cls, value: object) -> object:
+        """``ON_AIR_ONLY`` / ``on-air-only`` in an env file mean the same as ``on_air_only``."""
+        if isinstance(value, str):
+            return value.strip().lower().replace("-", "_") or "on_air_only"
+        return value
+
+    @field_validator("guest_alias_sources", mode="before")
+    @classmethod
+    def _guest_alias_sources(cls, value: object) -> object:
+        """A list or a comma-separated string, canonicalised; only ``talker``/``manual`` count."""
+        if isinstance(value, str):
+            parts = {part.strip().lower() for part in value.replace(";", ",").split(",")}
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            parts = {str(part).strip().lower() for part in value}
+        else:
+            return value
+        return "talker,manual" if "manual" in parts else "talker"
+
     @field_validator("tls_acme_ca", mode="before")
     @classmethod
     def _acme_ca_enum(cls, value: object) -> str:
@@ -868,6 +932,20 @@ class Settings(BaseSettings):
     #: ``auth_idle_hours`` slides and is re-read on every request.
     auth_session_days: int = 14
     auth_idle_hours: int = 12
+    #: What an anonymous reader is shown of the radios (``app.services.visibility``):
+    #: ``public`` — everything, the radio directory included; ``on_air_only`` — the call's
+    #: own on-air talker alias, the talker's radio id and the roster's callsign and
+    #: personnel names for it, but no directory and no alias that was typed in, imported
+    #: or configured on a recorder; ``hidden`` — no radio identity or roster name on a
+    #: guest's call view at all.  Signed-in readers always see
+    #: everything.  Also a runtime setting (group "Access"); this is its seed.
+    guest_radio_visibility: Literal["public", "on_air_only", "hidden"] = "on_air_only"
+    #: Which *stored* radio-alias sources (``radios.alias_source``) a guest is shown under
+    #: ``on_air_only`` (``app.services.visibility.guest_alias``): ``talker`` — the radio's
+    #: own on-air alias, always included — or ``talker,manual`` to add the aliases an
+    #: operator typed in.  ``import``, ``playlist`` and ``recorder`` are never guest-visible
+    #: and are dropped if listed.  Also a runtime setting (group "Access"); this is its seed.
+    guest_alias_sources: Literal["talker", "talker,manual"] = "talker"
     auth_cookie_secure: str = "auto"
     #: how many reverse proxies sit in front of this process.  0 (the default) ignores
     #: ``X-Forwarded-For``/``X-Real-IP`` entirely and treats the peer as the client; 1 trusts

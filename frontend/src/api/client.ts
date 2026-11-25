@@ -23,13 +23,19 @@ export class ApiError extends Error {
   readonly status: number;
   readonly detail: string;
   readonly url: string;
+  /**
+   * The parsed JSON error body, for the few refusals that say more than `detail`: the
+   * radio import's `409` carries `duplicate_of` or `drift` beside it.
+   */
+  readonly body?: unknown;
 
-  constructor(message: string, status: number, url: string, detail?: string) {
+  constructor(message: string, status: number, url: string, detail?: string, body?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.url = url;
     this.detail = detail ?? message;
+    this.body = body;
   }
 }
 
@@ -249,14 +255,16 @@ export interface ApiResponse<T> {
 
 async function readError(res: Response, url: string): Promise<ApiError> {
   let detail = res.statusText;
+  let parsed: unknown;
   try {
     const body = (await res.json()) as { detail?: unknown };
+    parsed = body;
     if (typeof body.detail === "string") detail = body.detail;
     else if (body.detail) detail = JSON.stringify(body.detail);
   } catch {
     /* non-JSON error body: keep the status text */
   }
-  return new ApiError(`${res.status} ${res.statusText}`, res.status, url, detail);
+  return new ApiError(`${res.status} ${res.statusText}`, res.status, url, detail, parsed);
 }
 
 /**
@@ -347,6 +355,35 @@ export async function apiGetRaw<T>(
 
 export async function apiPost<T>(path: string, body?: unknown, params?: QueryParams): Promise<T> {
   return (await request<T>("POST", path, params, body ?? {})).data;
+}
+
+/**
+ * A multipart POST: a file upload with its form fields (the radio list import). The same
+ * credentials, CSRF header and error handling as `request`; the browser sets the
+ * multipart `Content-Type` with its boundary, so none is given here. In mock mode the
+ * `FormData` itself is the handler's body.
+ */
+export async function apiPostForm<T>(path: string, form: FormData, params?: QueryParams): Promise<T> {
+  if (isMockMode()) return (await mockRequest<T>("POST", path, params, form)).data;
+  const url = apiUrl(path, params);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...REQUESTED_WITH },
+      body: form,
+    });
+  } catch (cause) {
+    throw new ApiError(
+      "Network error — is the API running?",
+      0,
+      url,
+      cause instanceof Error ? cause.message : String(cause),
+    );
+  }
+  if (!res.ok) throw await readError(res, url);
+  return (await res.json()) as T;
 }
 
 /** A response that is a file rather than a document — the bytes, and the headers with them. */

@@ -7,6 +7,7 @@ import { renderWithProviders } from "./test/render";
 const auth = vi.hoisted(() => ({
   user: null as { id: number; username: string; is_admin: boolean } | null,
   loading: false,
+  radioDirectory: true,
 }));
 
 vi.mock("./api/hooks", async (importOriginal) => ({
@@ -16,12 +17,17 @@ vi.mock("./api/hooks", async (importOriginal) => ({
     canWrite: auth.user !== null,
     isAdmin: auth.user?.is_admin === true,
     isLoading: auth.loading,
+    // `public` for anybody signed in; for a guest, the deployment's guest_radio_visibility.
+    radioDirectory: auth.user !== null || auth.radioDirectory,
+    radioVisibility: auth.user !== null || auth.radioDirectory ? "public" : "on_air_only",
+    guestRadioVisibility: auth.radioDirectory ? "public" : "on_air_only",
   }),
 }));
 
 beforeEach(() => {
   auth.user = null;
   auth.loading = false;
+  auth.radioDirectory = true;
 });
 
 /**
@@ -58,5 +64,41 @@ describe("the guarded routes", () => {
   it("leaves the public pages public", async () => {
     renderWithProviders(<App />, "/talkgroups");
     expect(await screen.findByRole("heading", { name: "Talkgroups" })).toBeInTheDocument();
+  });
+});
+
+/**
+ * `guest_radio_visibility` other than `public` keeps the radio directory from a guest: the
+ * API answers 401, so the SPA hides the way in and sends a guest who arrives anyway to
+ * sign in rather than rendering a page of errors.
+ */
+describe("the radio pages", () => {
+  for (const path of ["/radios", "/radios/1"]) {
+    it(`sends a guest from ${path} to sign in while the directory is closed to guests`, async () => {
+      auth.radioDirectory = false;
+      renderWithProviders(<App />, path);
+      expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+      expect(useSignInStore.getState().redirectTo).toBe(path);
+    });
+  }
+
+  it("hides the Radios navigation from that guest", async () => {
+    auth.radioDirectory = false;
+    renderWithProviders(<App />, "/talkgroups");
+    expect(await screen.findByRole("heading", { name: "Talkgroups" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^Radios$/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the directory open to a guest while it is public", async () => {
+    renderWithProviders(<App />, "/radios");
+    expect(await screen.findByRole("heading", { name: "Radios" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /Radios/ }).length).toBeGreaterThan(0);
+  });
+
+  it("keeps it open to a signed-in reader whatever guests are shown", async () => {
+    auth.radioDirectory = false;
+    auth.user = { id: 1, username: "dispatch", is_admin: false };
+    renderWithProviders(<App />, "/radios");
+    expect(await screen.findByRole("heading", { name: "Radios" })).toBeInTheDocument();
   });
 });

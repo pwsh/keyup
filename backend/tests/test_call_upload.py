@@ -743,6 +743,65 @@ def test_fill_protocol_false_holds_when_the_upsert_fills_a_wacn(session) -> None
     assert (system.protocol, system.wacn) == (None, 101010)
 
 
+def _conventional_channel(session, *, protocol: str = "NBFM", record: bool, transcribe: bool):  # noqa: ANN001, ANN202
+    """``Example County EMS`` / tgid 1 already in the directory with the given toggles."""
+    from app.models import System
+
+    system = System(name="Example County EMS", protocol=protocol)
+    session.add(system)
+    session.flush()
+    session.add(
+        Talkgroup(system_id=system.id, tgid=1, alias="EXAMPLE EMS F-2", record=record, transcribe=transcribe)
+    )
+    session.commit()
+    return system
+
+
+def test_a_conventional_channel_nobody_wants_is_acknowledged_and_not_stored(  # noqa: ANN001
+    client, session, token, upload_settings
+) -> None:
+    """``record`` and ``transcribe`` off on a non-trunked system: the push is answered as
+    imported, so the recorder does not retry it, and nothing is kept (docs/TALKGROUPS.md).
+
+    The recorder's ``skip_talkgroups`` cannot carry this: it is keyed by tgid alone, and a
+    conventional channel's synthetic tgid collides across systems.
+    """
+    from app.models import ActivityEvent
+
+    _conventional_channel(session, record=False, transcribe=False)
+
+    response = _post_nbfm(client, "Example County EMS")
+
+    assert response.status_code == 200
+    assert response.text == OK
+    assert session.scalars(select(Call)).all() == []
+    assert session.scalars(select(TranscriptionJob)).all() == []
+    # no recording left behind anywhere under the audio root
+    assert [p for p in Path(upload_settings.audio_root).rglob("*") if p.is_file()] == []
+    kinds = [row.kind for row in session.scalars(select(ActivityEvent))]
+    assert "call.not_recorded" in kinds
+
+
+def test_a_conventional_channel_still_transcribed_is_stored(client, session, token) -> None:  # noqa: ANN001
+    """Record off alone keeps today's behaviour: stored, transcribed, audio discarded later."""
+    _conventional_channel(session, record=False, transcribe=True)
+
+    assert _post_nbfm(client, "Example County EMS").text == OK
+
+    call = session.scalars(select(Call)).one()
+    assert call.audio_policy == "discard"
+
+
+def test_a_trunked_channel_with_both_toggles_off_is_still_stored(client, session, token) -> None:  # noqa: ANN001
+    """A trunked system's channel is the recorder's to skip (``skip_talkgroups``); an
+    upload that arrives anyway keeps its metadata, as before."""
+    _conventional_channel(session, protocol="P25 Phase 1", record=False, transcribe=False)
+
+    assert _post_nbfm(client, "Example County EMS").text == OK
+
+    assert session.scalars(select(Call)).one().audio_policy == "discard"
+
+
 def test_a_trunkd_p25_push_is_unchanged(client, session, token) -> None:  # noqa: ANN001
     """No ``decoder`` field (every P25 push trunkd has ever sent): nothing new happens."""
     from app.models import System

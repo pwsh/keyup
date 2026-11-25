@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useAudioProfiles, useUpdateTalkgroup } from "../../api/hooks";
+import { useAudioProfiles, useSystems, useUpdateTalkgroup } from "../../api/hooks";
 import {
   RR_SERVICE_TAGS,
   TALKGROUP_CATEGORIES,
@@ -18,7 +18,7 @@ import { Field, inputClass, TextArea, TextInput } from "../ui/Field";
 import { Select } from "../ui/Select";
 import { Switch } from "../ui/Switch";
 import { AgencySelect } from "./AgencySelect";
-import { NOT_TRUNKED_TIP, useTrunkedSystemIds } from "./trunked";
+import { NOT_TRUNKED_TIP, useCallsSystemIds } from "./trunked";
 
 /**
  * The "no service tag" entry's value. Not the empty string, which a Radix select
@@ -44,7 +44,8 @@ export function EditTalkgroupDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const update = useUpdateTalkgroup();
-  const trunkedSystems = useTrunkedSystemIds();
+  const trunkedSystems = useCallsSystemIds();
+  const systems = useSystems();
   const profiles = useAudioProfiles(open);
   const [draft, setDraft] = useState<Talkgroup | null>(talkgroup);
   useEffect(() => {
@@ -52,9 +53,13 @@ export function EditTalkgroupDialog({
   }, [talkgroup]);
 
   if (!draft) return null;
-  // Broadcastify Calls takes trunked systems only; on anything else the box is shown
-  // fixed off with the reason rather than offered and then quietly refused.
+  // Broadcastify Calls takes trunked systems, and conventional ones with a Calls account of
+  // their own; on anything else the box is shown fixed off with the reason rather than
+  // offered and then quietly refused.
   const trunked = trunkedSystems.has(draft.system_id);
+  // A conventional channel is filed on Calls under a frequency-slot id rather than its
+  // number, so the field is offered there and only there.
+  const conventional = (systems.data ?? []).some((row) => row.id === draft.system_id && !row.is_trunked);
   const set = <K extends keyof Talkgroup>(key: K, value: Talkgroup[K]) =>
     setDraft((previous) => (previous ? { ...previous, [key]: value } : previous));
 
@@ -99,6 +104,7 @@ export function EditTalkgroupDialog({
                     export_broadcastify: draft.export_broadcastify,
                     export_bcfy_calls: draft.export_bcfy_calls,
                     export_openmhz: draft.export_openmhz,
+                    ...(conventional ? { bcfy_slot: draft.bcfy_slot?.trim() || null } : {}),
                     notes: draft.notes,
                   },
                 },
@@ -304,6 +310,19 @@ export function EditTalkgroupDialog({
             tip={HELP["talkgroups.table.exportOpenmhz"]}
           />
         </div>
+
+        {conventional ? (
+          <Field label="Broadcastify slot" help="talkgroups.edit.bcfySlot">
+            {(id) => (
+              <TextInput
+                id={id}
+                value={draft.bcfy_slot ?? ""}
+                placeholder="not set"
+                onChange={(event) => set("bcfy_slot", event.target.value)}
+              />
+            )}
+          </Field>
+        ) : null}
 
         <Field label="Notes" help="talkgroups.edit.notes" className="sm:col-span-2 lg:col-span-3">
           {(id) => (

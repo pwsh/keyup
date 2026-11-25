@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<playlist version="4" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <alias name="UNIT_A1" list="ALPHA" group="Law" color="-16776961">
+    <id xsi:type="radio" value="1000001" protocol="APCO25"/>
+    <id xsi:type="talkgroup" value="1101" protocol="APCO25"/>
+  </alias>
+  <alias name="UNIT_A2" list="ALPHA">
+    <id xsi:type="radio" value="1000002" protocol="APCO25"/>
+    <id xsi:type="radio" value="55" protocol="DMR"/>
+  </alias>
+</playlist>

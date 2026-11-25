@@ -549,3 +549,13 @@ def test_timeouts_with_no_recent_success_are_an_outage(tmp_path):
         router._stats[x.name].last_success_mono = served_others_long_ago
     with pytest.raises(NoBackendAvailableError):
         router.transcribe(tmp_path / "a.mp3")
+
+
+def test_build_backends_carries_use_hotwords_to_every_kind_that_sends_them():
+    """Hotwords reach a backend only when its row opts in; the row's default is off."""
+    rows = [
+        {"name": "on", "base_url": "http://h:8000", "model": "m", "use_hotwords": True},
+        {"name": "off", "base_url": "http://h:8000", "model": "m"},
+    ]
+    on, off = build_backends(rows)
+    assert (on.use_hotwords, off.use_hotwords) == (True, False)

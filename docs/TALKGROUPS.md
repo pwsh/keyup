@@ -323,6 +323,14 @@ bulk-edit drawer, and neither is visible to a guest.
 | off | off | yes | Ingested and exported, then the audio file is deleted. Never transcribed. |
 | off | off | no | The recorder is told to stop uploading the channel at all (`skip_talkgroups` in its desired state). A recorder on an older build that uploads it anyway has the metadata stored and the audio deleted on the next pass. |
 
+On a **conventional** (not trunked) system the last row is carried out by Keyup itself: the
+recorder's `skip_talkgroups` list is keyed by tgid alone, and a conventional channel's tgid is
+a number the recorder assigns inside one system, so the same number is a different channel on
+the next. Instead the upload is answered `Call imported successfully.`, so the recorder does
+not spool and retry it, and nothing is stored: no call, no recording, no transcription job.
+The activity log records it as `call.not_recorded`. A channel Keyup has never seen is always
+stored, because a new talkgroup starts with Record on.
+
 "An export service selects the channel" means Broadcastify Feed, Broadcastify Calls or OpenMHz
 would publish it under its current `talkgroup_mode` — and in `all` mode, the shipped mode, every
 channel is selected, so nothing is ever skipped at the recorder until an operator narrows a
@@ -335,3 +343,176 @@ transcript to finish, for any queued upload to leave the ledger, and for a two-m
 after ingest so export discovery has had its say. A discarded call reads `audio_state:
 "discarded"` — beside `purged`, which is retention expiring a recording that *was* kept — and
 plays nothing, exactly as an encrypted call does.
+
+---
+
+## Radio aliases from a playlist
+
+(A radio alias list from somewhere else, such as an outside monitor's radio database, is a
+different path: it is dry-run, reviewed, committed and revertible. See docs/RADIO_IMPORT.md.)
+
+A playlist (`keyup playlist import`, `POST /api/talkgroups/import`, `POST /api/radios/import`)
+also names radios: sdrtrunk's `<id xsi:type="radio">` entries. Talkgroup aliases are
+overwritten as described above; a **radio's** alias is not simply overwritten any more. Every
+radio alias records where it came from (`alias_source`), and one rule
+(`backend/app/services/alias.py`) decides which source wins:
+
+| Rank | Source | Meaning |
+| --- | --- | --- |
+| 3 | `manual` | Typed in on the Radios page or the radio's page, or a candidate accepted with **Use this**. |
+| 2 | `talker` | The radio's own on-air talker alias. |
+| 1 | `import`, `playlist` | A radio list, or a recorder playlist imported here. |
+| 0 | `recorder` | The name a recorder sent with a call (ingest only fills an empty alias). Aliases stored before provenance existed count as this. |
+
+- An alias set by hand is **never** replaced by a playlist (or by any other automated source).
+  The import result counts these as `kept_manual` (CLI: `radios_kept_manual`).
+- A higher rank replaces a lower one; a lower rank never does.
+- Between `import` and `playlist` the newer one wins, unless one value is a longer form of the
+  other, in which case the longer one is kept.
+- A seven-character alias that may have been cut short (a list format known to truncate) is
+  replaced by a longer value that starts with it, whatever the source — except over `manual`.
+- A playlist entry with an empty name no longer clears a radio's alias.
+- A playlist **never creates a radio**. A radio id this archive has never heard on the system
+  is reported and skipped: the import result counts the distinct ids as `radios_not_heard`
+  (CLI and API alike), and `created` counts talkgroups only. This is the same rule the radio
+  list import keeps (docs/RADIO_IMPORT.md, "Never creates radios"): the radios table is the
+  list of radios actually heard here. A talkgroup the playlist names is still created when it
+  has never been heard, so the directory is filled in ahead of the traffic.
+
+Nothing a source proposes is lost: every value is kept as a **candidate** on the radio's page
+(the Alias card, `GET /api/radios/{id}/aliases`), where an operator can make one the radio's alias
+with **Use this** (`POST /api/radios/{id}/aliases/accept`). Clearing the alias by hand clears its
+source too, so the automated sources may fill it again. Each change is logged in the activity
+feed as `radio.alias_changed`.
+
+Alias provenance and candidates are for signed-in readers only. Under
+`guest_radio_visibility=on_air_only` (the default) and `hidden`, a guest is never shown an alias
+that came from an import, a playlist or a recorder; under `on_air_only` the setting
+`guest_alias_sources` (default `talker`; `talker,manual` adds hand-set aliases) decides which
+stored aliases a guest may see. `public` shows guests the directory as signed-in readers see it,
+provenance excepted (docs/OPERATIONS.md §8).
+
+## On-air aliases become radio aliases
+
+trunkd decodes the talker alias each radio sends with a transmission, and keyup stores it on the
+call. The worker turns those into radio aliases (`backend/app/services/alias_promotion.py`):
+
+- Every 15 minutes it adds the talker aliases of the calls ingested since its last pass to each
+  radio's alias candidates (`source=talker`, with a sighting count and the first and last time
+  heard). A transmission reconciled as a duplicate of another counts once.
+- For each radio it touched, it looks at the talker values heard in the last
+  `alias_promote_window_days` (90). The most-heard value becomes the radio's alias when it was
+  heard at least `alias_promote_min_sightings` times (3) **and** is at least
+  `alias_promote_min_share` (0.8) of what the radio sent. A radio that keys up under several
+  names (a console, a shared position) reaches neither, keeps its alias, and its page shows the
+  competing values.
+- The promotion goes through the same rule as every other source (rank 2 above): a hand-set
+  alias is never replaced, an imported or recorder alias is, a seven-character import is
+  extended by the full name, and a talker value that is only a shorter start of the radio's
+  current talker alias stays a candidate. When the radio is reprogrammed and the consensus
+  moves to a new name, the alias follows.
+- "Heard in the last 90 days" is decided per value, not per call: each candidate keeps one
+  lifetime sighting count, and a value takes part in the vote with **all** of its sightings
+  as long as it was last heard inside the window. So after a radio is reprogrammed, the old
+  name can outvote the new one (or hold the new one below the share) until the old name's last
+  sighting falls out of the window, which can take up to `alias_promote_window_days`. A
+  shorter window makes a rename take effect sooner; accepting the new value on the radio's
+  page (it becomes a hand-set alias) takes effect at once.
+- Values that are only digits (`466`), or that carry `?`, `~` or `*` (characters the decoder
+  could not read), are kept as candidates but never promoted.
+- A winning value is also held back (verdict `cut_off` or `shared` in the summary) when it
+  names a position or a cut-off prefix rather than one unit:
+  - **cut off**: it ends in `_`, `-`, `.`, `/` or a space (`82_SCSO_`), or it is eight
+    characters that begin a longer value some radio sends (`92_Conso` against `92_Console1`);
+  - **shared**: another radio already has it as its alias, or another radio sends it at least
+    `alias_promote_min_sightings` times in the window. One unit stored in several address
+    forms (plain and fully qualified `WACN.SYS.ID`) counts as one radio, not several.
+
+All four knobs are in **Admin → Settings → Directory** ("On-air aliases"); turning
+`alias_promote_enabled` off stops the pass, and it catches up from where it stopped when it is
+turned on again (at most a day of calls per pass).
+
+The worker counts only what is ingested after its first pass. History is a one-off backfill:
+
+```sh
+keyup radios promote-aliases --since 2025-09-01 [--until 2026-11-01] [--step-days 7] [--dry-run]
+```
+
+It reads `calls` a window at a time by start time (read-only on `calls`), commits each window,
+promotes at the end, and prints a summary: calls read, candidate pairs (and how many are not
+names), radios touched, the consensus verdicts and what each promotion did. It counts only the
+calls the worker has not (everything ingested up to the worker's watermark, which it sets first
+when the worker has not run yet), and it remembers each range it walked: a second run over an
+overlapping range is refused, because sightings would be counted twice (`--force` overrides).
+`--dry-run` writes nothing. Without `--since` it walks the consensus window.
+
+## Suspect aliases
+
+**Admin → Radios** lists, per rule, how many radios have an alias worth a second look; each
+count opens the Radios page filtered to those radios (`/radios?flag=<rule>`), where they are
+fixed the usual way. The report is computed on demand over the whole directory and changes
+nothing (`backend/app/services/suspect_aliases.py`).
+
+| Rule | Flags a radio when |
+| --- | --- |
+| `head7` | its alias may be cut at seven characters: the confidence says `head7`, or it is seven characters long, not an on-air value, and another radio in the same system has a longer alias that starts with it |
+| `corrupt_chars` | the alias carries `?`, `~` or `*` (a character the decoder could not read) |
+| `numeric_only` | the alias is only digits and separators (`466`, `57-213`) |
+| `equals_radio_id` | the alias is the radio's own id |
+| `shared_alias` | more than `suspect_shared_alias_min` (10) different radio ids in the system carry the same alias: a console or position name, or a fleet default |
+| `county_prefix_mismatch` | only with the county-prefix convention on (`radio_id_county_prefix_enabled`): the alias starts with a two-digit county number (`52-E1`) other than the one the seven-digit radio id starts with |
+| `test_keyword` | the alias contains one of `suspect_test_keywords` (`TEST`; comma-separated, case-insensitive; blank turns the rule off) |
+| `conflicting_talker` | the radio's on-air aliases in the consensus window disagree: the top value is below `alias_promote_min_share`, or two values tie with at least `alias_promote_min_sightings` each. Such a radio usually has no alias, because promotion stopped |
+
+The two `suspect_*` thresholds are in **Admin → Settings → Directory** ("Suspect aliases"). The
+same report is `GET /api/admin/radios/suspect-aliases?rule=&system=&page=` (admin only; JSON
+with per-rule counts and a page of radios) and `…/suspect-aliases.csv` (every flagged radio), and
+on the command line:
+
+```sh
+keyup radios suspect-aliases [--rule shared_alias] [--system "Example System"] [--csv]
+```
+
+## Suggested agency, kind and home system
+
+Keyup can *suggest* a radio's agency, its kind and its home P25 system from its alias and id.
+A suggestion is never applied by itself: it sits beside the real value until an admin accepts
+it (which writes `agency_code`, `kind` or `home_system_id`) or rejects it (which is remembered,
+so the same value is never suggested for that radio again)
+(`backend/app/services/radio_inference.py`).
+
+Two rules, both the deployment's own data:
+
+- **Alias prefix rules** (**Admin → Radios → Alias prefix rules**): "an alias starting with
+  `52-` belongs to agency `EXFD`", or "… is a `mobile` radio", for one system or for every
+  system. The alias is compared trimmed, with inner spaces collapsed and case ignored. When
+  several rules match, the longest prefix wins, and a system's own rule beats a global one of
+  the same length; two equally specific rules that disagree suggest nothing. Each rule shows
+  how many radios its prefix matches and how many currently carry its suggestion.
+- **County-prefixed radio ids** (`radio_id_county_prefix_enabled`, off by default;
+  `radio_id_county_prefix_digits`, 2): where the numbering plan starts every seven-digit id
+  with its home county's P25 system number, `5212345` is suggested home system 52 when it was
+  filed without one. The same setting turns on the suspect-alias rule `county_prefix_mismatch`
+  and the import report's quarantine list.
+
+A suggestion only fills a gap: an agency for a radio with none, a kind for an `unknown` one, a
+home system for one filed without. Its confidence is `high` for a prefix matched on an on-air
+or hand-entered alias, `medium` for one matched on an imported, playlist or recorder alias and
+for the county convention, and `low` when the radio's alias names a different county. A home
+system is not accepted onto a radio whose id is already filed with that home system on
+another row: those two rows are one radio to merge.
+
+The suggestions are refreshed nightly (radios with no agency, and any radio still carrying a
+suggestion), after every committed radio list import (the radios it named), after every change
+to the prefix rules, and on demand:
+
+```sh
+keyup radios infer [--dry-run] [--system "Example System"]
+```
+
+The Radios page shows them in the **Suggested** column to signed-in editors, with an accept
+check and a reject cross for admins (and `/radios?suggested=agency` narrows the page to them); `GET /api/radios?suggested=agency|kind|home_system` lists the radios that
+carry one. `POST /api/admin/radios/suggestions/accept` and `…/reject` take `{"ids": [...]}`
+or `{"rule_id": 3}` (or `"county_prefix"`) and an optional `fields` list; the prefix rules are
+`GET|POST /api/admin/radios/prefix-rules` and `PATCH|DELETE …/prefix-rules/{id}`. All of it is
+staff-only: a guest is never sent a suggestion, under any guest policy.

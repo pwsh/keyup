@@ -5,7 +5,7 @@ between operator-typed data and an ffmpeg command line, so the tests it needs ar
 that pin *what cannot get through it*: a kind that is not on the list, a number outside its
 range, a chain longer than the cap, a value that is not a number at all.
 
-The three shipped profiles are pinned by their exact rendered string.  That is deliberately
+The shipped profiles are pinned by their exact rendered string.  That is deliberately
 brittle: "Default" has to render the same stages the global chain renders, or assigning it
 to a talkgroup silently rewrites that channel's whole archive, and "Aircraft cabin" is a
 documented fix whose numbers appear in docs/AUDIO.md.  If one of these strings changes, the
@@ -41,6 +41,10 @@ BUILTIN_RENDERS = {
     ),
     "Aircraft cabin": f"highpass=f=250,equalizer=f=1950:w=500:g=-40:t=h,afftdn=nf=-28:nr=12,{TAIL}",
     "Speech band-pass": f"highpass=f=300,lowpass=f=3000,afftdn=nf=-25,{TAIL}",
+    "AM airband": (
+        "highpass=f=300,lowpass=f=3000,afftdn=nf=-30:nr=15,"
+        f"agate=threshold=0.005623:ratio=2:attack=5:release=300,{TAIL}"
+    ),
 }
 
 

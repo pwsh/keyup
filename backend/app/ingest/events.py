@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, text, update
+from sqlalchemy import case, func, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -45,6 +45,7 @@ from app.ingest.service import (
     upsert_talkgroup,
 )
 from app.models import RADIO_EVENT_KINDS, Radio, RadioAffiliation, RadioEvent, Site, System
+from app.services.sightings import last_heard_values
 
 log = logging.getLogger("app.ingest.events")
 
@@ -133,17 +134,32 @@ def normalize_kind(raw: Any) -> str:
 
 
 def _touch_presence(
-    session: Session, radio_pk: int, *, at: datetime, registered: bool, deregistered: bool
+    session: Session,
+    radio_pk: int,
+    *,
+    at: datetime,
+    registered: bool,
+    deregistered: bool,
+    site_id: int | None = None,
+    tgid: int | None = None,
 ) -> None:
     """Move ``last_seen_at`` and, for a (de)registration, the presence stamps.
 
     ``greatest`` rather than an assignment because a recorder posting a spooled backlog
     delivers older events after newer ones, and presence must not walk backwards.
+
+    ``site_id`` / ``tgid`` move ``last_site_id`` / ``last_tgid`` in the same UPDATE, only
+    when this event is not older than the stored ``last_seen_at`` (which the preceding
+    upsert has already raised to at least ``at``, so the test is "``at`` was the newest").
+    A ``None`` leaves the column alone.
     """
     values: dict[str, Any] = {
         "last_seen_at": func.greatest(func.coalesce(Radio.last_seen_at, at), at),
         "first_seen_at": func.least(func.coalesce(Radio.first_seen_at, at), at),
     }
+    for column, value in last_heard_values("event", site_id=site_id, tgid=tgid).items():
+        current = getattr(Radio, column)
+        values[column] = case((func.coalesce(Radio.last_seen_at, at) <= at, value), else_=current)
     if registered:
         values["last_registered_at"] = func.greatest(func.coalesce(Radio.last_registered_at, at), at)
     if deregistered:
@@ -342,6 +358,11 @@ def record_events(  # noqa: PLR0912, PLR0915 - three phases, read top to bottom
                 at=item["at"],
                 registered=item["kind"] in ("unit_registration", "location_registration"),
                 deregistered=item["kind"] == "unit_deregistration",
+                site_id=site_id,
+                # The talkgroup a radio asked for counts only when the site said yes.
+                tgid=item["tgid"]
+                if item["result_text"] is None or item["result_text"] in ACCEPTING_RESULTS
+                else None,
             )
             radios_seen.add(radio_pk)
 

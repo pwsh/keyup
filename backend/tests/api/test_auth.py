@@ -82,6 +82,9 @@ def test_reads_are_open(client, archive) -> None:
         "scopes": [],
         "auth_kind": None,
         "auth_required_read": False,
+        # The suite runs with guests seeing every radio (tests/conftest.py).
+        "radio_visibility": "public",
+        "guest_radio_visibility": "public",
     }
 
 

@@ -38,14 +38,16 @@ from __future__ import annotations
 import csv
 import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from defusedxml import ElementTree
-from sqlalchemy import literal_column, select, update
+from sqlalchemy import literal_column, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.models import Agency, Radio, System, Talkgroup, canonical_service_tag
+from app.services.alias import apply_alias
 
 log = logging.getLogger("app.ingest.playlist")
 
@@ -72,6 +74,9 @@ class AliasEntry:
     export_openmhz: bool | None = None
     tgids: list[int] = field(default_factory=list)
     radio_ids: list[int] = field(default_factory=list)
+    #: the playlist's ``list`` attribute (sdrtrunk's alias list, usually named for the
+    #: system); the radio alias importer uses it as the system hint
+    list_name: str | None = None
 
 
 @dataclass
@@ -80,8 +85,18 @@ class ImportSummary:
     aliases: int = 0
     talkgroups_created: int = 0
     talkgroups_updated: int = 0
-    radios_created: int = 0
     radios_updated: int = 0
+    #: distinct radio ids the playlist names that this archive has never heard on the
+    #: system.  They are reported and skipped, never created: the radios table is the list
+    #: of radios actually heard here, the same rule the radio-list import keeps
+    #: (docs/RADIO_IMPORT.md, "Never creates radios")
+    radios_not_heard: int = 0
+    #: radios whose alias an operator set, which a playlist never replaces (the playlist's
+    #: name is kept as a candidate on the radio's page)
+    radios_kept_manual: int = 0
+    #: radios that kept their alias for another reason: the same name already, the radio's
+    #: own on-air alias, a longer form of the same name (app.services.alias)
+    radios_kept: int = 0
     skipped_non_apco25: int = 0
     #: rows whose ``service_tag``/``tag`` cell named no RadioReference tag; the rest of
     #: the row was still imported
@@ -141,6 +156,7 @@ def parse_playlist(path: str | Path) -> tuple[list[AliasEntry], int]:
             name=name,
             group=(alias.get("group") or "").strip() or None,
             color=_sdrtrunk_color(alias.get("color")),
+            list_name=(alias.get("list") or "").strip() or None,
         )
         for ident in alias.iter("id"):
             kind = (ident.get(XSI_TYPE) or ident.get("type") or "").lower()
@@ -246,13 +262,20 @@ def import_entries(
     source: str = "playlist",
     skipped: int = 0,
     skipped_service_tags: int = 0,
+    by: str | None = None,
 ) -> ImportSummary:
     """Apply alias entries to ``talkgroups`` and ``radios``.
 
-    Unlike ingest, the importer *does* overwrite aliases: the playlist is the recorder
-    operator's own naming, and importing it is an explicit act.  A talkgroup that has
-    never been heard is created with ``call_count`` 0 so it shows up in the directory.
+    Unlike ingest, the importer *does* overwrite talkgroup aliases: the playlist is the
+    recorder operator's own naming, and importing it is an explicit act.  A radio's alias
+    goes through :func:`app.services.alias.apply_alias` as source ``playlist``: it replaces
+    a recorder's alias or an older import's, but never one an operator typed in or the
+    radio's own on-air alias (those are counted in ``radios_kept_manual`` / ``radios_kept``
+    and the playlist's name is kept as a candidate).  A talkgroup that has never been heard
+    is created with ``call_count`` 0 so it shows up in the directory; a radio that has never
+    been heard is **not** created — it is counted in ``radios_not_heard`` and skipped.
     """
+    now = datetime.now(UTC)
     summary = ImportSummary(
         source=source,
         aliases=len(entries),
@@ -267,6 +290,7 @@ def import_entries(
     known_agencies = {
         code for (code,) in session.execute(select(Agency.code)) if code is not None
     }
+    not_heard: set[int] = set()
 
     for entry in entries:
         if entry.agency_code and entry.agency_code not in known_agencies:
@@ -309,36 +333,41 @@ def import_entries(
                 summary.talkgroups_updated += 1
 
         for radio_id in sorted(entry.radio_ids):
-            # Update every form of the radio on this system (plain and fully qualified),
-            # then create the plain row when the playlist named one we have never heard.
-            touched = session.execute(
-                update(Radio)
-                .where(Radio.system_id == system_id, Radio.radio_id == radio_id)
-                .values(alias=entry.name or None)
-            ).rowcount
-            if touched:
-                summary.radios_updated += touched
-            else:
-                session.execute(
-                    pg_insert(Radio)
-                    .values(
-                        system_id=system_id,
-                        radio_id=radio_id,
-                        wacn=0,
-                        home_system_id=0,
-                        alias=entry.name or None,
-                        kind="unknown",
-                        call_count=0,
-                    )
-                    .on_conflict_do_nothing(constraint="uq_radios_system_radio_wacn_home")
+            # Every form of the radio on this system (plain and fully qualified), each
+            # through the alias rule (app.services.alias): a playlist name replaces a
+            # recorder's or an older import's, never an operator's or the radio's own
+            # on-air alias.  A radio this archive has never heard on the system is never
+            # created: it is counted and skipped (docs/TALKGROUPS.md).
+            rows = list(
+                session.scalars(
+                    select(Radio)
+                    .where(Radio.system_id == system_id, Radio.radio_id == radio_id)
+                    .order_by(Radio.id)
                 )
-                summary.radios_created += 1
+            )
+            if not rows:
+                not_heard.add(radio_id)
+                continue
+            for radio in rows:
+                decision = apply_alias(session, radio, entry.name, source="playlist", at=now, by=by)
+                if decision.changed:
+                    summary.radios_updated += 1
+                elif decision.reason == "manual_lock":
+                    summary.radios_kept_manual += 1
+                else:
+                    summary.radios_kept += 1
 
+    summary.radios_not_heard = len(not_heard)
+    if not_heard:
+        log.info(
+            "import: %d radio id(s) in the playlist were never heard by this archive; skipped",
+            len(not_heard),
+        )
     return summary
 
 
 def import_file(
-    session: Session, path: str | Path, *, system: str | None = None
+    session: Session, path: str | Path, *, system: str | None = None, by: str | None = None
 ) -> ImportSummary:
     """Import ``default.xml`` or a CSV, chosen by suffix."""
     path = Path(path)
@@ -346,11 +375,16 @@ def import_file(
     if path.suffix.lower() == ".xml":
         entries, skipped = parse_playlist(path)
         return import_entries(
-            session, entries, system_id=system_id, source=str(path), skipped=skipped
+            session, entries, system_id=system_id, source=str(path), skipped=skipped, by=by
         )
     entries, bad_tags = parse_csv(path)
     return import_entries(
-        session, entries, system_id=system_id, source=str(path), skipped_service_tags=bad_tags
+        session,
+        entries,
+        system_id=system_id,
+        source=str(path),
+        skipped_service_tags=bad_tags,
+        by=by,
     )
 
 

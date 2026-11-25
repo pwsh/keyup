@@ -266,6 +266,16 @@ call policy keeps for ever** — nothing about a call depends on these rows, so 
 and runs first. `0` keeps them for ever, for a deployment that has decided that is appropriate; the report and
 `POST /api/admin/retention/run` both count what went as `radio_events_purged`.
 
+**Radio sightings** (`radio_sightings`, "Where heard" on a radio's page, "Roamers" on the Sites page) are the
+rolled-up form: one row per radio, source and site — first and last heard, how many times, the last talkgroup —
+folded every 15 minutes from calls and from these events (`app.services.sighting_fold`), and from history once by
+`keyup radios backfill-sightings --since YYYY-MM-DD --step-days 7` (read-only on `calls` / `radio_events`, one
+committed window at a time, safe to interrupt and rerun). They outlive the events they were folded from, so they have
+their own clock: **`radio_sightings_keep_days`, default 365**, counted from when the radio was last heard at that
+site (`0` = for ever). Rows an imported radio list reported (`import`, "reported by an external list, not heard
+here") are on no clock; they go when their import is reverted. Every sightings surface is signed-in only under every
+guest policy.
+
 What is *not* here, and why: **talker GPS** (L3Harris LC 42/43) is live officer location, the highest-value and
 highest-sensitivity item in the source analysis, and it appeared zero times in any capture — the parser should be
 built only when a capture actually shows the blocks, and treated as more sensitive than any of this. Nothing

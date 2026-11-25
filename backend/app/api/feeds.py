@@ -63,6 +63,7 @@ from app.runtime_settings import effective_settings
 from app.schemas import FeedIn, FeedOut, FeedPatch, FeedPresetOut, FeedPresetTalkgroup
 from app.services import counts as counts_service
 from app.services.calls import row_to_call
+from app.services.visibility import viewer_policy
 from app.vocabulary import CATEGORY_DESCRIPTIONS, category_label
 
 log = logging.getLogger("app.api.feeds")
@@ -172,6 +173,7 @@ _LIST_PHRASES: list[tuple[str, str]] = [
     ("quality", "quality"),
     ("priority", "priority"),
     ("audio_type", "audio"),
+    ("paged_entry", "paged (tone-plan entries)"),
 ]
 
 #: ``CallFilters`` boolean field -> what it means when true / when false.
@@ -180,6 +182,7 @@ _FLAG_PHRASES: dict[str, tuple[str, str]] = {
     "encrypted": ("encrypted only", "unencrypted only"),
     "tone_detected": ("with a tone", "without a tone"),
     "alert": ("pages only", "no pages"),
+    "paged": ("a recognised page", "no recognised page"),
     "has_audio": ("with audio", "without audio"),
     "starred": ("starred only", "not starred"),
 }
@@ -246,7 +249,9 @@ def describe_filters(f: CallFilters, db: Session | None = None) -> str:
     for field_name, label in _LIST_PHRASES:
         values = getattr(f, field_name, ())
         if values:
-            shown = _names_for(db, field_name, list(values)) if db is not None else list(values)
+            # A radio's stored alias is not for a guest's reader pane (P6): ids only then.
+            named = db is not None and not (field_name == "radio" and f.guest_radio)
+            shown = _names_for(db, field_name, list(values)) if named else list(values)
             parts.append(f"{label} {_join(shown)}")
     for field_name, (yes, no) in _FLAG_PHRASES.items():
         value = getattr(f, field_name, None)
@@ -368,6 +373,16 @@ def ready_for_publication(max_wait_s: float | None = None) -> ColumnElement[bool
     return or_(finished, Call.ingested_at <= datetime.now(UTC) - timedelta(seconds=wait))
 
 
+def published(db: Session, f: CallFilters) -> CallFilters:
+    """``f`` as a feed document renders it: with a guest's view of the radios (P6).
+
+    A feed — saved with a token or built in — is read by software that never signs in, and
+    its URL is handed around, so whoever made it, it shows what a guest is shown.
+    """
+    policy = viewer_policy(None, effective_settings(db))
+    return f.replace(guest_radio=policy) if policy else f
+
+
 def feed_items(db: Session, feed: FeedLike) -> list[Any]:
     """The newest ``max_items`` **complete** calls the feed's filters match, newest first.
 
@@ -376,7 +391,7 @@ def feed_items(db: Session, feed: FeedLike) -> list[Any]:
     is not a trade-off anybody would opt into per feed.  Its one knob is the deployment-wide
     cap on how long it waits (:func:`ready_for_publication`).
     """
-    f = resolve_filter_sets(db, _filters_of(feed))
+    f = resolve_filter_sets(db, published(db, _filters_of(feed)))
     limit = max(1, min(int(feed.max_items or 50), MAX_ITEMS_CAP))
     stmt = (
         base_call_select(f)
@@ -384,7 +399,8 @@ def feed_items(db: Session, feed: FeedLike) -> list[Any]:
         .order_by(*order_by(f.replace(sort="-started_at")))
         .limit(limit)
     )
-    return [row_to_call(row) for row in db.execute(stmt)]
+    guest = effective_settings(db) if f.guest_radio else None
+    return [row_to_call(row, guest=guest) for row in db.execute(stmt)]
 
 
 def item_title(call: Any) -> str:
@@ -465,7 +481,10 @@ def _channel_description(feed: FeedLike, db: Session | None) -> str:
     """A built-in feed says what it is in the words the Help page uses; a saved one is
     described from its filters, because nobody wrote it a sentence."""
     written = getattr(feed, "description", "")
-    return written or describe_filters(_filters_of(feed), db)
+    if written:
+        return written
+    f = _filters_of(feed)
+    return describe_filters(published(db, f) if db is not None else f, db)
 
 
 def _audio_type(call: Any) -> str:

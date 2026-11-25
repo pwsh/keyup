@@ -38,7 +38,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.observations import RecorderToken
-from app.auth import AdminPrincipal
+from app.auth import AdminPrincipal, OptionalPrincipal
 from app.db import get_session
 from app.ingest.events import record_events
 from app.models import Radio, RadioEvent, RecorderObservation, Site, SiteMessageKind, Talkgroup
@@ -58,6 +58,7 @@ from app.schemas import (
     SiteMessageKindPatch,
     SiteMessageMix,
 )
+from app.services.visibility import RADIO_DIRECTORY, session_viewer_policy
 
 log = logging.getLogger("app.api.radio_events")
 
@@ -165,6 +166,7 @@ def event_rows(db: Session, events: list[RadioEvent]) -> list[RadioEventOut]:
 
 @router.get(
     "/radios/{radio_id}/events",
+    dependencies=RADIO_DIRECTORY,
     response_model=Page[RadioEventOut],
     summary="One radio's control-channel timeline",
     description=(
@@ -296,12 +298,17 @@ def _summary(
 def site_radio_event_summary(
     site_id: int,
     db: DbSession,
+    principal: OptionalPrincipal,
     hours: Annotated[int, Query(ge=1, le=24 * 30, description="Window, hours")] = 24,
     instance: Annotated[
         str | None, Query(description=INSTANCE_FILTER_DOC, max_length=MAX_INSTANCE_ID_LEN)
     ] = None,
 ) -> RadioEventsSummary:
-    return _summary(db, site_id, hours, instance)
+    summary = _summary(db, site_id, hours, instance)
+    if session_viewer_policy(principal, db):
+        # The twenty busiest radios with their aliases: the directory by another name (P6).
+        summary = summary.model_copy(update={"top_radios": []})
+    return summary
 
 
 def _mix_key(raw: str) -> tuple[int, int] | None:

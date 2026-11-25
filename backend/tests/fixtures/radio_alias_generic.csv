@@ -1,0 +1,4 @@
+radio_id,alias,system,wacn,home_system,agency_code,unit_id,kind,last_heard,site,tgid
+1000001,UNIT_A1_FULL,ALPHA,0xBEE01,26,,E1,,2026-10-24T19:51:00Z,NORTH,1101
+0x0F4242,UNIT_A2,,,,,,,,,
+1000009,UNIT_A9,ALPHA,,,,,,bogus-date,,

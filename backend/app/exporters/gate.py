@@ -44,7 +44,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, cast, func, or_, select
+from sqlalchemy import ColumnElement, and_, cast, false, func, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 from sqlalchemy.types import Integer
@@ -67,6 +67,8 @@ __all__ = [
     "FLAG_COLUMNS",
     "LIVE_CLASSES",
     "NOT_TRUNKED",
+    "NO_DESTINATION",
+    "NO_SLOT",
     "NO_UNIT_CALL_SERVICES",
     "SELECTION_MODES",
     "SETTINGS_SERVICE",
@@ -74,7 +76,15 @@ __all__ = [
     "ANALOG_CALL_MARKS",
     "UNIT_CALL",
     "analog_call_clause",
+    "any_own_destination",
+    "destination_reason",
+    "global_configured",
     "is_analog_call",
+    "is_conventional",
+    "own_destination",
+    "own_destination_clause",
+    "own_destination_systems",
+    "slot_reason",
     "settings_service",
     "trunked_clause",
     "trunked_ok",
@@ -189,15 +199,33 @@ FLAG_COLUMNS = {
     "openmhz": ("export_openmhz",),
 }
 
-#: The services that publish **trunked systems only**.  Broadcastify Calls is one: its
-#: archive is organized by trunked system and a conventional one has no place in it, so a
-#: call from one is refused here whatever the operator selected.  The Feed (audio, with no
-#: system identity attached) and OpenMHz are not gated on this.
-TRUNKED_ONLY_SERVICES = frozenset({"broadcastify"})
+#: The services whose **global** account is a trunked system's.  Broadcastify Calls and
+#: OpenMHz both file every call under one remote system — the global
+#: ``broadcastify_system_id`` / ``openmhz_short_name`` — and that system is the trunked
+#: one, so a conventional call (an NBFM or AM channel) is never sent there.  It is
+#: published only when its own keyup system carries a destination of its own
+#: (``systems.bcfy_*`` / ``systems.openmhz_*``, :func:`own_destination`).  The Feed (audio,
+#: with no system identity attached) is not gated on this.
+TRUNKED_ONLY_SERVICES = frozenset({"broadcastify", "openmhz"})
 
-#: The ledger's word for that refusal.  Distinct from every other skip reason so that
+#: The ledger's word for that refusal: a conventional call whose system has no
+#: destination of its own for this service.  Distinct from every other skip reason so that
 #: "why is nothing uploading" has one obvious answer in the ledger.
 NOT_TRUNKED = "not_trunked"
+
+#: A call whose system has no destination of its own while the global account is not
+#: configured either — only reachable when the service runs on per-system destinations
+#: alone.
+NO_DESTINATION = "no_destination"
+
+#: A conventional channel published to Broadcastify Calls through its system's own
+#: account, but with no frequency-slot id (``talkgroups.bcfy_slot``) to file it under.
+NO_SLOT = "no_bcfy_slot"
+
+#: The setting that gives the live Feed a system list of its own.  Unset (blank) follows
+#: the Calls list, which is what the Feed always did; ``all`` (or ``*``) is every system.
+FEED_SYSTEMS_KEY = "export_broadcastify_feed_systems"
+FEED_ALL_SYSTEMS = frozenset({"all", "*"})
 
 #: The services that never publish a **unit-to-unit (private) call**.  Both archives are
 #: keyed on a talkgroup — Broadcastify Calls on ``tg``, OpenMHz on ``talkgroup_num`` — and a
@@ -289,8 +317,18 @@ def export_flag_column(model: Any, service: str):  # noqa: ANN201 - a mapped Col
 
 
 def systems_for(settings: Any, service: str) -> set[int]:
-    """The keyup ``systems.id`` values one service may publish; empty means every system."""
+    """The keyup ``systems.id`` values one service may publish; empty means every system.
+
+    The live Feed reads :data:`FEED_SYSTEMS_KEY` when it is set and the Calls list when it
+    is not, so a deployment that never touches it keeps the shared list it always had.
+    """
     raw = str(getattr(settings, f"export_{settings_service(service)}_systems", "") or "")
+    if service == "broadcastify_feed":
+        own = str(getattr(settings, FEED_SYSTEMS_KEY, "") or "").strip()
+        if own.lower() in FEED_ALL_SYSTEMS:
+            return set()
+        if own:
+            raw = own
     out: set[int] = set()
     for part in raw.replace(";", ",").split(","):
         part = part.strip()
@@ -320,16 +358,23 @@ def systems_clause(settings: Any, service: str) -> ColumnElement[bool] | None:
 
 
 # --------------------------------------------------------------------------------------
-# trunked systems only (Broadcastify Calls)
+# trunked systems, and the conventional ones that bring their own destination
 # --------------------------------------------------------------------------------------
 #
 # Broadcastify Calls is an archive of *trunked* systems: a call is filed under a system id
 # issued for one, and their own guidance is that conventional traffic belongs on a feed
-# rather than in Calls.  Keyup archives both — a county's trunked network and the handful
-# of conventional fire channels beside it — so "which system is this call from" is a real
-# question here, and publishing the wrong answer is not something an operator should have
-# to notice.  Hence a rule rather than a setting: ``TRUNKED_ONLY_SERVICES`` cannot be
-# widened from the Admin page, and every layer below refuses the same call.
+# rather than in Calls.  OpenMHz files every call under one ``shortName``.  Keyup archives
+# both kinds — a county's trunked network and the conventional fire and airband channels
+# beside it — and the global account of either service is the trunked system's, so a
+# conventional call is never sent there.  Hence a rule rather than a setting:
+# ``TRUNKED_ONLY_SERVICES`` cannot be widened from the Admin page, and every layer below
+# refuses the same call.
+#
+# The way a conventional system *is* published is a destination of its own on its
+# ``systems`` row (an API key and a system id for Calls, a short name and an API key for
+# OpenMHz).  Then its calls go there and only there; for Calls each channel also needs the
+# frequency-slot id Broadcastify issued for it (``talkgroups.bcfy_slot``).  A trunked
+# system may carry one too, and then uses it in place of the global account.
 
 
 def system_trunked(session: Session | None, system_id: Any) -> bool:
@@ -345,19 +390,21 @@ def system_trunked(session: Session | None, system_id: Any) -> bool:
 
 
 #: What a recorder writes into ``raw_meta`` (``mode`` / ``decoder``) for an analog
-#: conventional call.  trunkd sends ``mode=nbfm`` and ``decoder=NBFM`` on every call from a
-#: ``[[channel]]`` (and on nothing else); compared case-insensitively.
-ANALOG_CALL_MARKS = ("nbfm",)
+#: conventional call.  trunkd sends ``mode=nbfm`` / ``decoder=NBFM`` on every call from an
+#: NBFM ``[[channel]]`` and ``mode=am`` / ``decoder=AM`` on every airband one (and on
+#: nothing else); compared case-insensitively and whole, so ``amateur`` is not ``am``.
+ANALOG_CALL_MARKS = ("nbfm", "am")
 
 
 def is_analog_call(call: Any) -> bool:
-    """Did the recorder say, *on this call*, that it is analog narrowband FM?
+    """Did the recorder say, *on this call*, that it is analog (NBFM or AM)?
 
     Read from ``raw_meta`` rather than from the system, as defence in depth: a conventional
     channel an operator chose to file under a trunked system's label would otherwise pass
-    :func:`system_trunked` and reach Broadcastify Calls.  Only the recorder's own top-level
-    ``mode``/``decoder`` keys count — nothing is inferred from ``audio_type``, which
-    trunk-recorder also sets to ``analog`` for the analog talkgroups of a trunked system.
+    :func:`system_trunked` and reach the trunked system's account.  Only the recorder's own
+    top-level ``mode``/``decoder`` keys count — nothing is inferred from ``audio_type``,
+    which trunk-recorder also sets to ``analog`` for the analog talkgroups of a trunked
+    system.
     """
     meta = getattr(call, "raw_meta", None)
     if not isinstance(meta, dict):
@@ -380,22 +427,101 @@ def analog_call_clause() -> ColumnElement[bool]:
     )
 
 
-def trunked_ok(session: Session | None, call: Any, service: str) -> bool:
-    """Does this call's system satisfy the service's trunked rule?
+def is_conventional(system: System | None, call: Any) -> bool:
+    """Is this call conventional traffic — analog on the air, or from a non-trunked system?
 
-    Every service but Broadcastify Calls answers ``True`` unconditionally.  For Calls, an
-    analog conventional call (:func:`is_analog_call`) is refused whatever its system says.
-    Otherwise, without a session there is nothing to look up, and the answer is deferred to
-    the SQL half rather than guessed — the worker always has one, so this only affects
-    direct callers.
+    A call whose system cannot be found is conventional: it fails closed, like
+    :func:`system_trunked`.
+    """
+    return is_analog_call(call) or system is None or not system.is_trunked
+
+
+def _bcfy_production(settings: Any) -> bool:
+    raw = str(getattr(settings, "broadcastify_environment", "") or "").strip().lower()
+    return raw != "development"
+
+
+def own_destination(system: System | None, service: str, settings: Any = None) -> bool:
+    """Does ``system`` carry a whole destination of its own for this service?
+
+    Broadcastify's per-system accounts are production credentials: under the
+    ``development`` environment only the global development pair is ever used, so no
+    system has a destination of its own there.
+    """
+    if system is None:
+        return False
+    if service == "broadcastify":
+        return system.has_bcfy_destination and _bcfy_production(settings)
+    if service == "openmhz":
+        return system.has_openmhz_destination
+    return False
+
+
+def global_configured(settings: Any, service: str) -> bool:
+    """Is the service's **global** account configured (for the selected environment)?"""
+    if settings is None:
+        return True
+    if service == "broadcastify":
+        from .broadcastify import endpoint  # noqa: PLC0415 - keeps the gate free of httpx
+
+        return endpoint(settings).configured()
+    if service == "openmhz":
+        return bool(
+            str(getattr(settings, "openmhz_api_key", "") or "").strip()
+            and str(getattr(settings, "openmhz_short_name", "") or "").strip()
+        )
+    return True
+
+
+def destination_reason(
+    session: Session | None, call: Any, settings: Any, service: str
+) -> str | None:
+    """Why this call has nowhere to go on this service, or ``None`` when it has somewhere.
+
+    :data:`NOT_TRUNKED` for a conventional call whose system has no destination of its
+    own; :data:`NO_DESTINATION` for any other call whose system has none while the global
+    account is unset.  Every service but Calls and OpenMHz answers ``None``.  Without a
+    session only the call's own analog mark can be judged, and the rest is deferred to the
+    SQL half.
     """
     if service not in TRUNKED_ONLY_SERVICES:
-        return True
-    if is_analog_call(call):
-        return False
-    if session is None:  # pragma: no cover - defensive; the worker always has one
-        return True
-    return system_trunked(session, getattr(call, "system_id", None))
+        return None
+    if session is None:
+        return NOT_TRUNKED if is_analog_call(call) else None
+    system_id = getattr(call, "system_id", None)
+    system = session.get(System, int(system_id)) if system_id is not None else None
+    if own_destination(system, service, settings):
+        return None
+    if is_conventional(system, call):
+        return NOT_TRUNKED
+    if not global_configured(settings, service):
+        return NO_DESTINATION
+    return None
+
+
+def slot_reason(session: Session | None, call: Any, settings: Any, service: str) -> str | None:
+    """:data:`NO_SLOT` for a conventional Calls upload whose channel has no slot id."""
+    if service != "broadcastify" or session is None:
+        return None
+    system_id = getattr(call, "system_id", None)
+    system = session.get(System, int(system_id)) if system_id is not None else None
+    if not is_conventional(system, call):
+        return None
+    talkgroup_id = getattr(call, "talkgroup_id", None)
+    row = session.get(Talkgroup, talkgroup_id) if talkgroup_id is not None else None
+    if row is None or not (row.bcfy_slot or "").strip():
+        return NO_SLOT
+    return None
+
+
+def trunked_ok(session: Session | None, call: Any, service: str, settings: Any = None) -> bool:
+    """Does this call satisfy the service's trunked rule — trunked, or a system's own?
+
+    Every service but Broadcastify Calls and OpenMHz answers ``True`` unconditionally.  For
+    those two a conventional call (:func:`is_conventional`) passes only when its system has
+    a destination of its own (:func:`own_destination`).
+    """
+    return destination_reason(session, call, settings, service) != NOT_TRUNKED
 
 
 def trunked_system_clause():  # noqa: ANN201 - a SQL boolean over ``systems``
@@ -415,27 +541,65 @@ def trunked_system_clause():  # noqa: ANN201 - a SQL boolean over ``systems``
     )
 
 
-def trunked_clause(service: str) -> ColumnElement[bool] | None:
-    """The discovery filter for :func:`trunked_ok`, or ``None`` for an ungated service.
+def _filled(column) -> ColumnElement[bool]:  # noqa: ANN001 - a mapped Text column
+    return func.coalesce(func.btrim(column), "") != ""
 
-    Filtering rather than writing a ``skipped`` row per call, for the same reason the
-    talkgroup selection is filtered: a conventional system was never a candidate, and a
-    ledger full of rows saying so would bury the calls we did decide against.  The
-    *claimed* row still gets :data:`NOT_TRUNKED` from :func:`excluded_reason` — that path
-    catches the rows discovered before a system's protocol was corrected.
+
+def own_destination_clause(service: str, settings: Any = None) -> ColumnElement[bool]:
+    """:func:`own_destination` as SQL over ``systems``."""
+    if service == "broadcastify":
+        if not _bcfy_production(settings):
+            return false()
+        return and_(_filled(System.bcfy_api_key), _filled(System.bcfy_system_id))
+    if service == "openmhz":
+        return and_(_filled(System.openmhz_api_key), _filled(System.openmhz_short_name))
+    return false()
+
+
+def trunked_clause(service: str, settings: Any = None) -> ColumnElement[bool] | None:
+    """The discovery filter for :func:`destination_reason`, or ``None`` for an ungated service.
+
+    A call is discovered when its system has a destination of its own, or when it is a
+    trunked, non-analog call and the global account is configured.  Filtering rather than
+    writing a ``skipped`` row per call, for the same reason the talkgroup selection is
+    filtered: a conventional system with nowhere to go was never a candidate, and a ledger
+    full of rows saying so would bury the calls we did decide against.  The *claimed* row
+    still gets :data:`NOT_TRUNKED` from :func:`excluded_reason` — that path catches the rows
+    discovered before a system's protocol or destination changed.
     """
     if service not in TRUNKED_ONLY_SERVICES:
         return None
-    return and_(
+    own = (
+        select(System.id)
+        .where(System.id == Call.system_id, own_destination_clause(service, settings))
+        .exists()
+    )
+    if not global_configured(settings, service):
+        return own
+    trunked = and_(
         select(System.id).where(System.id == Call.system_id, trunked_system_clause()).exists(),
         ~analog_call_clause(),
     )
+    return or_(trunked, own)
 
 
 def trunked_systems(session: Session) -> list[System]:
     """Every trunked system, by name — what the Admin page offers Calls a choice of."""
     rows = session.scalars(select(System).order_by(System.name)).all()
     return [row for row in rows if row.is_trunked]
+
+
+def own_destination_systems(session: Session, service: str, settings: Any = None) -> list[System]:
+    """Every system with a destination of its own for this service, by name."""
+    rows = session.scalars(select(System).order_by(System.name)).all()
+    return [row for row in rows if own_destination(row, service, settings)]
+
+
+def any_own_destination(session: Session, service: str, settings: Any = None) -> bool:
+    """Is there at least one system this service could publish through its own account?"""
+    if service not in TRUNKED_ONLY_SERVICES:
+        return False
+    return bool(own_destination_systems(session, service, settings))
 
 
 def content_ok(call: Any, settings: Any) -> bool:
@@ -602,11 +766,13 @@ def excluded_reason(
         # reason :data:`NOT_TRUNKED` is: for two of the three services this is not something
         # an operator can turn on from the Exports page, and it must be greppable.
         return UNIT_CALL
-    if not trunked_ok(session, call, service):
-        # First, and worded as one token rather than a sentence: this is the one exclusion
-        # an operator cannot undo from the Exports page, so it is the one worth being able
+    nowhere = destination_reason(session, call, settings, service)
+    if nowhere is not None:
+        # First, and worded as one token rather than a sentence: this is the exclusion an
+        # operator cannot undo from the Exports page (a conventional system needs a
+        # destination of its own, set on the system), so it is the one worth being able
         # to grep the ledger for.
-        return NOT_TRUNKED
+        return nowhere
     if not content_ok(call, settings):
         if getattr(call, "encrypted", None) is True:
             return "encrypted"
@@ -615,7 +781,9 @@ def excluded_reason(
         return "system not selected for export"
     if not selected(session, call, settings, service):
         return "talkgroup not selected for export"
-    return None
+    # Last: a conventional channel the operator did select, on a system with its own Calls
+    # account, but with no slot id to file it under — the one gap that is per channel.
+    return slot_reason(session, call, settings, service)
 
 
 # --------------------------------------------------------------------------------------

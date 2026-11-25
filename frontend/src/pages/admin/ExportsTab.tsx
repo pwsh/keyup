@@ -96,6 +96,7 @@ const FEED_KEYS = [
   "broadcastify_feed_sample_rate",
   "broadcastify_feed_max_backlog_s",
   "broadcastify_feed_silence",
+  "export_broadcastify_feed_systems",
 ];
 
 const FEED_ENABLE_KEY = "export_broadcastify_feed_enabled";
@@ -134,6 +135,22 @@ const OPEN_KEY = (card: string) => `keyup.exports.open.${card}`;
 
 /** The Calls system list is a picker rather than a text box; see {@link SystemsField}. */
 const CALLS_SYSTEMS_KEY = "export_broadcastify_systems";
+/** …and so are OpenMHz's and the Feed's. */
+const OPENMHZ_SYSTEMS_KEY = "export_openmhz_systems";
+const FEED_SYSTEMS_KEY = "export_broadcastify_feed_systems";
+
+type ExportSystemRow = ExportStatus["export_systems"][number];
+
+/**
+ * The systems a per-call service could publish: the trunked ones (through the global
+ * account or their own), and a conventional one only when it carries a destination of
+ * its own for that service — the global account is the trunked system's.
+ */
+function publishable(systems: ExportSystemRow[], service: ExportService): ExportSystemRow[] {
+  return systems.filter(
+    (row) => row.trunked || (service === "broadcastify" ? row.bcfy_destination : row.openmhz_destination),
+  );
+}
 
 /**
  * Remember one card's open/closed state across visits, and never let it hide an edit.
@@ -250,11 +267,13 @@ export function ExportsTab() {
   const draftFor = (keys: string[]): Record<string, string> =>
     Object.fromEntries(keys.filter((key) => key in draft).map((key) => [key, draft[key] as string]));
 
-  // Broadcastify Calls publishes trunked systems only. With no trunked system in the
-  // archive there is nothing the switch could ever send, so it is offered disabled with
-  // the reason rather than armed and then silently uploading nothing.
+  // Broadcastify Calls publishes trunked systems, and conventional ones that carry a Calls
+  // account of their own. With neither in the archive there is nothing the switch could
+  // ever send, so it is offered disabled with the reason rather than armed and then
+  // silently uploading nothing.
   const trunkedSystems = status.data?.trunked_systems ?? [];
-  const noTrunkedSystem = status.isSuccess && trunkedSystems.length === 0;
+  const exportSystems = status.data?.export_systems ?? [];
+  const noTrunkedSystem = status.isSuccess && publishable(exportSystems, "broadcastify").length === 0;
 
   const commit = (values: Record<string, string>, message: string) =>
     save.mutate(values, {
@@ -294,6 +313,7 @@ export function ExportsTab() {
         view={status.data?.broadcastify_feed}
         fields={FEED_KEYS.map((key) => byKey.get(key)).filter((row): row is SettingDefinition => !!row)}
         drafted={draftFor(FEED_KEYS)}
+        systems={exportSystems}
         value={value}
         onChange={(key, next) => setDraft({ ...draft, [key]: next })}
         onToggle={(next) => {
@@ -316,6 +336,7 @@ export function ExportsTab() {
               // The feed is its own product and its own section above.
               row.key !== FEED_ENABLE_KEY &&
               !row.key.startsWith("broadcastify_feed_") &&
+              row.key !== FEED_SYSTEMS_KEY &&
               service.prefix.some((prefix) => row.key.startsWith(prefix)),
           )
           .map((row) => row.key)
@@ -341,6 +362,7 @@ export function ExportsTab() {
             fields={keys.map((key) => byKey.get(key)).filter((row): row is SettingDefinition => !!row)}
             drafted={draftFor(keys)}
             trunkedSystems={trunkedSystems}
+            systems={publishable(exportSystems, service.id)}
             blocked={service.id === "broadcastify" && noTrunkedSystem}
             value={value}
             onChange={(key, next) => setDraft({ ...draft, [key]: next })}
@@ -483,6 +505,7 @@ function FeedCard({
   view,
   fields,
   drafted,
+  systems,
   value,
   onChange,
   onToggle,
@@ -492,6 +515,8 @@ function FeedCard({
   view: BroadcastifyFeedStatus | undefined;
   fields: SettingDefinition[];
   drafted: Record<string, string>;
+  /** Every system: a feed is just audio, so conventional ones are as welcome as trunked. */
+  systems: ExportSystemRow[];
   value: (key: string) => string;
   onChange: (key: string, next: string) => void;
   onToggle: (next: boolean) => void;
@@ -625,20 +650,32 @@ function FeedCard({
         count={fields.length}
         dirtyCount={Object.keys(drafted).length}
       >
-        {fields.map((setting) => (
-          <SettingField
-            key={setting.key}
-            setting={setting}
-            value={value(setting.key)}
-            disabled={!canWrite}
-            onChange={(next) => onChange(setting.key, next)}
-          />
-        ))}
+        {fields.map((setting) =>
+          setting.key === FEED_SYSTEMS_KEY ? (
+            <FeedSystemsField
+              key={setting.key}
+              setting={setting}
+              value={value(setting.key)}
+              disabled={!canWrite}
+              systems={systems}
+              onChange={(next) => onChange(setting.key, next)}
+            />
+          ) : (
+            <SettingField
+              key={setting.key}
+              setting={setting}
+              value={value(setting.key)}
+              disabled={!canWrite}
+              onChange={(next) => onChange(setting.key, next)}
+            />
+          ),
+        )}
       </Settings>
 
       <p className="border-t border-line px-4 py-2 text-[11px] leading-snug text-muted">
         Which talkgroups the feed plays is the <strong>Broadcastify</strong> selection below — one set of
-        checkboxes for both Broadcastify products.
+        checkboxes for both Broadcastify products. Which <em>systems</em> it plays follows the Calls list
+        unless the feed has a list of its own above.
       </p>
     </Card>
   );
@@ -654,6 +691,7 @@ function ServiceCard({
   fields,
   drafted,
   trunkedSystems,
+  systems,
   blocked,
   value,
   onChange,
@@ -668,6 +706,8 @@ function ServiceCard({
   fields: SettingDefinition[];
   drafted: Record<string, string>;
   trunkedSystems: ExportStatus["trunked_systems"];
+  /** What this service's system picker offers: {@link publishable}. */
+  systems: ExportSystemRow[];
   /** Calls with no trunked system to publish: the switch is offered, disabled, with why. */
   blocked: boolean;
   value: (key: string) => string;
@@ -861,16 +901,17 @@ function ServiceCard({
         dirtyCount={Object.keys(drafted).length}
       >
         {fields.map((setting) =>
-          // The Calls system list is the one field with a *closed* set of valid answers,
-          // and offering a conventional system in it would be offering a system whose
-          // calls the gate then refuses. So it is a picker over the trunked ones.
-          setting.key === CALLS_SYSTEMS_KEY ? (
+          // The system lists are the fields with a *closed* set of valid answers, and
+          // offering a conventional system with no destination of its own would be
+          // offering a system whose calls the gate then refuses. So each is a picker over
+          // what that service could publish.
+          setting.key === CALLS_SYSTEMS_KEY || setting.key === OPENMHZ_SYSTEMS_KEY ? (
             <SystemsField
               key={setting.key}
               setting={setting}
               value={value(setting.key)}
               disabled={!canWrite}
-              systems={trunkedSystems}
+              systems={systems}
               onChange={(next) => onChange(setting.key, next)}
             />
           ) : (
@@ -969,7 +1010,7 @@ function SystemsField({
   setting: SettingDefinition;
   value: string;
   disabled: boolean;
-  systems: ExportStatus["trunked_systems"];
+  systems: { id: number; name: string; trunked?: boolean }[];
   onChange: (next: string) => void;
 }) {
   const chosen = new Set(
@@ -995,7 +1036,8 @@ function SystemsField({
       </p>
       {systems.length === 0 ? (
         <p className="text-[11px] text-warning">
-          No trunked system in this archive, so there is nothing to choose from.
+          No system this service could publish — no trunked system, and no conventional one with a destination
+          of its own — so there is nothing to choose from.
         </p>
       ) : (
         <div className="flex flex-col gap-1">
@@ -1009,12 +1051,100 @@ function SystemsField({
               />
               {system.name}
               <span className="font-mono text-[10px] text-muted">#{system.id}</span>
+              {system.trunked === false ? <span className="text-[10px] text-muted">conventional</span> : null}
             </label>
           ))}
         </div>
       )}
       <p className="mt-1 text-[11px] leading-snug text-muted">
-        {chosen.size === 0 ? "Nothing ticked: every trunked system is published. " : ""}
+        {chosen.size === 0 ? "Nothing ticked: every system listed here is published. " : ""}
+        {setting.description}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * `export_broadcastify_feed_systems` — the live Feed's own system list.
+ *
+ * Three answers rather than two, because the Feed used to share the Calls list and an
+ * unset value must keep meaning exactly that: **Same as Broadcastify Calls** (blank),
+ * **Every system** (`all`), or a list of its own. Every system is offered, conventional
+ * ones included: a feed is just audio, with no system identity attached.
+ */
+function FeedSystemsField({
+  setting,
+  value,
+  disabled,
+  systems,
+  onChange,
+}: {
+  setting: SettingDefinition;
+  value: string;
+  disabled: boolean;
+  systems: ExportSystemRow[];
+  onChange: (next: string) => void;
+}) {
+  const raw = value.trim();
+  const mode = raw === "" ? "calls" : ["all", "*"].includes(raw.toLowerCase()) ? "all" : "list";
+  const name = `feed-systems-${setting.key}`;
+  const chosen = new Set(
+    mode === "list"
+      ? raw
+          .split(",")
+          .map((part) => part.trim())
+          .filter(Boolean)
+      : [],
+  );
+  const toggle = (id: number, on: boolean) => {
+    const next = new Set(chosen);
+    if (on) next.add(String(id));
+    else next.delete(String(id));
+    onChange([...next].join(","));
+  };
+  return (
+    <div className="min-w-0" data-setting={setting.key}>
+      <p className="mb-1 flex items-center gap-1 text-xs font-medium text-ink-2">
+        {setting.label}
+        <span className="font-mono text-[10px] text-muted">{setting.key}</span>
+      </p>
+      <div className="flex flex-col gap-1 text-xs text-ink">
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            name={name}
+            disabled={disabled}
+            checked={mode === "calls"}
+            onChange={() => onChange("")}
+          />
+          Same as Broadcastify Calls
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            name={name}
+            disabled={disabled}
+            checked={mode === "all"}
+            onChange={() => onChange("all")}
+          />
+          Every system
+        </label>
+        {systems.map((system) => (
+          <label key={system.id} className="flex items-center gap-2 pl-5">
+            <input
+              type="checkbox"
+              disabled={disabled}
+              checked={chosen.has(String(system.id))}
+              onChange={(event) => toggle(system.id, event.target.checked)}
+            />
+            {system.name}
+            <span className="font-mono text-[10px] text-muted">#{system.id}</span>
+            {system.trunked ? null : <span className="text-[10px] text-muted">conventional</span>}
+          </label>
+        ))}
+      </div>
+      <p className="mt-1 text-[11px] leading-snug text-muted">
+        {mode === "list" && chosen.size === 0 ? "Nothing ticked: the feed follows the Calls list. " : ""}
         {setting.description}
       </p>
     </div>

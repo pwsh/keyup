@@ -33,6 +33,7 @@ import { useTheme } from "../../state/theme";
 import { CategoryIcon } from "../ui/CategoryIcon";
 import { QualityIcon } from "../ui/QualityIcon";
 import { Tip } from "../ui/Tooltip";
+import { PagedChip } from "./PagedChip";
 
 export const ROW_HEIGHT = 40;
 
@@ -285,6 +286,9 @@ const COLUMNS: Record<CallColumnKey, Column> = {
               colour, once a dot here, is left to the talkgroup pages. */}
           <span className={CHANNEL_NAME}>{call.patch_label ?? callTalkgroupLabel(call)}</span>
           <span className="shrink-0 text-[11px] tabular-nums text-muted">{call.tgid}</span>
+          {/* Who the tones paged, from the tone plan: what a reader scanning a fire
+              channel is looking for, beside the channel it was heard on. */}
+          <PagedChip pages={call.pages} className="max-w-[18ch]" />
         </>
       ),
   },
@@ -889,6 +893,7 @@ export const CallCard = memo(function CallCard({
             <span className="tabular-nums">{call.radio_label ?? "unresolved"}</span>
             <span className="tabular-nums">{formatDuration(call.duration_s)}</span>
             <QualityIcon quality={call.transcript_quality} reason={quietReason(call)} />
+            <PagedChip pages={call.pages} />
           </div>
           <p className="mt-1 line-clamp-2 max-w-[75ch] text-sm leading-[1.45] text-ink">
             {call.transcript_text ? (

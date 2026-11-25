@@ -21,7 +21,7 @@ from sqlalchemy import func, select
 from app.backfill_priority import DEFAULT_BATCH_SIZE as PRIORITY_BATCH_SIZE
 from app.config import get_settings
 from app.flag_hallucinations import DEFAULT_BATCH_SIZE as HALLUCINATION_BATCH_SIZE
-from app.models import Agency, Call, System, Talkgroup
+from app.models import Agency, AudioProfile, Call, System, Talkgroup
 from app.refile_audio import DEFAULT_BATCH_SIZE as REFILE_BATCH_SIZE
 from app.repair import DEFAULT_BATCH_SIZE, PHANTOM_SYSTEM_NAME, merge_phantom_system
 from app.repair_fragment_duplicates import DEFAULT_BATCH_SIZE as FRAGMENT_BATCH_SIZE
@@ -47,6 +47,8 @@ activity_app = typer.Typer(help="The operational activity log of the pipeline.")
 transcripts_app = typer.Typer(help="Stored transcripts: quality repairs and backfills.")
 bcfy_app = typer.Typer(help="Broadcastify feed-owner statistics (docs/BCFY_STATS.md).")
 sites_app = typer.Typer(help="Sites: the control-channel message registry.")
+radios_app = typer.Typer(help="Radios: aliases and other directory maintenance.")
+pages_app = typer.Typer(help="Tone pages: re-match stored calls, suggest entries (docs/TONE_PAGES.md).")
 app.add_typer(db_app, name="db")
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(playlist_app, name="playlist")
@@ -58,6 +60,8 @@ app.add_typer(activity_app, name="activity")
 app.add_typer(transcripts_app, name="transcripts")
 app.add_typer(bcfy_app, name="bcfy-stats")
 app.add_typer(sites_app, name="sites")
+app.add_typer(radios_app, name="radios")
+app.add_typer(pages_app, name="pages")
 
 log = logging.getLogger("app.cli")
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -213,7 +217,7 @@ def playlist_import_cmd(
 
     session = _session()
     try:
-        summary = import_file(session, file, system=system)
+        summary = import_file(session, file, system=system, by="cli")
         session.commit()
         _echo(summary.__dict__)
     finally:
@@ -1234,6 +1238,90 @@ def mark_shared_cmd(
         session.close()
 
 
+@app.command("system-stt")
+def system_stt_cmd(  # noqa: PLR0913 - one option per column
+    name: Annotated[str, typer.Argument(help="the system's name, exactly as keyup lists it")],
+    lead: Annotated[
+        str | None,
+        typer.Option("--lead", help="prompt lead replacing 'public safety radio traffic'; '' clears"),
+    ] = None,
+    vocabulary: Annotated[
+        str | None,
+        typer.Option("--vocabulary", help="the system's own terms, comma-separated; '' clears"),
+    ] = None,
+    global_vocabulary: Annotated[
+        bool | None,
+        typer.Option(
+            "--global-vocabulary/--no-global-vocabulary",
+            help="mix the archive-wide vocabulary (other systems, roster, aliases) into the prompt",
+        ),
+    ] = None,
+    hotwords: Annotated[
+        str | None,
+        typer.Option("--hotwords", help="hotword terms, comma-separated; '' clears"),
+    ] = None,
+    default_profile: Annotated[
+        str | None,
+        typer.Option("--default-profile", help="audio profile name for talkgroups with none; '' clears"),
+    ] = None,
+) -> None:
+    """Show or set one system's transcription settings and default audio profile.
+
+    The same fields as ``PATCH /api/systems/{id}`` and the system dialog on the Sites page
+    (docs/STT.md, "Per-system prompts").  Only the options given are written; with none,
+    the current settings are printed and nothing changes.  The transcription worker picks a
+    change up within ten minutes (its prompt cache).
+
+    ``keyup system-stt "Example Airband" --lead "air traffic control radio" \
+    --vocabulary "squawk, runway" --no-global-vocabulary --default-profile "AM airband"``
+    """
+    session = _session()
+    try:
+        row = session.scalars(select(System).where(System.name == name)).one_or_none()
+        if row is None:
+            typer.echo(f"no system named {name!r}", err=True)
+            raise typer.Exit(code=2)
+        for column, value in (
+            ("stt_prompt_lead", lead),
+            ("stt_vocabulary", vocabulary),
+            ("stt_hotwords", hotwords),
+        ):
+            if value is not None:
+                setattr(row, column, value.strip() or None)
+        if global_vocabulary is not None:
+            row.stt_global_vocabulary = global_vocabulary
+        if default_profile is not None:
+            if default_profile.strip():
+                profile_id = session.scalar(
+                    select(AudioProfile.id).where(AudioProfile.name == default_profile.strip())
+                )
+                if profile_id is None:
+                    typer.echo(f"no audio profile named {default_profile!r}", err=True)
+                    raise typer.Exit(code=2)
+                row.default_audio_profile_id = profile_id
+            else:
+                row.default_audio_profile_id = None
+        session.commit()
+        profile_name = (
+            session.scalar(select(AudioProfile.name).where(AudioProfile.id == row.default_audio_profile_id))
+            if row.default_audio_profile_id is not None
+            else None
+        )
+        _echo(
+            {
+                "system": row.name,
+                "id": row.id,
+                "stt_prompt_lead": row.stt_prompt_lead,
+                "stt_vocabulary": row.stt_vocabulary,
+                "stt_global_vocabulary": row.stt_global_vocabulary,
+                "stt_hotwords": row.stt_hotwords,
+                "default_audio_profile": profile_name,
+            }
+        )
+    finally:
+        session.close()
+
+
 @app.command("classify-talkgroups")
 def classify_talkgroups_cmd(
     rules: Annotated[
@@ -2094,6 +2182,205 @@ def sites_name_message_kinds(
     _echo(result.as_dict())
 
 
+@sites_app.command("crosscheck")
+def sites_crosscheck(
+    file: Annotated[
+        Path,
+        typer.Argument(
+            help="a radio list with CNTRL/NAC/NETSYS (the sighting CSV)", exists=True, dir_okay=False
+        ),
+    ],
+    fmt: Annotated[
+        str, typer.Option("--format", help="text (default), json or csv")
+    ] = "text",
+    systems: Annotated[
+        list[str] | None,
+        typer.Option("--system", help="only the list's rows for this system name (repeatable)"),
+    ] = None,
+) -> None:
+    """Cross-check an outside list's control channels against keyup and RadioReference.
+
+    Read-only (P7, docs in ``app/rr/crosscheck.py``): the list is parsed with the radio
+    import's adapters, each site's majority ``CNTRL`` is put beside keyup's
+    ``site_frequencies``, the neighbours' ``adjacent_sites`` announcements and the
+    ``rr_sites`` cache, and every site is called agree / disagree / unknown_to_keyup /
+    unknown_to_rr.  Nothing is written; the transaction is read-only.
+    """
+    from sqlalchemy import text
+
+    from app.ingest.radio_alias_import import read_records
+    from app.rr.crosscheck import crosscheck_control_channels, findings_csv, gather, summarise
+
+    if fmt not in ("text", "json", "csv"):
+        raise typer.BadParameter("expected text, json or csv", param_hint="--format")
+    try:
+        _, records = read_records(file.read_bytes(), filename=file.name)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="FILE") from exc
+    if systems:
+        wanted = {name.casefold() for name in systems}
+        records = [r for r in records if (r.system_hint or "").casefold() in wanted]
+    counts = gather(records)
+
+    session = _session()
+    try:
+        session.execute(text("SET TRANSACTION READ ONLY"))
+        findings = crosscheck_control_channels(session, counts)
+    finally:
+        session.rollback()
+        session.close()
+
+    if fmt == "json":
+        _echo({"summary": summarise(findings, counts), "findings": [f.as_dict() for f in findings]})
+        return
+    if fmt == "csv":
+        typer.echo(findings_csv(findings), nl=False)
+        return
+    for finding in findings:
+        item = finding.as_dict()
+        listed = item["list"]
+        typer.echo(
+            f"{item['kind']:<16} {item['site'] or '?':<20} NAC {item['nac_hex'] or '-':>3} "
+            f"list {listed['control_mhz']} ({listed['majority_rows']}/{listed['control_rows']} rows)"
+            + (f"  disagrees with {', '.join(item['disagrees_with'])}" if item["disagrees_with"] else "")
+        )
+    summary = summarise(findings, counts)
+    typer.echo(
+        f"{summary['sites_with_control']} sites with a control channel; "
+        + ", ".join(f"{kind} {n}" for kind, n in summary["by_kind"].items())
+    )
+
+
+# ---- radios suspect-aliases (P8) ---------------------------------------------------------
+
+
+@radios_app.command("suspect-aliases")
+def radios_suspect_aliases_cmd(
+    rules: Annotated[
+        list[str] | None,
+        typer.Option("--rule", help="only radios this rule flags (repeatable); default: every rule"),
+    ] = None,
+    system: Annotated[
+        str | None, typer.Option("--system", help="only this system (name or id)")
+    ] = None,
+    as_csv: Annotated[
+        bool, typer.Option("--csv", help="print every flagged radio as CSV instead of the summary")
+    ] = False,
+    limit: Annotated[
+        int, typer.Option("--limit", min=0, help="radios listed after the summary (0: none)")
+    ] = 50,
+) -> None:
+    """Report radios whose alias looks wrong: truncated, unreadable, a number, shared, a test.
+
+    Read-only (P8, rules in ``app/services/suspect_aliases.py``): prints each rule's count,
+    then the flagged radios; ``--csv`` prints all of them as the Admin report's CSV.  The
+    Radios page shows the same set with ``?flag=<rule>``.
+    """
+    from sqlalchemy import text  # noqa: PLC0415
+
+    from app import runtime_settings  # noqa: PLC0415
+    from app.services import suspect_aliases as suspects  # noqa: PLC0415
+
+    unknown = sorted(set(rules or ()) - set(suspects.RULES))
+    if unknown:
+        raise typer.BadParameter(
+            f"unknown rule {', '.join(unknown)}; expected one of {', '.join(suspects.RULES)}",
+            param_hint="--rule",
+        )
+    session = _session()
+    try:
+        session.execute(text("SET TRANSACTION READ ONLY"))
+        system_id: int | None = None
+        if system is not None:
+            by_name = func.lower(System.name) == system.lower()
+            named = System.id == int(system) if system.isdigit() else by_name
+            row = session.scalar(select(System).where(named))
+            if row is None:
+                raise typer.BadParameter(f"no system {system!r}", param_hint="--system")
+            system_id = row.id
+        settings = runtime_settings.effective_settings(session, base=get_settings())
+        result = suspects.evaluate(session, settings, system_id=system_id)
+        pks = result.matching(rules)
+        rows = suspects.load_rows(session, result, pks if as_csv else pks[:limit])
+        # Rendered inside the transaction: the rows expire with it.
+        output = suspects.to_csv(rows) if as_csv else None
+        items = [row.as_dict() for row in rows]
+    finally:
+        session.rollback()
+        session.close()
+
+    if output is not None:
+        typer.echo(output, nl=False)
+        return
+    for line in suspects.summary(result):
+        state = str(line["count"]) if line["available"] else f"off ({line['note']})"
+        typer.echo(f"{line['rule']:<24} {state:>6}  {line['label']}")
+    typer.echo(f"{len(pks)} radios flagged" + (f" by {', '.join(rules)}" if rules else ""))
+    for item in items:
+        typer.echo(
+            f"  #{item['id']:<7} {item['system_name'] or item['system_id']} {item['radio_id']:>9}"
+            f"  {item['alias'] or '-':<16} "
+            + "; ".join(f"{rule}: {detail}" for rule, detail in item["details"].items())
+        )
+    if len(pks) > len(items):
+        typer.echo(f"  … {len(pks) - len(items)} more (--limit, or --csv for all)")
+
+
+# ---- radios infer (P4) -------------------------------------------------------------------
+
+
+@radios_app.command("infer")
+def radios_infer_cmd(
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="report what would be suggested; write nothing")
+    ] = False,
+    system: Annotated[
+        str | None, typer.Option("--system", help="only this system (name or id)")
+    ] = None,
+) -> None:
+    """Refresh the agency / kind / home-system *suggestions* of every radio (P4).
+
+    Evaluates the alias prefix rules (Admin -> Radios) and, when it is on, the county-prefix
+    convention; writes only the suggestion columns, never a radio's agency, kind or home
+    system (an admin accepts those on the Radios page).  The worker does this nightly for
+    radios with no agency.  See docs/TALKGROUPS.md.
+    """
+    from app import runtime_settings  # noqa: PLC0415
+    from app.services import radio_inference as inference  # noqa: PLC0415
+
+    session = _session()
+    try:
+        system_id: int | None = None
+        if system is not None:
+            by_name = func.lower(System.name) == system.lower()
+            named = System.id == int(system) if system.isdigit() else by_name
+            row = session.scalar(select(System).where(named))
+            if row is None:
+                raise typer.BadParameter(f"no system {system!r}", param_hint="--system")
+            system_id = row.id
+        settings = runtime_settings.effective_settings(session, base=get_settings())
+        result = inference.run(session, settings, system_id=system_id, dry_run=dry_run, commit=not dry_run)
+        if dry_run:
+            session.rollback()
+        else:
+            session.commit()
+    finally:
+        session.close()
+    summary = result.as_dict()
+    verb = "would change" if dry_run else "changed"
+    typer.echo(f"{summary['radios']} radios evaluated; {summary['changed']} {verb}")
+    for name, n in summary["suggested"].items():
+        typer.echo(f"  {name:<12} {n:>6} radios with a suggestion")
+    for item in summary["by_rule"]:
+        rule = f"rule {item['rule_id']}"
+        typer.echo(f"    {item['field']:<12} {rule:<20} -> {item['value']!s:<12} {item['radios']:>6}")
+    if dry_run:
+        typer.echo("dry run: nothing written")
+
+
+# ---- end radios infer (P4) ---------------------------------------------------------------
+
+
 
 @transcripts_app.command("search-vocab")
 def transcripts_search_vocab_cmd(
@@ -2119,6 +2406,455 @@ def transcripts_search_vocab_cmd(
     finally:
         session.close()
     _echo(summary)
+
+
+@radios_app.command("promote-aliases")
+def radios_promote_aliases_cmd(
+    since: Annotated[
+        str | None,
+        typer.Option(
+            "--since",
+            help="first call start (YYYY-MM-DD or ISO; default: the consensus window ago)",
+        ),
+    ] = None,
+    until: Annotated[
+        str | None, typer.Option("--until", help="end of the range, exclusive (default: now)")
+    ] = None,
+    step_days: Annotated[
+        int, typer.Option("--step-days", min=1, help="days of calls read per window")
+    ] = 7,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="report what would change and write nothing")
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="walk a range an earlier backfill already walked (counts twice)"),
+    ] = False,
+) -> None:
+    """Fold the on-air talker aliases of past calls into the radios and promote the consensus.
+
+    The backfill for the worker's 15-minute promotion pass (docs/TALKGROUPS.md): reads
+    ``calls`` a window at a time by start time — read-only — adds each radio's talker
+    aliases to its alias candidates, then makes each touched radio's on-air consensus its
+    alias, never over one an operator set.  It counts only calls the worker has not (its
+    watermark, which it sets first if the worker has not run yet), commits each window, and
+    records the range so a second run over it is refused.
+    """
+    from app import runtime_settings  # noqa: PLC0415
+    from app.services.alias_promotion import backfill  # noqa: PLC0415
+
+    session = _session()
+    try:
+        settings = runtime_settings.effective_settings(session, base=get_settings())
+        now = datetime.now(UTC)
+        end = _cli_moment(until, "--until") or now
+        start = _cli_moment(since, "--since") or (
+            now - timedelta(days=max(1, int(settings.alias_promote_window_days)))
+        )
+
+        def progress(window_start: datetime, window_end: datetime, report: Any) -> None:
+            typer.echo(
+                f"{window_start.date()}..{window_end.date()}: {report.calls} calls,"
+                f" {report.pairs} candidate pairs so far",
+                err=True,
+            )
+
+        try:
+            report = backfill(
+                session,
+                settings,
+                since=start,
+                until=end,
+                step=timedelta(days=step_days),
+                dry_run=dry_run,
+                force=force,
+                now=now,
+                progress=progress,
+            )
+        except ValueError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+    finally:
+        session.close()
+    _echo(report.as_dict())
+# ---- alias-T7: radio sightings (P5) ------------------------------------------------------
+
+
+@radios_app.command("backfill-sightings")
+def radios_backfill_sightings_cmd(
+    since: Annotated[
+        str | None,
+        typer.Option("--since", help="first day to fold (YYYY-MM-DD or ISO; default: the oldest call)"),
+    ] = None,
+    until: Annotated[
+        str | None,
+        typer.Option("--until", help="stop before this day (YYYY-MM-DD or ISO; default: now)"),
+    ] = None,
+    step_days: Annotated[
+        int, typer.Option("--step-days", min=1, help="days per window, one committed transaction each")
+    ] = 7,
+    source: Annotated[
+        list[str] | None,
+        typer.Option("--source", help="call or event (repeat; default: both)"),
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="read and count; write nothing")
+    ] = False,
+    rebuild: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild",
+            help="first delete every heard sighting and the backfill record, then fold the whole range",
+        ),
+    ] = False,
+) -> None:
+    """Fold the archive's history into ``radio_sightings`` (where each radio was heard).
+
+    The worker folds new calls and radio events every 15 minutes from the moment it first
+    ran; this folds everything before that, one ``--step-days`` window of ``started_at`` at a
+    time.  Read-only on ``calls`` and ``radio_events``; each window is committed and
+    recorded, so it is safe to interrupt and to run again — a window already folded is
+    skipped.  ``--rebuild`` starts over (imported lists' rows are kept).
+    """
+    from sqlalchemy import func, select  # noqa: PLC0415
+
+    from app.models import Call  # noqa: PLC0415
+    from app.services import sighting_fold  # noqa: PLC0415
+
+    sources = tuple(source or sighting_fold.SOURCES)
+    unknown = [name for name in sources if name not in sighting_fold.SOURCES]
+    if unknown:
+        typer.echo(f"--source must be call or event, not {', '.join(unknown)}", err=True)
+        raise typer.Exit(code=2)
+    if rebuild and dry_run:
+        typer.echo("--rebuild cannot be combined with --dry-run", err=True)
+        raise typer.Exit(code=2)
+
+    session = _session()
+    try:
+        start = _cli_moment(since, "--since")
+        if start is None:
+            oldest = session.scalar(select(func.min(Call.started_at)))
+            if oldest is None:
+                _echo({"windows": 0, "note": "no calls in the archive"})
+                return
+            start = datetime.combine(oldest.astimezone(UTC).date(), datetime.min.time(), tzinfo=UTC)
+        stop = _cli_moment(until, "--until") or datetime.now(UTC)
+        if stop <= start:
+            typer.echo("--until must be after --since", err=True)
+            raise typer.Exit(code=2)
+        if rebuild:
+            sighting_fold.rebuild(session)
+        report = sighting_fold.backfill(
+            session,
+            since=start,
+            until=stop,
+            step_days=step_days,
+            sources=sources,
+            dry_run=dry_run,
+            progress=lambda line: typer.echo(f"  {line}", err=True),
+        )
+        _echo(report.as_dict())
+    finally:
+        session.close()
+
+
+# ---- end alias-T7 -----------------------------------------------------------------------
+
+
+# --------------------------------------------------------------------------------------
+# radios: alias list import (P3; the ``radios_app`` group is declared at the top)
+# --------------------------------------------------------------------------------------
+
+def _cli_system_map(pairs: list[str]) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for pair in pairs:
+        name, sep, target = pair.partition("=")
+        if not sep or not name.strip() or not target.strip():
+            typer.echo(f"--system-map {pair!r} is not NAME=TARGET", err=True)
+            raise typer.Exit(code=2)
+        mapping[name.strip()] = target.strip()
+    return mapping
+
+
+def _print_import_report(batch_id: int, status: str, report: dict[str, Any]) -> None:
+    rows, match = report.get("rows") or {}, report.get("match") or {}
+    outcomes = (report.get("alias") or {}).get("by_outcome") or {}
+    change = report.get("would_change") or {}
+    typer.echo(f"batch {batch_id} ({status}), format {report.get('source_format')}")
+    if report.get("origin"):
+        typer.echo(f"  origin:   {report['origin']}")
+    typer.echo(
+        f"  rows:     {rows.get('read', 0)} read, {rows.get('planned', 0)} planned, "
+        f"{rows.get('rejected', 0)} rejected"
+    )
+    for label, counts in (
+        ("rejected", rows.get("rejected_by_reason")),
+        ("skipped", rows.get("skipped_by_system")),
+        ("warnings", rows.get("warnings")),
+    ):
+        if counts:
+            typer.echo(f"  {label + ':':<9} " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+    typer.echo(
+        f"  match:    {match.get('matched', 0)} matched, {match.get('ambiguous', 0)} ambiguous, "
+        f"{match.get('not_heard', 0)} not heard by this archive (skipped, never created)"
+    )
+    typer.echo("  aliases:  " + (", ".join(f"{k} {v}" for k, v in outcomes.items() if v) or "none"))
+    typer.echo(
+        f"  changes:  {change.get('radio_aliases', 0)} radio alias(es), "
+        f"{change.get('alias_candidates', 0)} candidate(s), "
+        f"{change.get('external_sightings', 0)} external sighting(s)"
+    )
+    shared = report.get("shared_aliases") or {}
+    if shared.get("count"):
+        typer.echo(f"  shared:   {shared['count']} alias(es) carried by >= {shared.get('min_ids')} ids")
+    numeric = report.get("numeric_only") or {}
+    if numeric.get("count"):
+        typer.echo(f"  numeric:  {numeric['count']} numeric-only alias(es)")
+    if report.get("unknown_sites"):
+        typer.echo(f"  sites:    {len(report['unknown_sites'])} site name(s) keyup does not know")
+    if report.get("unknown_talkgroups"):
+        typer.echo(f"  tgids:    {len(report['unknown_talkgroups'])} talkgroup(s) keyup does not know")
+
+
+@radios_app.command("import")
+def radios_import_cmd(
+    file: Annotated[
+        Path | None, typer.Argument(help="the radio list (sighting CSV, generic CSV or sdrtrunk default.xml)")
+    ] = None,
+    system_map: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--system-map",
+            help="NAME=TARGET: a system the list names -> a keyup system name, or skip; "
+            "repeat per system; * maps rows that name none",
+        ),
+    ] = None,
+    origin: Annotated[
+        str | None, typer.Option("--origin", help="where the list came from (kept on the batch)")
+    ] = None,
+    fmt: Annotated[
+        str, typer.Option("--format", help="auto, sighting_csv, generic_csv or sdrtrunk_xml")
+    ] = "auto",
+    report: Annotated[
+        Path | None, typer.Option("--report", help="also write the per-row dry-run report CSV here")
+    ] = None,
+    apply: Annotated[
+        int | None, typer.Option("--apply", help="commit this reviewed dry-run batch (no FILE)")
+    ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="with --apply: commit although the same list is already committed")
+    ] = False,
+) -> None:
+    """Dry-run a radio alias list, or commit a reviewed dry run with ``--apply``.
+
+    Without ``--apply`` nothing but the batch record is written: the summary and the batch
+    id are printed (``--report`` writes the per-row table).  Review it, then
+    ``keyup radios import --apply BATCH_ID``.  Radios this archive never heard are skipped,
+    never created.  ``--apply`` commits a chunk of radios per transaction; if it stops part
+    way, run the same ``--apply`` again to continue (or ``import-revert`` to take back what it
+    did).  See docs/RADIO_IMPORT.md.
+    """
+    import hashlib  # noqa: PLC0415
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+    from app.ingest import radio_alias_commit as committer  # noqa: PLC0415
+    from app.ingest import radio_alias_import as importer  # noqa: PLC0415
+    from app.models import RadioImportBatch  # noqa: PLC0415
+
+    session = _session()
+    try:
+        if apply is not None:
+            if file is not None or system_map:
+                typer.echo("--apply takes a batch id only: no FILE or --system-map", err=True)
+                raise typer.Exit(code=2)
+            try:
+                result = committer.commit(session, apply, by="cli", force=force)
+            except LookupError as exc:
+                typer.echo(f"no import batch {apply}", err=True)
+                raise typer.Exit(code=1) from exc
+            except (committer.ImportStateError, committer.DuplicateImport) as exc:
+                session.rollback()
+                typer.echo(str(exc), err=True)
+                raise typer.Exit(code=1) from exc
+            except committer.PlanDrift as exc:
+                session.rollback()
+                typer.echo(str(exc), err=True)
+                typer.echo(json.dumps(exc.detail, indent=2, default=str), err=True)
+                raise typer.Exit(code=1) from exc
+            session.commit()
+            typer.echo(f"batch {apply} committed")
+            if result.forced:
+                typer.echo("  (forced: the same list was already committed)")
+            _echo(result.as_dict())
+            return
+
+        if file is None:
+            typer.echo("FILE is required (or --apply BATCH_ID)", err=True)
+            raise typer.Exit(code=2)
+        if not system_map:
+            typer.echo("--system-map is required: map each system the list names, or skip it", err=True)
+            raise typer.Exit(code=2)
+        mapping = _cli_system_map(system_map)
+        data = file.read_bytes()
+        try:
+            source_format, records = importer.read_records(
+                data, fmt=fmt, filename=file.name, tz=ZoneInfo(get_settings().tz)
+            )
+            plan = importer.plan(session, records, source_format=source_format, system_map=mapping)
+        except ValueError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=2) from exc
+        batch = importer.create_dry_run_batch(
+            session,
+            plan,
+            sha256=hashlib.sha256(data).hexdigest(),
+            filename=file.name,
+            origin=(origin or "").strip() or None,
+            created_by="cli",
+            options={"format": fmt, "shared_alias_min": plan.shared_alias_min},
+        )
+        duplicate = committer.find_duplicate(session, batch)
+        session.commit()
+        stored = session.get(RadioImportBatch, batch.id)
+        assert stored is not None
+        _print_import_report(stored.id, stored.status, stored.report or {})
+        if report is not None:
+            report.write_text(importer.report_csv(stored.report or {}), encoding="utf-8")
+            typer.echo(f"  report:   {report}")
+        if duplicate is not None:
+            typer.echo(f"  note:     this list is already committed as batch {duplicate} (--force to repeat)")
+        typer.echo(f"dry run only; review, then: keyup radios import --apply {stored.id}")
+    finally:
+        session.close()
+
+
+@radios_app.command("import-revert")
+def radios_import_revert_cmd(
+    batch_id: Annotated[int, typer.Argument(help="the committed import batch")],
+) -> None:
+    """Revert a committed radio list import (aliases edited since are kept).
+
+    Also takes back a commit that stopped part way.  Runs a chunk of radios per
+    transaction; if it stops part way, run it again to continue."""
+    from app.ingest import radio_alias_commit as committer  # noqa: PLC0415
+
+    session = _session()
+    try:
+        try:
+            result = committer.revert(session, batch_id, by="cli")
+        except LookupError as exc:
+            typer.echo(f"no import batch {batch_id}", err=True)
+            raise typer.Exit(code=1) from exc
+        except committer.ImportStateError as exc:
+            session.rollback()
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        session.commit()
+        typer.echo(f"batch {batch_id} reverted")
+        _echo(result.as_dict())
+    finally:
+        session.close()
+
+
+def _system_ids(session: Any, values: list[str] | None) -> list[int] | None:
+    """``--system`` values (an id or a name, repeatable) as system ids; exits on an unknown one."""
+    if not values:
+        return None
+    out: list[int] = []
+    for value in values:
+        text_value = value.strip()
+        row = (
+            session.get(System, int(text_value))
+            if text_value.isdigit()
+            else session.scalars(select(System).where(func.upper(System.name) == text_value.upper())).first()
+        )
+        if row is None:
+            typer.echo(f"--system: no system {value!r}", err=True)
+            raise typer.Exit(code=2)
+        out.append(row.id)
+    return out
+
+
+@pages_app.command("rematch")
+def pages_rematch_cmd(
+    since: Annotated[
+        str | None,
+        typer.Option("--since", help="only calls started at or after this date (YYYY-MM-DD or ISO)"),
+    ] = None,
+    until: Annotated[
+        str | None,
+        typer.Option("--until", help="only calls started before this date (YYYY-MM-DD or ISO)"),
+    ] = None,
+    system: Annotated[
+        list[str] | None,
+        typer.Option("--system", help="only this system (id or name); repeatable"),
+    ] = None,
+    batch: Annotated[int, typer.Option("--batch", help="calls per transaction")] = 500,
+) -> None:
+    """Re-match stored calls against the tone plan, from the tones already on each call.
+
+    Reads ``calls.audio_meta`` — no audio, no ffmpeg — for every call the audio pass found a
+    tone in (an indexed set, a small fraction of the archive), replaces its ``call_pages``
+    rows, re-links twins and re-marks test pages.  Commits every ``--batch`` calls, so it can
+    be stopped and run again.  Never fires an alert.  Run it after editing the tone plan.
+    """
+    from app.runtime_settings import effective_settings  # noqa: PLC0415
+    from app.services.pages import rematch  # noqa: PLC0415
+
+    session = _session()
+    try:
+        stats = rematch(
+            session,
+            effective_settings(session),
+            since=_cli_moment(since, "--since"),
+            until=_cli_moment(until, "--until"),
+            system_ids=_system_ids(session, system),
+            batch_size=max(1, batch),
+            progress=lambda done: typer.echo(
+                f"... {done['calls']} calls, {done['matched']} matched", err=True
+            ),
+        )
+    finally:
+        session.close()
+    _echo(stats)
+
+
+@pages_app.command("suggest")
+def pages_suggest_cmd(
+    days: Annotated[int, typer.Option("--days", help="how far back to look")] = 30,
+    min_count: Annotated[
+        int, typer.Option("--min-count", help="page events a pair needs before it is suggested")
+    ] = 5,
+    as_json: Annotated[bool, typer.Option("--json", help="print JSON rather than a table")] = False,
+) -> None:
+    """Suggest tone-plan entries: unnamed pairs and the unit dispatch named after them.
+
+    For each two-tone pair no enabled entry matches, heard at least ``--min-count`` times
+    in the last ``--days``, reads the transcripts for the first named unit (a leading phrase
+    ending in Fire, FD, Ambulance, EMS, Rescue or Department) and proposes the most common
+    one, with its share among the transcripts that named anything.  Read only; accept one in
+    Admin → Tone plan.
+    """
+    from app.services.pages import suggest  # noqa: PLC0415
+
+    session = _session()
+    try:
+        found = suggest(session, days=days, min_count=min_count)
+    finally:
+        session.close()
+    if as_json:
+        _echo([item.__dict__ for item in found])
+        return
+    if not found:
+        typer.echo("no unnamed pair heard often enough")
+        return
+    typer.echo(f"{'A Hz':>7} {'B Hz':>7} {'n':>5} {'named':>5} {'conf':>5}  label")
+    for item in found:
+        typer.echo(
+            f"{item.a_hz:7.1f} {item.b_hz:7.1f} {item.n:5d} {item.named:5d} "
+            f"{item.confidence:5.2f}  {item.label or '-'}"
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover
