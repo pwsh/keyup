@@ -134,6 +134,108 @@ def test_an_identical_hash_inside_the_window_still_matches(session, settings) ->
     assert result.rule == "identical sha256"
 
 
+def _sibling_group(session, *, primary_kw: dict, newcomer_kw: dict) -> tuple[Call, Call]:  # noqa: ANN001
+    """A primary on site A from ``rec-01``, a voiceless sibling hidden behind it, and a
+    newcomer carrying the sibling's bytes.  Returns ``(primary, newcomer)``."""
+    from app.ingest.service import upsert_site
+
+    primary = _call(
+        session,
+        started_at=BASE,
+        duration=6.0,
+        tgids=(2,),
+        source_instance="rec-01",
+        sha256="a" * 64,
+        path="synthetic/primary.mp3",
+        **primary_kw,
+    )
+    sibling = _call(
+        session,
+        started_at=BASE + timedelta(seconds=1),
+        duration=1.2,
+        tgids=(2,),
+        source_instance="rec-02",
+        sha256=SQUELCH,
+        path="synthetic/sibling.mp3",
+    )
+    newcomer = _call(
+        session,
+        started_at=BASE + timedelta(seconds=7),
+        duration=1.2,
+        tgids=(2,),
+        sha256=SQUELCH,
+        path="synthetic/newcomer.mp3",
+        **{"source_instance": "rec-01", **newcomer_kw},
+    )
+    site = upsert_site(session, primary.system_id, "Site A")
+    primary.site_id = sibling.site_id = newcomer.site_id = site
+    sibling.duplicate_of = primary.id
+    session.commit()
+    return primary, newcomer
+
+
+def test_a_hash_sibling_does_not_carry_a_same_recorder_call_into_its_primary(
+    session,  # noqa: ANN001
+    settings,  # noqa: ANN001
+) -> None:
+    """The 2026-12-10 regression: a 0.144 s blip, byte-identical to a voiceless sibling, was
+    merged into the sibling's primary — a different recording from the same recorder on
+    the same site, which ``matches`` refuses.  The hash proves the newcomer is the
+    sibling's bytes, not the primary's transmission."""
+    primary, newcomer = _sibling_group(session, primary_kw={}, newcomer_kw={})
+
+    other, result = find_match(session, newcomer, ReconcileConfig.of(settings))
+
+    assert result.rule != "identical sha256"
+    assert other is None or other.id != primary.id
+
+
+def test_a_hash_sibling_does_not_carry_an_encrypted_call_into_a_clear_primary(
+    session,  # noqa: ANN001
+    settings,  # noqa: ANN001
+) -> None:
+    primary, newcomer = _sibling_group(
+        session,
+        primary_kw={"encrypted": False},
+        newcomer_kw={"encrypted": True, "source_instance": "rec-03"},
+    )
+
+    other, result = find_match(session, newcomer, ReconcileConfig.of(settings))
+
+    assert result.rule != "identical sha256"
+    assert other is None or other.id != primary.id
+
+
+def test_a_retransmit_of_the_primary_still_matches_on_its_hash(session, settings) -> None:  # noqa: ANN001
+    """Same recorder, same site, same bytes as the primary itself: a retransmit, still one."""
+    from app.ingest.service import upsert_site
+
+    primary = _call(
+        session,
+        duration=1.7,
+        tgids=(2,),
+        source_instance="rec-01",
+        sha256=SQUELCH,
+        path="synthetic/orig.mp3",
+    )
+    again = _call(
+        session,
+        started_at=BASE + timedelta(seconds=30),
+        duration=1.7,
+        tgids=(2,),
+        source_instance="rec-01",
+        sha256=SQUELCH,
+        path="synthetic/again.mp3",
+    )
+    primary.site_id = again.site_id = upsert_site(session, primary.system_id, "Site A")
+    session.commit()
+
+    other, result = find_match(session, again, ReconcileConfig.of(settings))
+
+    assert other is not None and other.id == primary.id
+    assert result.rule == "identical sha256"
+
+
 # --------------------------------------------------------------------------------------
 # the repair
 # --------------------------------------------------------------------------------------

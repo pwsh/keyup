@@ -86,8 +86,9 @@ export const NAV_ITEMS: NavItem[] = [
   { to: "/feeds", label: "Feeds", short: "Feeds", icon: Rss, help: "app.nav.feeds" },
   {
     to: "/embed/transcripts",
-    label: "Transcripts",
-    short: "Transcripts",
+    // What it is (a scrolling ticker of transcripts, in a tab of its own), not "Transcripts".
+    label: "Transcript ticker",
+    short: "Ticker",
     icon: SquareArrowOutUpRight,
     help: "app.nav.transcripts",
     external: true,

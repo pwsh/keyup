@@ -28,6 +28,7 @@ OFF = {
     "health_ingest_lag_minutes": 0,
     "health_stt_backlog_minutes": 0,
     "health_backup_max_age_hours": 0,
+    "health_failed_jobs": 0,
 }
 
 
@@ -364,6 +365,70 @@ def test_a_failed_delivery_is_logged_and_the_state_still_moves(session, tmp_path
     )
 
 
+def test_a_raise_nobody_heard_is_sent_again_until_it_gets_through(session, tmp_path) -> None:  # noqa: ANN001
+    """An alert relay that was down for the one moment that mattered must not end the story."""
+    from app.health import check
+    from app.models import Notification
+
+    now = datetime.now(UTC)
+    seed_call(session, now - timedelta(minutes=45))
+    health_rule(session)
+    settings = make_settings(tmp_path, health_ingest_lag_minutes=20)
+    tried: list[int] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+        tried.append(len(tried))
+        return httpx.Response(500)
+
+    broken = httpx.Client(transport=httpx.MockTransport(refuse))
+    hooks = Hooks()
+    for minute in range(31):
+        check(session, settings, now=now + timedelta(minutes=minute), client=broken)
+    (row,) = session.scalars(select(Notification)).all()
+    assert row.ok is False, "one row per alert, however often it is tried"
+    assert tried == [0, 1, 2], "the raise, then every 15 minutes rather than every pass"
+
+    assert check(session, settings, now=now + timedelta(minutes=44), client=hooks.client) == []
+    assert hooks.sent == []
+    check(session, settings, now=now + timedelta(minutes=45), client=hooks.client)
+    assert [p["state"] for p in hooks.sent] == ["raised"]
+    assert "90 min" in hooks.sent[0]["message"], "what is true now, not what was true then"
+    session.refresh(row)
+    assert (row.ok, row.error) == (True, None)
+    check(session, settings, now=now + timedelta(minutes=60), client=hooks.client)
+    assert len(hooks.sent) == 1
+
+
+def test_only_the_channel_that_failed_is_retried_and_never_after_recovery(session, tmp_path) -> None:  # noqa: ANN001
+    from app.health import check
+    from app.models import AlertRule
+
+    now = datetime.now(UTC)
+    old = seed_call(session, now - timedelta(minutes=45))
+    health_rule(session, name="good")
+    bad = AlertRule(
+        name="bad", kind="health", channels=["webhook"], channel_config={"webhook": {"url": f"{HOOK}/down"}}
+    )
+    session.add(bad)
+    session.commit()
+    tried: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tried.append(request.url.path)
+        return httpx.Response(503 if request.url.path.endswith("/down") else 204)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    settings = make_settings(tmp_path, health_ingest_lag_minutes=20)
+    check(session, settings, now=now, client=client)
+    check(session, settings, now=now + timedelta(minutes=15), client=client)
+    assert tried == ["/health", "/health/down", "/health/down"]
+
+    old.recorded_at = now + timedelta(minutes=30)  # calls are arriving again
+    session.commit()
+    check(session, settings, now=now + timedelta(minutes=30), client=client)
+    assert len(tried) == 3, "good now: there is nothing left to warn about"
+
+
 def test_an_unreadable_backup_directory_is_raised_not_skipped(session, tmp_path) -> None:  # noqa: ANN001
     """Mounted with the wrong owner or mode, the check must say so rather than go quiet."""
     from app.health import check
@@ -379,3 +444,116 @@ def test_an_unreadable_backup_directory_is_raised_not_skipped(session, tmp_path)
         backups.chmod(0o755)
     assert [t.state for t in raised] == ["raised"]
     assert "cannot read the backup directory" in raised[0].observation.message
+
+
+# --------------------------------------------------------------------------------------
+# failed work
+# --------------------------------------------------------------------------------------
+
+
+def _failures(session, kind: str, count: int, at: datetime, **kw) -> None:  # noqa: ANN001, ANN003
+    """``count`` rows of one queue that failed at ``at``."""
+    from app.models import AudioJob, CallExport, TranscriptionJob, WebhookDelivery
+
+    for n in range(count):
+        call = seed_call(session, at + timedelta(milliseconds=n))
+        if kind == "stt":
+            row = TranscriptionJob(call_id=call.id, status="failed", finished_at=at, **kw)
+        elif kind == "audio":
+            row = AudioJob(call_id=call.id, status="failed", finished_at=at, **kw)
+        elif kind == "export":
+            row = CallExport(call_id=call.id, service="openmhz", status="failed", updated_at=at, **kw)
+        else:
+            row = WebhookDelivery(
+                event="call.stored", subject_id=call.id, payload={}, status="failed", updated_at=at, **kw
+            )
+        session.add(row)
+    session.commit()
+
+
+@pytest.mark.parametrize("kind", ["stt", "audio", "export", "webhook"])
+def test_recent_failures_are_raised_and_old_parked_ones_are_not(session, tmp_path, kind) -> None:  # noqa: ANN001
+    from app.health import check
+
+    now = datetime.now(UTC)
+    settings = make_settings(tmp_path, health_failed_jobs=5, health_failed_window_hours=24)
+    _failures(session, kind, 30, now - timedelta(days=9))  # parked weeks ago: history
+    _failures(session, kind, 4, now - timedelta(hours=1))
+    assert check(session, settings, now=now) == []
+
+    _failures(session, kind, 1, now - timedelta(minutes=5))
+    (raised,) = check(session, settings, now=now)
+    assert (raised.observation.key, raised.state) == (f"{kind}_failed", "raised")
+    assert raised.observation.value == 5
+    assert "5 " in raised.message and "24 h" in raised.message
+
+    # A day after the last failure it clears by itself, with every row still there.
+    later = now + timedelta(hours=25)
+    check(session, settings, now=later)
+    (cleared,) = check(session, settings, now=later + timedelta(minutes=6))
+    assert (cleared.observation.key, cleared.state) == (f"{kind}_failed", "cleared")
+
+
+def test_a_count_sitting_on_the_threshold_does_not_flap(session, tmp_path) -> None:  # noqa: ANN001
+    from app.health import check
+    from app.models import AudioJob, HealthCondition
+
+    now = datetime.now(UTC)
+    settings = make_settings(tmp_path, health_failed_jobs=10)
+    _failures(session, "audio", 10, now - timedelta(hours=1))
+    assert len(check(session, settings, now=now)) == 1
+    for job in session.scalars(select(AudioJob).limit(4)):
+        job.status = "done"
+    session.commit()
+    check(session, settings, now=now + timedelta(minutes=1))
+    assert session.get(HealthCondition, "audio_failed").good_since is None, "6 of 10 is not recovered"
+    for job in session.scalars(select(AudioJob).where(AudioJob.status == "failed").limit(2)):
+        job.status = "done"
+    session.commit()
+    check(session, settings, now=now + timedelta(minutes=2))
+    assert session.get(HealthCondition, "audio_failed").good_since is not None
+
+
+def test_jobs_parked_by_an_outage_are_the_backlog_checks_business(session, tmp_path) -> None:  # noqa: ANN001
+    from app.health import check
+    from app.stt.worker import PARKED_BACKEND_UNAVAILABLE
+
+    now = datetime.now(UTC)
+    _failures(session, "stt", 20, now, parked_reason=PARKED_BACKEND_UNAVAILABLE)
+    assert check(session, make_settings(tmp_path, health_failed_jobs=5), now=now) == []
+
+
+def test_a_webhook_endpoint_that_is_down_is_raised_before_anything_is_given_up(session, tmp_path) -> None:  # noqa: ANN001
+    """Deliveries are parked after a day; an operator should not have to wait for that."""
+    from app.health import check
+    from app.models import WebhookDelivery
+
+    now = datetime.now(UTC)
+    on = make_settings(
+        tmp_path, health_failed_jobs=5, webhook_url="https://cad.example.test/hook", webhook_events="call.stored"
+    )
+    for n in range(3):
+        session.add(
+            WebhookDelivery(
+                event="call.stored", subject_id=n, payload={}, attempts=3 if n == 0 else 0,
+                created_at=now - timedelta(minutes=40), updated_at=now,
+            )
+        )
+    session.commit()
+    off = make_settings(tmp_path, health_failed_jobs=5)
+    assert check(session, off, now=now) == [], "webhooks switched off: a leftover queue is no alarm"
+
+    (raised,) = check(session, on, now=now)
+    assert raised.observation.key == "webhook_failed"
+    assert "3 deliveries" in raised.message
+    assert "example.test" not in raised.message  # /api/status is an open read
+
+    # One got through: whatever is still waiting, the endpoint is up.
+    session.add(
+        WebhookDelivery(
+            event="call.stored", payload={}, status="delivered", created_at=now, delivered_at=now, updated_at=now
+        )
+    )
+    session.commit()
+    check(session, on, now=now + timedelta(minutes=1))
+    assert [t.state for t in check(session, on, now=now + timedelta(minutes=7))] == ["cleared"]

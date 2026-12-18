@@ -11,6 +11,7 @@ function page(n: number, ids: number[], over: Partial<SearchResponse> = {}): Sea
     total_capped: false,
     page: n,
     page_size: 100,
+    next_cursor: null,
     facets: null,
     fuzzy: null,
     ...over,
@@ -45,6 +46,19 @@ describe("nextSearchPageParam", () => {
     expect(SEARCH_LIST_CAP).toBe(1000);
     expect(nextSearchPageParam(pages[8] as SearchResponse, pages.slice(0, 9))).toEqual({ page: 10 });
     expect(nextSearchPageParam(pages[9] as SearchResponse, pages)).toBeUndefined();
+  });
+
+  it("continues a time-ordered search from its cursor, to the same cap", () => {
+    // Every cursor page answers `page: 1`; only their number says how far the list is.
+    const pages = range(1, 10).map((n) =>
+      page(1, range(n * 100, 100), { total: 50_000, total_capped: true, next_cursor: `c${n}` }),
+    );
+    expect(nextSearchPageParam(pages[1] as SearchResponse, pages.slice(0, 2))).toEqual({ cursor: "c2" });
+    expect(nextSearchPageParam(pages[9] as SearchResponse, pages)).toBeUndefined();
+    const widened = page(1, range(1, 100), { fuzzy: WIDENED, next_cursor: "c" });
+    expect(nextSearchPageParam(widened, [widened])).toEqual({ cursor: "c", fuzzy: true });
+    const last = page(1, range(1, 40), { next_cursor: null });
+    expect(nextSearchPageParam(last, [page(1, range(1, 100), { next_cursor: "c" }), last])).toBeUndefined();
   });
 
   it("asks later pages for the widened search page 1 fell back to", () => {

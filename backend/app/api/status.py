@@ -63,8 +63,9 @@ COUNT_TTL_S = count_service.DEFAULT_TTL_S
         "24 h of five-minute samples; `disk_volumes` lists every filesystem the worker "
         "watches.\n\n"
         "`health` lists the health conditions the worker holds raised right now (a hot recorder "
-        "silent, no new calls, transcription stalled, the database backup overdue); empty when "
-        "all is well.\n\n"
+        "silent, no new calls, transcription stalled, the database backup overdue, "
+        "transcriptions, audio passes, webhook deliveries or exports failing); empty when all "
+        "is well.\n\n"
         "`counts.calls` is an estimate (`pg_class.reltuples`, within a couple of percent) "
         "refreshed at most once a minute, and `ingest` is a cached measurement that says how "
         "old it is in `as_of`/`cached_s`. Everything else is current. For a liveness probe "
@@ -72,7 +73,8 @@ COUNT_TTL_S = count_service.DEFAULT_TTL_S
         "**Guests** (no session, no token) get the same shape with the operator-only fields "
         "blanked: `version` and `audio_root` are empty, `uptime_s` is 0, `database.detail` and "
         "`ingest` are null, each disk's `path` is a neutral label (`audio storage`, "
-        "`storage 2`, …) and a `backup_stale` condition carries no `message`."
+        "`storage 2`, …) a `backup_stale` condition carries no `message`, and a `*_failed` "
+        "condition neither `message` nor `value`."
     ),
 )
 def status(db: DbSession, principal: OptionalPrincipal) -> SystemStatusOut:
@@ -179,6 +181,8 @@ def status(db: DbSession, principal: OptionalPrincipal) -> SystemStatusOut:
 
 #: Health checks whose ``message`` names a filesystem path (the backup directory).
 _PATH_BEARING_CHECKS = frozenset({"backup_stale"})
+#: …and those that say how much work failed, in the message and as the value.
+_FAILED_WORK_CHECKS = frozenset({"stt_failed", "audio_failed", "webhook_failed", "export_failed"})
 
 
 def guest_view(full: SystemStatusOut) -> SystemStatusOut:
@@ -202,7 +206,9 @@ def guest_view(full: SystemStatusOut) -> SystemStatusOut:
     if full.disk is not None:
         disk = full.disk.model_copy(update={"path": "audio storage"})
     health = [
-        condition.model_copy(update={"message": None})
+        condition.model_copy(update={"message": None, "value": None})
+        if condition.check in _FAILED_WORK_CHECKS
+        else condition.model_copy(update={"message": None})
         if condition.check in _PATH_BEARING_CHECKS
         else condition
         for condition in full.health

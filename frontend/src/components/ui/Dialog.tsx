@@ -121,7 +121,8 @@ export function Dialog({
               ) : null}
             </div>
             <RadixDialog.Close
-              className="rounded p-1 text-ink-2 hover:bg-surface-2 hover:text-ink"
+              // 44 px for a thumb, pulled into the padding so the title row keeps its height.
+              className="-m-2.5 inline-flex size-11 shrink-0 items-center justify-center rounded text-ink-2 hover:bg-surface-2 hover:text-ink md:m-0 md:size-auto md:p-1"
               aria-label="Close dialog"
             >
               <X size={16} aria-hidden="true" />

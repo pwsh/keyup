@@ -5,7 +5,8 @@ import { Tip } from "./Tooltip";
 /** The chip's own classes, so a chip-shaped control that is not a `Chip` matches. */
 export const chipClass = (active: boolean, className?: string): string =>
   cn(
-    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+    // 44 px tall below `md`, for a thumb.
+    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors max-md:min-h-11 max-md:px-3",
     active
       ? "border-accent bg-accent-soft text-accent-ink"
       : "border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink",
@@ -68,7 +69,7 @@ export function StatusChip({
 }: {
   status: string;
   /** The words to show when the status is a code (`file_write`); the status picks the tone. */
-  label?: string;
+  label?: ReactNode;
   tip: ReactNode;
   className?: string;
 }) {
@@ -77,7 +78,7 @@ export function StatusChip({
       <span
         tabIndex={0}
         className={cn(
-          "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium",
+          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
           TONES[status] ?? "border-line text-ink-2",
           className,
         )}

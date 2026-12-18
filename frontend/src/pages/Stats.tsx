@@ -222,9 +222,11 @@ export function Stats() {
             pipeline's counters (sixteen tiles, mostly zero), so for them it goes to the end,
             and they see the counts but not the reasons an upload was skipped. */}
         {canWrite ? <LiveActivity detail /> : null}
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
+        {/* Two to a row on a phone: one per row was three screens of tiles before a chart. */}
+        <div className="grid grid-cols-2 gap-x-3 gap-y-3 lg:grid-cols-4 xl:grid-cols-5">
           <StatTile
             label="Calls today"
+            pending={pending}
             value={formatNumber(data?.calls_today)}
             help="stats.tile.callsToday"
             icon={Radio}
@@ -232,6 +234,7 @@ export function Stats() {
           />
           <StatTile
             label="Audio recorded"
+            pending={pending}
             value={(data?.audio_hours_today ?? 0).toFixed(1)}
             unit="h"
             help="stats.tile.audioHours"
@@ -253,48 +256,54 @@ export function Stats() {
                   : "Most calls have no transcript — check the backends"
             }
           />
-          <StatTile
-            label="STT speed"
-            pending={pending}
-            value={data?.stt_rtf === null || data?.stt_rtf === undefined ? "—" : data.stt_rtf.toFixed(2)}
-            unit="RTF"
-            help="stats.tile.rtf"
-            icon={Gauge}
-            tone={data?.stt_rtf == null ? "neutral" : data.stt_rtf < 1 ? "good" : "warning"}
-            toneReason={
-              data?.stt_rtf == null
-                ? undefined
-                : data.stt_rtf < 1
-                  ? "Transcription is keeping up with the recorder"
-                  : "Transcription is slower than real time and the queue will grow"
-            }
-          />
-          <StatTile
-            label="Queue depth"
-            pending={pending}
-            value={formatNumber(data?.queue_depth)}
-            help="stats.tile.queue"
-            icon={ListChecks}
-            tone={(data?.queue_depth ?? 0) > 200 ? "warning" : "neutral"}
-            toneReason={(data?.queue_depth ?? 0) > 200 ? "The backlog is unusually deep" : undefined}
-          />
-          <StatTile
-            label="Ingest lag"
-            pending={pending}
-            value={formatLag(lag)}
-            help="stats.tile.lag"
-            icon={Activity}
-            tone={lag === null ? "neutral" : lag > 3600 ? "critical" : lag > 600 ? "warning" : "good"}
-            toneReason={
-              lag === null
-                ? undefined
-                : lag > 3600
-                  ? "Nothing has been recorded for over an hour"
-                  : lag > 600
-                    ? "The newest call is more than ten minutes old"
-                    : "The archive is up to date"
-            }
-          />
+          {/* How the pipeline is running is the operator's business: a guest came for the
+              traffic, and "1.14 RTF" or "58 GB free" means nothing to them. */}
+          {canWrite ? (
+            <>
+              <StatTile
+                label="STT speed"
+                pending={pending}
+                value={data?.stt_rtf === null || data?.stt_rtf === undefined ? "—" : data.stt_rtf.toFixed(2)}
+                unit="RTF"
+                help="stats.tile.rtf"
+                icon={Gauge}
+                tone={data?.stt_rtf == null ? "neutral" : data.stt_rtf < 1 ? "good" : "warning"}
+                toneReason={
+                  data?.stt_rtf == null
+                    ? undefined
+                    : data.stt_rtf < 1
+                      ? "Transcription is keeping up with the recorder"
+                      : "Transcription is slower than real time and the queue will grow"
+                }
+              />
+              <StatTile
+                label="Queue depth"
+                pending={pending}
+                value={formatNumber(data?.queue_depth)}
+                help="stats.tile.queue"
+                icon={ListChecks}
+                tone={(data?.queue_depth ?? 0) > 200 ? "warning" : "neutral"}
+                toneReason={(data?.queue_depth ?? 0) > 200 ? "The backlog is unusually deep" : undefined}
+              />
+              <StatTile
+                label="Ingest lag"
+                pending={pending}
+                value={lag !== null && lag <= 0 ? "now" : formatLag(lag)}
+                help="stats.tile.lag"
+                icon={Activity}
+                tone={lag === null ? "neutral" : lag > 3600 ? "critical" : lag > 600 ? "warning" : "good"}
+                toneReason={
+                  lag === null
+                    ? undefined
+                    : lag > 3600
+                      ? "Nothing has been recorded for over an hour"
+                      : lag > 600
+                        ? "The newest call is more than ten minutes old"
+                        : "The archive is up to date"
+                }
+              />
+            </>
+          ) : null}
           {canWrite ? (
             <StatTile
               label="Recorder gaps"
@@ -312,12 +321,14 @@ export function Stats() {
           ) : null}
           <StatTile
             label="Talkgroups active"
+            pending={pending}
             value={formatNumber(data?.talkgroups_active_24h)}
             help="stats.tile.talkgroups"
             icon={Database}
           />
           <StatTile
             label="Radios active"
+            pending={pending}
             value={formatNumber(data?.radios_active_24h)}
             help="stats.tile.radios"
             icon={RadioTower}
@@ -327,6 +338,7 @@ export function Stats() {
               total it is a rounding error nobody would see appear or stop. */}
           <StatTile
             label="Unit calls"
+            pending={pending}
             value={formatNumber(data?.unit_calls_24h)}
             help="stats.tile.unitCalls"
             icon={ArrowLeftRight}
@@ -336,13 +348,16 @@ export function Stats() {
               both are shown when both apply — the Record toggle said not to keep it, and
               the audio pass found nobody had said anything (a mic key-up). Silent when
               neither has happened, which is most deployments. */}
-          <StatTile
-            label="Disk free"
-            value={formatBytes(data?.disk_free_bytes)}
-            help="stats.tile.disk"
-            icon={HardDrive}
-            footnote={discardFootnote}
-          />
+          {canWrite ? (
+            <StatTile
+              label="Disk free"
+              pending={pending}
+              value={formatBytes(data?.disk_free_bytes)}
+              help="stats.tile.disk"
+              icon={HardDrive}
+              footnote={discardFootnote}
+            />
+          ) : null}
         </div>
 
         <Chart

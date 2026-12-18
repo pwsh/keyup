@@ -66,11 +66,23 @@ if not hmac.compare_digest(expected, request.headers.get("X-Keyup-Signature", ""
     return HttpResponse(status=401)
 ```
 
-Answer **2xx** and keyup is done with it. Anything else is retried with a widening backoff (30 s,
-60 s, 120 s, … capped at an hour) until `webhook_max_attempts`, after which the delivery is parked
-as `failed` and left alone; a 4xx that is not 408 or 429 is parked at once, because "not this
-schema, ever" is not something a sixth try fixes. Deliveries go out **one at a time**, in order, so
-`call.stored` for a call always precedes its `call.transcribed`.
+Answer **2xx** and keyup is done with it. Answer a **4xx** (other than 408 or 429) and the delivery
+is parked as `failed` at once: you have refused it, and sending it again will not change that.
+
+**While you are down, deliveries wait.** If you cannot be reached, or answer 502, 503, 504, 408 or
+429, keyup stops sending and tries one delivery after 30 s, then 1, 2 and 4 minutes, then every 5 minutes.
+When one gets through, the rest follow, `WEBHOOK_BATCH_SIZE` (20) every few seconds. A delivery
+not accepted within `webhook_max_age_hours` (24) of its event is parked as `failed`; it is not sent
+late by itself.
+
+**A plain 500** (or any other 5xx) is first taken to be about that one body: the delivery is tried
+again by itself with a widening wait, the others keep flowing, and after 8 such answers it is parked
+as `failed`. When three different deliveries in a row get one, it is treated as downtime, as above,
+and nothing is parked for it while you are accepting nothing.
+
+Deliveries go out **one at a time**. Events about one call keep their order, whatever was retried:
+`call.transcribed` waits while that call's `call.stored` is still undelivered. Events about
+different calls may arrive out of order after a retry.
 
 `call.stored` fires when the recording is in the archive and playable — *before* transcription, so a
 consumer that wants the audio does not wait on an engine. `call.transcribed` fires when text exists.
@@ -168,7 +180,7 @@ call filters are accepted.
 `GET /api/admin/webhooks` shows the switch, the queue tallies and the last deliveries with the error
 each one hit (URLs scrubbed out — a delivery URL can carry a token in its path).
 `POST /api/admin/webhooks/deliveries/{id}/retry` puts a parked one back at the front with a clean
-attempt count. Nothing here can affect ingest, transcription or playback: the queue row is written
+attempt count, however old it is; one past the give-up age gets a single try. Nothing here can affect ingest, transcription or playback: the queue row is written
 in the same transaction as the work that caused it and drained by a separate worker job, so a
 receiver that is down costs keyup a retry and nothing else. Delivered rows are receipts and the
 nightly pass drops them after a week; `failed` and `pending` ones are never pruned by age, because a

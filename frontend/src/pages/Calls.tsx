@@ -1,6 +1,13 @@
 import { LayoutGrid, PanelLeft, PanelRight, Rows3 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useCallFacets, useCalls, useCallsScroll, useCurrentUser, useUpdateCall } from "../api/hooks";
+import {
+  useCallFacets,
+  useCalls,
+  useCallsScroll,
+  useCurrentUser,
+  useTalkgroups,
+  useUpdateCall,
+} from "../api/hooks";
 import type { Call, TranscriptQuality } from "../api/types";
 import {
   CallCards,
@@ -9,6 +16,11 @@ import {
   DEFAULT_CALL_COLUMNS,
   normalizeColumns,
 } from "../components/calls/CallsTable";
+import {
+  CategoryChips,
+  talkgroupsAfterCategory,
+  usePresentCategories,
+} from "../components/calls/CategoryChips";
 import { MoreMenu, ViewMenu } from "../components/calls/ColumnsMenu";
 import { ExportMenu } from "../components/calls/ExportMenu";
 import { FacetsPanel } from "../components/calls/FacetsPanel";
@@ -16,6 +28,7 @@ import { FeedDialog } from "../components/calls/FeedDialog";
 import { FilterRail } from "../components/calls/FilterRail";
 import { LiveIndicator, NewCallsPill } from "../components/calls/LiveControls";
 import { LIVE_LIST_CAP } from "../components/calls/liveCalls";
+import { SelectedTalkgroups, useTalkgroupActivity } from "../components/calls/SelectedTalkgroups";
 import { useLiveCalls } from "../components/calls/useLiveCalls";
 import { PageHeader } from "../components/layout/PageHeader";
 import { Button } from "../components/ui/Button";
@@ -27,10 +40,10 @@ import { EmptyState, ErrorState } from "../components/ui/States";
 import { Switch } from "../components/ui/Switch";
 import { Tip } from "../components/ui/Tooltip";
 import { HELP } from "../help/help";
-import { formatNumber } from "../lib/format";
+import { formatNumber, talkgroupLabel } from "../lib/format";
 import { useLocalStorage } from "../lib/useLocalStorage";
 import { useMediaQuery } from "../lib/useMediaQuery";
-import { DEFAULT_SORT, useApiParams, useCallFilters } from "../state/filters";
+import { DEFAULT_PRESET, DEFAULT_SORT, useApiParams, useCallFilters } from "../state/filters";
 import { FACETS_PANEL, FILTER_RAIL_PANEL, usePanelOpen } from "../state/panels";
 import { usePlayerStore } from "../state/player";
 import { toast } from "../state/toasts";
@@ -83,14 +96,18 @@ const TRANSCRIPT_ROW_KEY = "keyup-calls-transcript-row";
  * without losing their place.
  */
 export function Calls() {
-  const { filters, patch, reset, activeCount, query } = useCallFilters();
+  // A bare /calls is the deployment's default listen; the rail says so and widens it.
+  const { canWrite, defaultListenCategories } = useCurrentUser();
+  const { filters, patch, reset, activeCount, isDefault, defaultCategories, query } = useCallFilters(
+    DEFAULT_PRESET,
+    defaultListenCategories,
+  );
   const desktop = useMediaQuery("(min-width: 1024px)");
   // The breakdown is a third column: below this the rail, the table and it together
   // leave the transcript column too narrow to read, so it stays closed.
   const wide = useMediaQuery("(min-width: 1600px)");
   const [railOpen, setRailOpen] = usePanelOpen(FILTER_RAIL_PANEL);
   const [facetsOpen, setFacetsOpen] = usePanelOpen(FACETS_PANEL);
-  const { canWrite } = useCurrentUser();
   const updateCall = useUpdateCall();
 
   // Saved before the Emg/Enc/Tone columns merged into one, a choice can name keys that no
@@ -104,7 +121,7 @@ export function Calls() {
   const [savedTranscriptRow, setTranscriptRow] = useLocalStorage<boolean | null>(TRANSCRIPT_ROW_KEY, null);
   const transcriptRow = savedTranscriptRow ?? roomy;
 
-  const { params, refresh: refreshWindow } = useApiParams(filters, { page_size: PAGE_SIZE });
+  const { params, refresh: refreshWindow, day } = useApiParams(filters, { page_size: PAGE_SIZE });
   const calls = useCallsScroll(params);
   // Only asked for while the breakdown is actually on screen: it is the slowest query the
   // page makes (tens of seconds cold), and below 1600 px or with the column closed nobody
@@ -118,8 +135,44 @@ export function Calls() {
   const hidden = useCalls(hiddenParams, filters.audio_only);
   const hiddenCount = filters.audio_only ? (hidden.data?.total ?? 0) : 0;
 
+  // The talkgroups the view is narrowed to, as chips: one tap prunes a channel. Counts are
+  // the window's, from the same question the rail's picker asks (one request for both).
+  const talkgroupFilter = filters.talkgroup;
+  const activity = useTalkgroupActivity(filters, talkgroupFilter.length > 0);
+  const directory = useTalkgroups();
+  const categories = usePresentCategories();
+  const chipCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    if (activity === null) return counts;
+    for (const bucket of activity) counts.set(Number(bucket.key), bucket.count);
+    for (const tgid of talkgroupFilter) if (!counts.has(tgid)) counts.set(tgid, 0);
+    return counts;
+  }, [activity, talkgroupFilter]);
+  const chipLabels = useMemo(() => {
+    const labels = new Map<number, string>();
+    for (const bucket of activity ?? []) if (bucket.label) labels.set(Number(bucket.key), bucket.label);
+    for (const tg of directory.data?.items ?? []) {
+      if (talkgroupFilter.includes(tg.tgid)) labels.set(tg.tgid, talkgroupLabel(tg));
+    }
+    return labels;
+  }, [activity, directory.data, talkgroupFilter]);
+  // Only the talkgroup filter changes — except when the last one goes and the category
+  // filter is empty: picking a channel outside the default listen cleared it (the rail's
+  // `widenFor`), so pruning back to no channel returns to the page's default listen.
+  // Categories somebody chose are kept. (`category=all` reads the same as cleared, so an
+  // explicit "every category" is reset too — the URL cannot tell the two apart.)
+  const categoryFilter = filters.category;
+  const removeTalkgroup = useCallback(
+    (tgid: number) => {
+      const next = talkgroupFilter.filter((value) => value !== tgid);
+      const restore = next.length === 0 && categoryFilter.length === 0 && defaultCategories.length > 0;
+      patch({ talkgroup: next, ...(restore ? { category: [...defaultCategories] } : {}) });
+    },
+    [patch, talkgroupFilter, categoryFilter, defaultCategories],
+  );
+
   const pages = calls.data?.pages;
-  const page = useMemo(() => pages?.[0]?.items ?? [], [pages]);
+  const page = pages?.[0]?.items;
   const more = useMemo(() => (pages ?? []).slice(1).flatMap((next) => next.items), [pages]);
   // The count is the first page's: a cursor page (the next page of a time sort) carries none.
   // Null until it is known, so a page still loading (or one that failed) never claims "0 calls".
@@ -129,6 +182,7 @@ export function Calls() {
   const playingId = usePlayerStore((state) => (state.playing ? (state.current?.id ?? null) : null));
   const setQueue = usePlayerStore((state) => state.setQueue);
   const select = usePlayerStore((state) => state.select);
+  const togglePlay = usePlayerStore((state) => state.toggle);
   const refresh = usePlayerStore((state) => state.refresh);
 
   // Live only applies to the view live can honestly insert into: the newest-first
@@ -140,7 +194,9 @@ export function Calls() {
     params,
     // The filters, not the params: a rolling window re-read on resume is the same
     // question, and its answer is folded in like any refetch rather than replacing the list.
-    questionKey: query,
+    // The categories ride along: a changed default listen leaves the URL clean. So does
+    // the day: Today asks about another one once midnight passes.
+    questionKey: `${query}#${filters.category.join(",")}#${day}`,
     eligible: filters.sort === DEFAULT_SORT,
     selectedId,
   });
@@ -390,6 +446,26 @@ export function Calls() {
     // sidebar and rail open that pushed Export and every row's actions past the window.
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {toolbar}
+      {/* One tap to fire, EMS or law: the rail's category filter, without opening it. */}
+      <CategoryChips
+        selected={filters.category}
+        defaultCategories={defaultCategories}
+        categories={categories}
+        // As on Live: a chosen channel the new category would hide leaves the filter.
+        onChange={(category) =>
+          patch({
+            category,
+            talkgroup: talkgroupsAfterCategory(talkgroupFilter, category, directory.data?.items ?? []),
+          })
+        }
+        className="shrink-0 border-b border-line px-3 py-1.5"
+      />
+      <SelectedTalkgroups
+        tgids={talkgroupFilter}
+        counts={chipCounts}
+        labels={chipLabels}
+        onRemove={removeTalkgroup}
+      />
       {/* The "Skip to calls" target: always here, whether it holds rows, a skeleton or
           an empty state, so the link never points at nothing. */}
       <div id="calls-list" tabIndex={-1} className="flex min-h-0 flex-1 flex-col focus:outline-none">
@@ -442,6 +518,8 @@ export function Calls() {
               playingId={playingId}
               supersededIds={live.supersededIds}
               containerRef={live.scrollRef}
+              talkgroupFilter={talkgroupFilter}
+              onRemoveTalkgroup={removeTalkgroup}
               className="min-h-0 flex-1"
             />
           </div>
@@ -454,8 +532,12 @@ export function Calls() {
                 selectedId={selectedId}
                 playingId={playingId}
                 freshIds={live.freshIds}
+                supersededIds={live.supersededIds}
                 onSelect={select}
+                onTogglePlay={togglePlay}
                 query={filters.q}
+                talkgroupFilter={talkgroupFilter}
+                onRemoveTalkgroup={removeTalkgroup}
               />
             </div>
           </div>
@@ -494,6 +576,8 @@ export function Calls() {
             patch={patch}
             reset={reset}
             activeCount={activeCount}
+            isDefault={isDefault}
+            defaultCategories={defaultCategories}
             className="w-72 shrink-0 border-r border-line"
           />
         ) : null}
@@ -528,16 +612,22 @@ export function Calls() {
           // The sheet has no padding of its own so the rail's dividers run edge to edge; the
           // dialog's title row (its first child) gets it back here, and the rail drops its own
           // header so there is one title and one close button.
-          className="max-h-[85vh] p-0 [&>div:first-child]:mb-0 [&>div:first-child]:border-b [&>div:first-child]:border-line [&>div:first-child]:px-4 [&>div:first-child]:pb-3 [&>div:first-child]:pt-4"
+          // A bottom sheet, within a thumb's reach, rather than a modal in the middle of
+          // the screen. A flex column: the rail takes what the title row leaves of the
+          // 85dvh (dynamic, so iOS toolbars count), scrolls inside, and keeps "Show results"
+          // pinned at its foot.
+          className="bottom-0 left-0 top-auto flex max-h-[85dvh] w-full flex-col overflow-hidden translate-x-0 translate-y-0 rounded-b-none border-x-0 border-b-0 p-0 [&>div:first-child]:mb-0 [&>div:first-child]:border-b [&>div:first-child]:border-line [&>div:first-child]:px-4 [&>div:first-child]:pb-3 [&>div:first-child]:pt-4"
         >
           <FilterRail
             filters={filters}
             patch={patch}
             reset={reset}
             activeCount={activeCount}
+            isDefault={isDefault}
+            defaultCategories={defaultCategories}
             onClose={() => setRailOpen(false)}
             embedded
-            className="max-h-[70vh]"
+            className="min-h-0 flex-1"
           />
         </Dialog>
       ) : null}

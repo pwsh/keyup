@@ -84,6 +84,10 @@ describe("retryQuery", () => {
     expect(retryQuery(0, new TypeError("Failed to fetch"))).toBe(true);
   });
 
+  it("never retries a 422: the same request is refused the same way", () => {
+    expect(retryQuery(0, new ApiError("422 Unprocessable", 422, "/api/search", "too long"))).toBe(false);
+  });
+
   it("never retries a 410: the thing is gone for good", () => {
     expect(retryQuery(0, new ApiError("410 Gone", 410, "/api/calls/1/waveform"))).toBe(false);
   });

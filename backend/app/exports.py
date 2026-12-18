@@ -18,10 +18,11 @@ import csv
 import io
 import json
 import logging
+import re
 import secrets
 import threading
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,8 @@ from app.db import SessionLocal
 from app.models import Call, ExportJob, Transcript
 from app.runtime_settings import effective_settings
 from app.services.visibility import redact_call_mapping
+from app.transcript_export import build as build_transcript
+from app.transcript_export import pin_window, render_html, render_text, talkgroup_label
 
 log = logging.getLogger("app.exports")
 
@@ -276,6 +279,29 @@ def create_job(session: Session, f: CallFilters, *, created_by: str | None = Non
     return job
 
 
+#: Runs of anything but letters and digits, which a file name's talkgroup slug folds to ``-``.
+_SLUG_RE = re.compile(r"[^A-Z0-9]+")
+
+#: The longest talkgroup slug an audio file name carries.
+SLUG_MAX = 32
+
+
+def bundle_audio_name(seq: int, row: Mapping[str, Any], source: Path, *, total: int = 0) -> str:
+    """``audio/0001_140217_FIRE-DISPATCH_123.mp3`` — sorts into incident order.
+
+    ``seq`` is 1-based in ``started_at`` order, zero-padded to at least four digits and to
+    the width of ``total`` (the bundle's row count): past 9,999 an unwidened ``10000_`` sorts
+    before ``1000_`` and the files stop listing in incident order.  The time is the call's
+    local start; the slug is the transcript's talkgroup label, uppercased, non-alphanumerics
+    folded to ``-``.
+    """
+    width = max(4, len(str(total)))
+    started = row.get("started_local") or row.get("started_at")
+    hhmmss = started.strftime("%H%M%S") if started is not None else "000000"
+    slug = _SLUG_RE.sub("-", talkgroup_label(row).upper()).strip("-")[:SLUG_MAX].strip("-")
+    return f"audio/{seq:0{width}d}_{hhmmss}_{slug or 'CALL'}_{row['id']}{source.suffix}"
+
+
 def _chunks(values: list[int], size: int = ID_CHUNK) -> Iterator[list[int]]:
     for start in range(0, len(values), size):
         yield values[start : start + size]
@@ -301,7 +327,9 @@ def run_job(job_id: str, settings: Settings | None = None) -> None:
         job.status = "running"
         session.commit()
         settings = effective_settings(session, base=settings)
-        f = filters_from_mapping(dict(job.filters or {}))
+        # Pinned: the bundle reads the set several times (calls.csv, the transcript, the
+        # audio), and an open window would let a call recorded meanwhile into some of them.
+        f = pin_window(filters_from_mapping(dict(job.filters or {})))
         target_dir = export_dir(settings)
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / f"keyup-export-{job_id}.zip"
@@ -348,9 +376,27 @@ def run_job(job_id: str, settings: Settings | None = None) -> None:
             ]
             bundle.writestr("transcripts.json", json.dumps(transcripts, indent=1, default=str))
 
-            for chunk in _chunks(call_ids):
-                for call in session.scalars(select(Call).where(Call.id.in_(chunk))):
-                    source = audio_path(call, settings)
+            # The readable transcript, and the order the audio goes in: oldest first, so the
+            # zip lists the recordings the way the incident happened.
+            # Held as a list here, unlike the route: the bundle is already bounded by
+            # EXPORT_MAX_CALLS above, and the audio loop walks the same rows a third time.
+            header, read_rows = build_transcript(session, f, settings, capped=False)
+            ordered = list(read_rows())
+            bundle.writestr("transcript.txt", "".join(render_text(header, ordered)))
+            bundle.writestr(
+                "transcript.html", "".join(render_html(header, ordered, settings.public_url))
+            )
+
+            seq = 0
+            for start in range(0, len(ordered), ID_CHUNK):
+                rows = ordered[start : start + ID_CHUNK]
+                calls = {
+                    c.id: c
+                    for c in session.scalars(select(Call).where(Call.id.in_([r["id"] for r in rows])))
+                }
+                for row in rows:
+                    call = calls.get(row["id"])
+                    source = audio_path(call, settings) if call is not None else None
                     if source is None or not source.is_file():
                         continue
                     audio_bytes += source.stat().st_size
@@ -359,13 +405,25 @@ def run_job(job_id: str, settings: Settings | None = None) -> None:
                             f"this filter selects more than {max_bytes} bytes of audio — narrow "
                             "it, or raise EXPORT_MAX_BYTES"
                         )
-                    bundle.write(source, arcname=f"audio/{call.id}-{Path(call.file_path).name}")
+                    seq += 1
+                    bundle.write(
+                        source, arcname=bundle_audio_name(seq, row, source, total=len(ordered))
+                    )
             bundle.writestr(
                 "README.txt",
                 "Keyup export\n"
                 f"created: {datetime.now(UTC).isoformat()}\n"
                 f"calls: {count}\n"
-                f"filters: {json.dumps(job.filters or {}, default=str)}\n",
+                f"filters: {json.dumps(job.filters or {}, default=str)}\n"
+                "\n"
+                "transcript.txt   every call, oldest first, one line each (time, talkgroup,\n"
+                "                 radio, duration, what was said or why there is no text)\n"
+                "transcript.html  the same transcript as a printable page; each line links\n"
+                "                 to its call\n"
+                "calls.csv        the full metadata, one row per call\n"
+                "transcripts.json every transcript row, for machines\n"
+                "audio/           the recordings, named NNNN_HHMMSS_TALKGROUP_ID in incident\n"
+                "                 order (local time)\n",
             )
 
         job.status = "done"
@@ -456,6 +514,7 @@ def job_out(job: ExportJob) -> dict[str, Any]:
 __all__ = [
     "EXPORT_HEADER",
     "ExportTooLarge",
+    "bundle_audio_name",
     "MEDIA_TYPES",
     "STREAMERS",
     "create_job",

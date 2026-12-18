@@ -39,7 +39,7 @@ from app.auth import (
     require_scope,
     revoke_user_sessions,
 )
-from app.config import get_settings
+from app.config import get_settings, parse_listen_categories
 from app.db import SessionLocal, get_session
 from app.ingest.flow import BACKLOG_BAND
 from app.ingest.reconcile import last_pass_at
@@ -403,7 +403,8 @@ def list_jobs(
     summary="Requeue failed transcription jobs (admin)",
     description=(
         "Moves `failed` jobs back to `queued` and resets their attempt counter, so a backend that "
-        "was down can be retried without touching the database. Pass `job_ids` for a subset. "
+        "was down can be retried without touching the database. Pass `job_ids` for a subset; "
+        "without them every failed job is requeued, 1,000 per transaction. "
         "Requeues every failed job whatever parked it — the manual override over the automatic "
         "pass, which only ever moves the jobs an STT outage parked (§5.2)."
     ),
@@ -414,12 +415,15 @@ def requeue_jobs(
     body: Annotated[dict[str, Any] | None, Body(description='{"job_ids": [1, 2]}')] = None,
 ) -> dict[str, int]:
     # The same function the automatic unpark pass calls, with the operator's arguments: no
-    # reason filter (they asked for all of them), no batch limit, and the error cleared
-    # because they have already read it.
-    from app.stt.worker import requeue_failed  # noqa: PLC0415 - avoids an import cycle
+    # reason filter (they asked for all of them) and the error cleared because they have
+    # already read it.  Named ids are one transaction; "all of them" goes a batch per
+    # transaction, because it can be tens of thousands of rows.
+    from app.stt import worker as stt_worker  # noqa: PLC0415 - avoids an import cycle
 
     job_ids = (body or {}).get("job_ids") or []
-    moved = requeue_failed(db, job_ids=job_ids or None)
+    if not job_ids:
+        return {"requeued": stt_worker.requeue_all_failed(db)}
+    moved = stt_worker.requeue_failed(db, job_ids=job_ids)
     db.commit()
     return {"requeued": moved}
 
@@ -704,6 +708,11 @@ def _to_str(kind: str, value: Any) -> str:
         return ""
     if kind == "bool":
         return "true" if _coerce("bool", value) else "false"
+    if isinstance(value, (list, tuple)):
+        # A list-valued setting (``default_listen_categories``) is edited as the
+        # comma-separated text it was typed as, not as a Python list's repr.  The empty
+        # list is ``all``: the value that produced it, and the one that reproduces it.
+        return ",".join(str(item) for item in value) if value else "all"
     return str(value)
 
 
@@ -810,6 +819,13 @@ def put_admin_settings(
             value = _coerce(known[key], raw, key)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=f"{key}: {exc}") from exc
+        if key == "default_listen_categories":
+            # Stored canonical (a list, ``[]`` for ``all``), and refused here rather than by
+            # pydantic on the next read, which would drop every other override with it.
+            try:
+                value = parse_listen_categories(value)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"{key}: {exc}") from exc
         choices = runtime_settings.SETTINGS_OPTIONS.get(key)
         if choices is not None and value not in choices:
             raise HTTPException(
@@ -1939,7 +1955,9 @@ def export_status(db: DbSession) -> ExportStatusOut:
     figures = count_service.cached(EXPORTS_STATUS_KEY, EXPORTS_STATUS_TTL_S, lambda: _export_figures(db))
     tallies = figures["tallies"]
     recent_24h = figures["recent_24h"]
-    duplicates, duplicates_24h, dupe_uploads_24h, late_24h, responses_24h = figures["responses"]
+    duplicates, duplicates_24h, dupe_uploads_24h, late_24h, uncertain_24h, responses_24h = figures[
+        "responses"
+    ]
     by_recorder_24h, claimed_24h = figures["recorder_counts"]
     last_errors = figures["last_errors"]
     services = []
@@ -1991,6 +2009,7 @@ def export_status(db: DbSession) -> ExportStatusOut:
                 duplicates_24h=duplicates_24h.get(service, 0),
                 duplicate_uploads_24h=dupe_uploads_24h.get(service, 0),
                 late_24h=late_24h.get(service, 0),
+                uncertain_24h=uncertain_24h.get(service, 0),
                 # Who is doing the uploading, and the two numbers that say whether it is
                 # working: how many of the last day's uploads a recorder sent, and how
                 # many calls keyup stood down on because one had already claimed them.
@@ -2129,9 +2148,14 @@ def _export_recorder_counts(
 def _export_responses(
     db: Session, *, hours: int = 24
 ) -> tuple[
-    dict[str, int], dict[str, int], dict[str, int], dict[str, int], dict[str, dict[str, int]]
+    dict[str, int],
+    dict[str, int],
+    dict[str, int],
+    dict[str, int],
+    dict[str, int],
+    dict[str, dict[str, int]],
 ]:
-    """Per service: duplicates all time, then three windowed counts and the responses.
+    """Per service: duplicates all time, then four windowed counts and the responses.
 
     The duplicate count reads ``skip_reason`` rather than ``response``, and deliberately:
     ``call_exports.response`` was added after several thousand rows had already been
@@ -2151,7 +2175,7 @@ def _export_responses(
         LATE_REASON,
         response_class,
     )
-    from app.exporters.ledger import DUPLICATE_UPLOAD_REASON  # noqa: PLC0415
+    from app.exporters.ledger import DUPLICATE_UPLOAD_REASON, UNCERTAIN_REASON  # noqa: PLC0415
 
     since = datetime.now(UTC) - timedelta(hours=max(1, hours))
     is_duplicate = CallExport.skip_reason.like(f"{DUPLICATE_REASON}%")
@@ -2201,6 +2225,21 @@ def _export_responses(
             .group_by(CallExport.service)
         )
     }
+    # Sent, never answered, and the service could not be asked: may or may not be published.
+    # Nothing pages about these (no exporter can do anything about one), so this is where
+    # they are seen.
+    uncertain_24h = {
+        str(service): int(count)
+        for service, count in db.execute(
+            select(CallExport.service, func.count())
+            .where(
+                CallExport.status == "skipped",
+                CallExport.skip_reason.like(f"{UNCERTAIN_REASON}%"),
+                CallExport.updated_at >= since,
+            )
+            .group_by(CallExport.service)
+        )
+    }
     responses: dict[str, dict[str, int]] = {}
     for service, response, count in db.execute(
         select(CallExport.service, CallExport.response, func.count())
@@ -2210,7 +2249,7 @@ def _export_responses(
         bucket = responses.setdefault(str(service), {})
         name = response_class(response)
         bucket[name] = bucket.get(name, 0) + int(count)
-    return duplicates, duplicates_24h, duplicate_uploads_24h, late_24h, responses
+    return duplicates, duplicates_24h, duplicate_uploads_24h, late_24h, uncertain_24h, responses
 
 
 def _feed_status(db: Session, settings) -> BroadcastifyFeedStatus:  # noqa: ANN001
@@ -2556,7 +2595,7 @@ def webhook_status(
         secret_set=bool(str(settings.webhook_secret or "").strip()),
         events=sorted(subscribed),
         known_events=list(WEBHOOK_EVENTS),
-        max_attempts=int(settings.webhook_max_attempts),
+        max_age_hours=float(settings.webhook_max_age_hours),
         counts=webhooks.summary(db),
         deliveries=[
             WebhookDeliveryOut.model_validate(row)
@@ -2571,8 +2610,8 @@ def webhook_status(
     summary="Retry one webhook delivery (admin)",
     description=(
         "Put a parked (or still-pending) delivery back at the front of the queue with its "
-        "attempt count reset — a retry an operator asked for is a fresh start, not the sixth "
-        "of five. The body that goes out is the one frozen when the event happened, not a "
+        "attempt count reset, however old the event is. One past the give-up age gets one try. "
+        "The body that goes out is the one frozen when the event happened, not a "
         "re-read of the call as it is now. A delivery that already succeeded is a 409: "
         "sending it twice is the receiver's problem, not a repair."
     ),

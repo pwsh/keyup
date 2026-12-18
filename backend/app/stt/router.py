@@ -22,6 +22,7 @@ from .types import TranscribeOptions, TranscriptResult
 log = logging.getLogger(__name__)
 
 __all__ = [
+    "AllBackendsBusyError",
     "BackendRouter",
     "BackendStats",
     "NoBackendAvailableError",
@@ -40,25 +41,51 @@ RECENT_WINDOW_S = 60.0
 #: this is read on the selection path of every job.
 OVERRIDE_TTL_S = 5.0
 
-#: How recent a backend's last success (on any job) must be for its failure on *this* job to
-#: count as evidence against the recording rather than against the server (seconds before
-#: the request started; a success while it was in flight counts too).  Ten minutes is long
-#: past the gap between two successes on a server doing real work — the three ports
-#: of one GPU server each finish several calls a minute — and short enough that a server which has
-#: quietly stopped answering everybody is not mistaken for a healthy one.
+#: The window a backend's recent outcomes are read over when its failure on *this* job is
+#: weighed as evidence against the recording (seconds before the request started; a
+#: success while it was in flight counts too).  Ten minutes is long past the gap between
+#: two successes on a server doing real work — the three ports of one GPU server each
+#: finish several calls a minute — and short enough that a server which has quietly
+#: stopped answering everybody is not mistaken for a healthy one.
 SUCCESS_EVIDENCE_S = 600.0
+
+#: How many of a backend's latest outcomes are kept for that judgement.
+HEALTH_SAMPLE = 20
+
+#: A backend is "serving others" — its failure on this job is evidence about the file —
+#: only with at least this many successes inside :data:`SUCCESS_EVIDENCE_S`…
+MIN_RECENT_SUCCESSES = 3
+
+#: …and at least this share of successes among its recent outcomes, this request's own
+#: failure left out.  "One success in ten minutes" was the old test, and a server
+#: answering HTTP 500 to most requests passed it on every stray 200 (2026-12-04).
+MIN_SUCCESS_RATIO = 0.8
+
+#: Distinct backends that must fail on a job, each in a way that is not an outage and
+#: each while serving others, before it is failed for good as the recording's fault.  A
+#: lone usable backend is the one exception (see ``_request_specific``).
+MIN_WITNESSES = 2
 
 
 class NoBackendAvailableError(BackendError):
     """Every configured backend was unhealthy, disqualified or failed."""
 
 
-class RequestFailedEverywhereError(BackendError):
-    """Every backend that tried this request reached its server and failed *on it*.
+class AllBackendsBusyError(NoBackendAvailableError):
+    """No backend had a free slot for the whole of ``acquire_timeout_s``; nobody tried.
 
-    Deliberately **not** a :class:`NoBackendAvailableError`: the servers are up — at least
-    one of them transcribed somebody else's call within :data:`SUCCESS_EVIDENCE_S` — and it
-    is this recording they time out or error on.  The worker counts an attempt for it and
+    More worker threads than slots and a deep queue do this on their own.  Nothing failed,
+    so the worker puts the job back without counting an attempt.
+    """
+
+
+class RequestFailedEverywhereError(BackendError):
+    """The backends that tried this request failed *on it*, not on themselves.
+
+    Deliberately **not** a :class:`NoBackendAvailableError`: at least
+    :data:`MIN_WITNESSES` healthy backends (or the only usable one, rejecting the file
+    outright) failed on this recording in a way that is not outage-class, while serving
+    everybody else's calls.  The worker counts an attempt for it and
     parks the job for good after ``max_attempts``, where an outage would be parked as
     recoverable and requeued automatically.  Treating it as an outage is how the looping BOLO call
     (2026-09-23) went round for two hours, holding a slot on every server each round.
@@ -94,6 +121,7 @@ class BackendStats:
         "processing_s",
         "recent_errors",
         "recent_successes",
+        "outcomes",
         "rtfs",
         "successes",
     )
@@ -117,6 +145,19 @@ class BackendStats:
         #: monotonic stamps of the last minute's outcomes, for the per-minute rates
         self.recent_successes: deque[float] = deque()
         self.recent_errors: deque[float] = deque()
+        #: ``(monotonic stamp, succeeded)`` of the latest :data:`HEALTH_SAMPLE` attempts:
+        #: what "is this server serving others" is read from (``serving``)
+        self.outcomes: deque[tuple[float, bool]] = deque(maxlen=HEALTH_SAMPLE)
+
+    def serving(self, started: float, *, own_failures: int = 0) -> bool:
+        """Was this backend healthy around ``started``: enough recent successes, and a
+        high enough share of them?  ``own_failures`` are this request's failures on it,
+        which are left out — the question is how it treats *other* calls."""
+        horizon = started - SUCCESS_EVIDENCE_S
+        ok = sum(1 for at, success in self.outcomes if success and at >= horizon)
+        failed = sum(1 for at, success in self.outcomes if not success and at >= horizon)
+        failed = max(0, failed - own_failures)
+        return ok >= MIN_RECENT_SUCCESSES and ok / (ok + failed) >= MIN_SUCCESS_RATIO
 
     @property
     def mean_rtf(self) -> float | None:
@@ -194,9 +235,10 @@ class BackendRouter:
         self._overrides: dict[str, bool] = {}
         self._overrides_at = 0.0
         self._lock = threading.Lock()
-        self._sems: dict[str, threading.Semaphore] = {
-            b.name: threading.Semaphore(max(1, int(b.concurrency))) for b in self.backends
-        }
+        #: free request slots per backend, and the condition a thread that found none waits
+        #: on: one for all of them, so whichever backend frees a slot first gets the work
+        self._slots = threading.Condition()
+        self._free: dict[str, int] = {b.name: max(1, int(b.concurrency)) for b in self.backends}
         self._stats: dict[str, BackendStats] = {b.name: BackendStats() for b in self.backends}
         self._health: dict[str, tuple[float, BackendHealth]] = {}
         # A model the server does not have will never appear on its own; disqualify permanently
@@ -274,6 +316,29 @@ class BackendRouter:
 
     # ------------------------------------------------------------------ transcription
 
+    def _take_slot(self, candidates: Sequence[STTBackend], deadline: float) -> STTBackend | None:
+        """The first of ``candidates`` with a free slot, waiting until ``deadline`` for any.
+
+        Waiting on one backend's slot alone — the last candidate, which is the slowest one —
+        left a faster backend idle while threads queued behind the slow one.
+        """
+        with self._slots:
+            while True:
+                for backend in candidates:
+                    if self._free[backend.name] > 0:
+                        self._free[backend.name] -= 1
+                        return backend
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._slots.wait(remaining)
+
+    def _give_slot(self, backend: STTBackend) -> None:
+        with self._slots:
+            self._free[backend.name] += 1
+            # All of them: the threads waiting may each have a different backend left to try.
+            self._slots.notify_all()
+
     def transcribe(
         self,
         path: str | Path,
@@ -300,17 +365,16 @@ class BackendRouter:
         #: (backend, error) for every backend that actually tried this request
         failures: list[tuple[STTBackend, BackendError]] = []
         busy = False
-        for backend in order:
-            free = self._sems[backend.name].acquire(blocking=False)
-            if not free:
-                if backend is not order[-1]:
-                    continue  # someone else has every slot; try a lower-priority backend
-                if not self._sems[backend.name].acquire(timeout=self.acquire_timeout_s):
-                    last_error = NoBackendAvailableError(
-                        f"all backends busy for {self.acquire_timeout_s:.0f}s"
-                    )
-                    busy = True
-                    break
+        untried = list(order)
+        while untried:
+            backend = self._take_slot(untried, time.monotonic() + self.acquire_timeout_s)
+            if backend is None:
+                last_error = AllBackendsBusyError(f"all backends busy for {self.acquire_timeout_s:.0f}s")
+                if not failures:
+                    raise last_error
+                busy = True
+                break
+            untried.remove(backend)
             try:
                 return self._run(backend, path, options)
             except ModelNotInstalledError as exc:
@@ -325,9 +389,9 @@ class BackendRouter:
                 last_error = exc
                 failures.append((backend, exc))
             finally:
-                self._sems[backend.name].release()
+                self._give_slot(backend)
 
-        if not busy and self._request_specific(failures, started):
+        if not busy and self._request_specific(failures, started, usable=len(candidates)):
             detail = "; ".join(f"{b.name}: {e}" for b, e in failures)
             raise RequestFailedEverywhereError(
                 f"every STT backend that tried failed on this recording while serving others: {detail}"
@@ -335,34 +399,53 @@ class BackendRouter:
         raise NoBackendAvailableError(f"every STT backend failed; last error: {last_error}") from last_error
 
     def _request_specific(
-        self, failures: Sequence[tuple[STTBackend, BackendError]], started: float
+        self,
+        failures: Sequence[tuple[STTBackend, BackendError]],
+        started: float,
+        *,
+        usable: int = 0,
     ) -> bool:
-        """Is this a recording every backend chokes on, rather than an outage?
+        """Is this a recording the backends choke on, rather than an outage?
 
-        Two things have to be true, and both are needed:
+        A backend's failure is a **witness** against the recording when both hold:
 
-        * **every** backend that tried reached its server and failed there
-          (:attr:`~app.stt.base.BackendError.reached`: a read timeout, an HTTP error) — one
-          refused connection, one unresolvable host, one disqualified model, and it is at
-          least partly an outage, so it is treated as one;
-        * **at least one** of them has transcribed something else within
-          :data:`SUCCESS_EVIDENCE_S` of this request starting.  A server that accepts
+        * it is not outage-class (:attr:`~app.stt.base.BackendError.outage`): HTTP 5xx, a
+          give-up after retries, a refused or dropped connection, a missing model, a wrong
+          key or a rate limit all say the server is in trouble, whatever the file;
+        * the backend is serving others (:meth:`BackendStats.serving`): at least
+          :data:`MIN_RECENT_SUCCESSES` successes within :data:`SUCCESS_EVIDENCE_S` and a
+          success share of at least :data:`MIN_SUCCESS_RATIO`.  A server that accepts
           connections and then answers nobody (a wedged GPU) also produces read timeouts;
           what separates "this file" from "this server" is that the server is still
           finishing other people's calls.
 
-        A freshly started router has no successes to point to, so its first verdicts are
-        "outage"; the worker's cap on automatic requeues (``OUTAGE_REQUEUE_CAP``) is the
-        backstop for that and for any other misreading.
+        The recording is blamed with :data:`MIN_WITNESSES` distinct witnesses.  With one
+        usable backend there can be no second opinion, so its failure counts alone — but
+        only a *definite* rejection (a 4xx bad request, a decode error), never a timeout,
+        which one server cannot tell apart from being wedged.
+
+        Everything else is an outage: the job parks as recoverable and
+        :func:`app.stt.worker.unpark_backend_outage` requeues it once a backend is healthy,
+        at most ``OUTAGE_REQUEUE_CAP`` times — the backstop for any misreading, a freshly
+        started router with no successes to point to included.
         """
-        if not failures or not all(exc.reached for _, exc in failures):
+        if not failures:
             return False
-        horizon = started - SUCCESS_EVIDENCE_S
+        own: dict[str, int] = {}
+        for backend, _ in failures:
+            own[backend.name] = own.get(backend.name, 0) + 1
         with self._lock:
-            return any(
-                (seen := self._stats[b.name].last_success_mono) is not None and seen >= horizon
-                for b, _ in failures
-            )
+            witnesses = {
+                backend.name
+                for backend, exc in failures
+                if not exc.outage
+                and self._stats[backend.name].serving(started, own_failures=own[backend.name])
+            }
+        if len(witnesses) >= MIN_WITNESSES:
+            return True
+        if usable == 1 and len(own) == 1 and witnesses:
+            return all(exc.definite for _, exc in failures)
+        return False
 
     def _disabled_names(self) -> set[str]:
         """Every backend that is off right now, by config or by the operator."""
@@ -384,6 +467,7 @@ class BackendRouter:
                 stats.last_error = f"{type(exc).__name__}: {exc}"
                 stats.last_error_at = datetime.now(UTC)
                 stats.recent_errors.append(time.monotonic())
+                stats.outcomes.append((time.monotonic(), False))
             raise
         else:
             with self._lock:
@@ -392,6 +476,7 @@ class BackendRouter:
                 stats.last_success_at = datetime.now(UTC)
                 stats.last_success_mono = time.monotonic()
                 stats.recent_successes.append(stats.last_success_mono)
+                stats.outcomes.append((stats.last_success_mono, True))
                 processing_s = result.processing_ms / 1000.0
                 stats.processing_s += processing_s
                 if result.duration:

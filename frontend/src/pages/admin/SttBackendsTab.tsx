@@ -72,7 +72,8 @@ function truncate(value: string | null, chars = ERROR_CHARS): string {
 
 /** A reader hitting the admin-only endpoint gets an explanation, not a red error box. */
 function needsAdmin(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+  // A proxy's refusal is not about the session: ErrorState says what it is.
+  return error instanceof ApiError && !error.proxyBlocked && (error.status === 401 || error.status === 403);
 }
 
 /** The header's one-line answer to "is anything publishing these numbers, and since when". */

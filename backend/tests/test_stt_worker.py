@@ -8,14 +8,17 @@ router is a stub: what is under test is the job bookkeeping, not whisper.
 from __future__ import annotations
 
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.models import Call, System, Talkgroup, Transcript, TranscriptionJob
+from app.stt import worker as worker_module
+from app.stt.runner import JobRunner
 from app.stt.types import (
     Quality,
     QualityAssessment,
@@ -54,7 +57,7 @@ class FakeRouter:
         self.calls: list[tuple[Path, TranscribeOptions]] = []
         self.backends: list[object] = []
 
-    def transcribe(self, path: Path, options: TranscribeOptions):  # noqa: ANN201
+    def transcribe(self, path: Path, options: TranscribeOptions, prefer: str | None = None):  # noqa: ANN201
         self.calls.append((Path(path), options))
         if self.error is not None:
             raise self.error
@@ -583,6 +586,17 @@ def park(session, worker, tmp_path, exc: Exception, **kw):  # noqa: ANN001, ANN2
     return call, session.get(TranscriptionJob, job_row.id)
 
 
+def parked_long_ago(session):  # noqa: ANN001, ANN201
+    """Every failed job parked an hour ago: past the unpark pass's spacing (UNPARK_DELAYS)."""
+    session.execute(
+        update(TranscriptionJob)
+        .where(TranscriptionJob.status == "failed")
+        .values(finished_at=datetime.now(UTC) - timedelta(hours=1))
+    )
+    session.commit()
+    return session
+
+
 def publish_backend(session, *, name: str = "whisper", healthy: bool | None = True, **kw):  # noqa: ANN001, ANN201
     """A configured backend with the stats row the worker would have published for it.
 
@@ -669,7 +683,7 @@ def test_the_unpark_pass_requeues_the_outage_jobs_once_a_backend_is_healthy(  # 
     outage_error = outage.last_error
     publish_backend(session)
 
-    assert unpark_backend_outage(session) == 1
+    assert unpark_backend_outage(parked_long_ago(session)) == 1
 
     session.expire_all()
     row = session.get(TranscriptionJob, outage.id)
@@ -725,7 +739,7 @@ def test_the_unpark_pass_writes_one_activity_record(session, worker, tmp_path) -
     park(session, worker, tmp_path, NoBackendAvailableError("every STT backend failed"))
     publish_backend(session)
 
-    assert unpark_backend_outage(session) == 1
+    assert unpark_backend_outage(parked_long_ago(session)) == 1
     events = list(
         session.scalars(select(ActivityEvent).where(ActivityEvent.kind == "transcribe.unparked"))
     )
@@ -1423,7 +1437,7 @@ def test_a_job_requeued_as_stale_and_reclaimed_belongs_to_the_second_claim(sessi
     worker.fail(first, RuntimeError("first claimant gave up"))  # discarded too
     session.expire_all()
     row = session.get(TranscriptionJob, job_row.id)
-    assert (row.status, row.attempts) == ("running", 0)
+    assert (row.status, row.attempts) == ("running", 1)  # the one the reaper counted
     assert session.scalar(select(func.count()).select_from(Transcript).where(Transcript.call_id == call.id)) == 0
 
     worker.complete(
@@ -1669,12 +1683,15 @@ def make_due(session, job_id: int) -> TranscriptionJob:  # noqa: ANN001
     return row
 
 
-def serve_other_calls(router, tmp_path) -> None:  # noqa: ANN001
-    """Each server transcribes somebody else's call — the evidence that it is up."""
+def serve_other_calls(router, tmp_path, rounds: int | None = None) -> None:  # noqa: ANN001
+    """Each server transcribes somebody else's calls — the evidence that it is up."""
     other = tmp_path / "other.mp3"
     other.write_bytes(b"\xff\xfb\x90d" + b"\x00" * 64)
-    for backend in router.backends:
-        router.transcribe(other, TranscribeOptions(), prefer=backend.name)
+    from app.stt.router import MIN_RECENT_SUCCESSES
+
+    for _ in range(rounds or MIN_RECENT_SUCCESSES):
+        for backend in router.backends:
+            router.transcribe(other, TranscribeOptions(), prefer=backend.name)
 
 
 def test_a_file_every_backend_times_out_on_uses_its_attempts_and_parks_for_good(
@@ -1689,8 +1706,10 @@ def test_a_file_every_backend_times_out_on_uses_its_attempts_and_parks_for_good(
     router = whisper_router()
     ok = httpx.Response(200, json={"text": "Engine 1 en route.", "segments": [], "duration": 2.0})
     with respx.mock(assert_all_called=False) as mock:
-        mock_whisper(mock, transcribe=[ok])  # one success per server, for the other call
-        serve_other_calls(router, tmp_path)
+        # a busy morning's worth of other calls on every server: its earlier attempts at
+        # this file are then a small share of what each server has done lately
+        mock_whisper(mock, transcribe=[ok] * 10)
+        serve_other_calls(router, tmp_path, rounds=10)
         mock_whisper(mock, transcribe=httpx.ReadTimeout("timed out"))
 
         for attempt in range(1, 4):
@@ -1699,7 +1718,7 @@ def test_a_file_every_backend_times_out_on_uses_its_attempts_and_parks_for_good(
             row = make_due(session, job_row.id)
             assert row.attempts == attempt
         # one request per server per attempt: a read timeout is not retried on the same one
-        posts = [c.request for c in mock.calls if c.request.method == "POST"][3:]
+        posts = [c.request for c in mock.calls if c.request.method == "POST"][30:]
         assert len(posts) == 3 * 3
         # …each asked for the clip-scaled deadline, not the flat 120 s…
         assert {r.extensions["timeout"]["read"] for r in posts} == {45 + 1.5 * 43.259}
@@ -1741,7 +1760,7 @@ def test_a_refused_connection_on_every_backend_is_still_an_outage(session, worke
     assert (row.status, row.parked_reason) == ("failed", PARKED_BACKEND_UNAVAILABLE)
 
     publish_backend(session)
-    assert unpark_backend_outage(session) == 1
+    assert unpark_backend_outage(parked_long_ago(session)) == 1
     session.expire_all()
     row = session.get(TranscriptionJob, job_row.id)
     assert (row.status, row.attempts, row.outage_requeues) == ("queued", 0, 1)
@@ -1767,7 +1786,7 @@ def test_the_outage_requeue_cap_parks_a_job_for_good(session, worker, tmp_path) 
     for n in range(1, OUTAGE_REQUEUE_CAP + 1):
         row = burn_three_attempts()
         assert (row.status, row.parked_reason) == ("failed", PARKED_BACKEND_UNAVAILABLE)
-        assert unpark_backend_outage(session) == 1
+        assert unpark_backend_outage(parked_long_ago(session)) == 1
         session.expire_all()
         assert session.get(TranscriptionJob, job_row.id).outage_requeues == n
         make_due(session, job_row.id)
@@ -1890,3 +1909,498 @@ def test_the_retry_after_a_poison_failure_goes_without_the_prompt_and_can_succee
     assert requeue_failed(session, job_ids=[row.id]) == 1
     session.commit()
     assert worker.claim().without_prompt is False
+
+
+def test_a_server_answering_500_to_most_requests_parks_its_jobs_as_an_outage(
+    session, worker, tmp_path  # noqa: ANN001
+) -> None:
+    """2026-12-04: one backend answered HTTP 500 to most requests for half an hour.  Its
+    stray successes passed "served somebody lately", the router blamed each recording, and
+    297 jobs were failed for good where the unpark pass never looks.  Now: an outage."""
+    import httpx
+    import respx
+
+    from app.stt.openai_compatible import OpenAICompatibleBackend
+    from app.stt.router import BackendRouter, NoBackendAvailableError, RequestFailedEverywhereError
+
+    call, job_row = seed_call(session, root=tmp_path)
+    router = BackendRouter(
+        [
+            OpenAICompatibleBackend(
+                name="p0", base_url=WHISPER_BASES[0], model=WHISPER_MODEL, attempts=3, backoff_base_s=0.0
+            )
+        ]
+    )
+    ok = httpx.Response(200, json={"text": "Engine 1 en route.", "segments": [], "duration": 2.0})
+    boom = httpx.Response(500, text="Internal Server Error")
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{WHISPER_BASES[0]}/v1/models").mock(
+            return_value=httpx.Response(200, json={"data": [{"id": WHISPER_MODEL}]})
+        )
+        route = mock.post(f"{WHISPER_BASES[0]}/v1/audio/transcriptions")
+        route.mock(side_effect=[ok] * 3)
+        serve_other_calls(router, tmp_path)
+        for _ in range(3):
+            # a stray success for somebody else between every attempt, as on the day
+            route.mock(side_effect=[ok])
+            router.transcribe(tmp_path / "other.mp3", TranscribeOptions(), prefer="p0")
+            route.mock(return_value=boom, side_effect=None)
+            exc = run_once(worker, router)
+            assert isinstance(exc, NoBackendAvailableError), exc
+            assert not isinstance(exc, RequestFailedEverywhereError)
+            make_due(session, job_row.id)
+
+    session.expire_all()
+    row = session.get(TranscriptionJob, job_row.id)
+    assert (row.status, row.parked_reason) == ("failed", PARKED_BACKEND_UNAVAILABLE)
+
+    publish_backend(session)
+    assert unpark_backend_outage(parked_long_ago(session)) == 1
+    session.expire_all()
+    assert session.get(TranscriptionJob, job_row.id).status == "queued"
+    assert session.get(Call, call.id).transcript_status == "queued"
+
+
+def test_an_outage_class_backend_error_reaching_fail_directly_parks_as_an_outage(
+    session, worker, tmp_path  # noqa: ANN001
+) -> None:
+    """Belt and braces: whatever wraps it, a 5xx give-up is never a verdict on the file."""
+    from app.stt.base import BackendUnavailableError
+
+    _, row = park(
+        session,
+        worker,
+        tmp_path,
+        BackendUnavailableError("p0: giving up after 3 attempt(s): HTTP 500", backend="p0", reached=True),
+    )
+    assert (row.status, row.parked_reason) == ("failed", PARKED_BACKEND_UNAVAILABLE)
+
+
+# --------------------------------------------------------------------------------------
+# the audio pass goes first
+# --------------------------------------------------------------------------------------
+
+
+def _open_audio_job(session, call_id: int, *, age: timedelta = timedelta(0), status: str = "queued"):  # noqa: ANN001, ANN202
+    from app.models import AudioJob
+
+    job = AudioJob(call_id=call_id, status=status, created_at=datetime.now(UTC) - age)
+    session.add(job)
+    session.commit()
+    return job
+
+
+def test_a_call_whose_audio_pass_is_still_open_is_not_claimed(session, worker, tmp_path) -> None:  # noqa: ANN001
+    """15 % of a week's live jobs reached Whisper before the audio pass had said whether
+    anybody spoke, so the no-speech re-check at claim time had nothing to read yet."""
+    call, job = seed_call(session, root=tmp_path)
+    audio = _open_audio_job(session, call.id)
+
+    assert worker.claim() is None
+    session.expire_all()
+    assert session.get(TranscriptionJob, job.id).status == "queued"
+
+    audio.status = "running"
+    session.commit()
+    assert worker.claim() is None
+
+    audio.status = "done"
+    session.commit()
+    claimed = worker.claim()
+    assert claimed is not None and claimed.id == job.id
+
+
+def test_a_stuck_audio_pass_holds_transcription_only_so_long(session, worker, tmp_path) -> None:  # noqa: ANN001
+    from app.stt.worker import AUDIO_FIRST_MAX_WAIT
+
+    call, job = seed_call(session, root=tmp_path)
+    _open_audio_job(session, call.id, age=AUDIO_FIRST_MAX_WAIT + timedelta(seconds=5))
+
+    claimed = worker.claim()
+    assert claimed is not None and claimed.id == job.id
+
+
+def test_with_the_audio_stage_off_nothing_waits_for_it(session, settings, tmp_path) -> None:  # noqa: ANN001
+    from app.db import SessionLocal
+
+    worker = SttWorker(
+        router=FakeRouter(make_result()),
+        settings=settings.model_copy(update={"audio_process_enabled": False}),
+        session_factory=SessionLocal,
+        worker_name="test-worker",
+        audio_root=tmp_path,
+    )
+    call, job = seed_call(session, root=tmp_path)
+    _open_audio_job(session, call.id)
+
+    claimed = worker.claim()
+    assert claimed is not None and claimed.id == job.id
+
+
+def test_a_gated_job_does_not_hold_up_the_one_behind_it(session, worker, tmp_path) -> None:  # noqa: ANN001
+    first, _ = seed_call(session, root=tmp_path, file_path="20260829/a/1.mp3")
+    _, second_job = seed_call(session, root=tmp_path, file_path="20260829/a/2.mp3")
+    _open_audio_job(session, first.id)
+
+    claimed = worker.claim()
+    assert claimed is not None and claimed.id == second_job.id
+
+
+def test_the_audio_gate_does_not_make_the_claim_quadratic(session, worker, tmp_path) -> None:  # noqa: ANN001
+    """A deep STT backlog whose every call still has an audio job open.  The gate first
+    shipped as a ``NOT EXISTS`` the planner flattened into a nested-loop anti join with
+    the call id as a join *filter*: 10,000 x 10,000 took 9 s a claim, under the claim lock.
+    The tables are analyzed while near empty, as autoanalyze leaves them on a quiet queue,
+    and the backlog arrives afterwards."""
+    import time
+
+    from sqlalchemy import text
+
+    call, _ = seed_call(session, root=tmp_path)
+    for table in ("transcription_jobs", "audio_jobs", "calls"):
+        session.execute(text(f"ANALYZE {table}"))
+    session.commit()
+    rows = 4000
+    session.execute(
+        text(
+            """
+            INSERT INTO calls (system_id, talkgroup_id, talkgroup_ids, recorded_at, started_at,
+                               started_local, ended_at, duration_s, file_path, file_name,
+                               transcript_status)
+            SELECT c.system_id, c.talkgroup_id, c.talkgroup_ids, c.recorded_at, c.started_at,
+                   c.started_local, c.ended_at, c.duration_s, 'bulk/' || g || '.mp3', g || '.mp3',
+                   'queued'
+            FROM calls c, generate_series(1, :rows) AS g WHERE c.id = :call
+            """
+        ),
+        {"rows": rows, "call": call.id},
+    )
+    for statement in (
+        "INSERT INTO transcription_jobs (call_id, status, priority, max_attempts, scheduled_at)"
+        " SELECT id, 'queued', 100, 3, now() - interval '1 second' FROM calls"
+        " WHERE file_path LIKE 'bulk/%'",
+        "INSERT INTO audio_jobs (call_id, status) SELECT id, 'queued' FROM calls"
+        " WHERE file_path LIKE 'bulk/%'",
+        "UPDATE transcription_jobs SET status = 'cancelled' WHERE call_id = :call",
+    ):
+        session.execute(text(statement), {"call": call.id})
+    session.commit()
+
+    from app.stt.worker import _claim_sql
+
+    # The shape, whatever the statistics say: never a join against the queue (which the
+    # planner ran as a nested loop with the call id as a join *filter* on production), but
+    # a subplan that probes the audio jobs' index on the claimed row's call id.
+    plan = "\n".join(
+        session.execute(text("EXPLAIN " + str(_claim_sql(audio_first=True))), {"worker": "x"}).scalars()
+    )
+    session.rollback()
+    assert "Anti Join" not in plan, plan
+    assert "Join Filter" not in plan, plan
+    assert "SubPlan" in plan and "hashed SubPlan" not in plan, plan
+    assert "Index Cond: (call_id = transcription_jobs.call_id)" in plan, plan
+
+    started = time.perf_counter()
+    assert worker.claim() is None  # every queued job is still waiting for its audio pass
+    assert time.perf_counter() - started < 0.5
+
+
+def test_a_34_minute_partial_outage_leaves_no_job_failed_for_good(session, worker, tmp_path) -> None:  # noqa: ANN001
+    """2026-12-04, replayed minute by minute: for 34 minutes every transcription request
+    fails like an outage while ``/v1/models`` keeps answering, so the backend reads as
+    healthy and the unpark pass runs every two minutes.  Requeued at once, a job used its
+    three automatic requeues inside about fifteen minutes and parked as
+    ``outage_requeue_cap`` for good.  Spaced out, the requeues outlast the outage."""
+    from sqlalchemy import text
+
+    from app.stt.router import NoBackendAvailableError
+
+    publish_backend(session)
+    outage_minutes, horizon = 34, 150
+    arrivals = {0: "a", 5: "b", 12: "c", 20: "d", 33: "e"}
+    jobs: dict[str, int] = {}
+    good = QualityAssessment(quality=Quality.GOOD, reasons=[], cleaned_text="Engine 1 en route.")
+
+    for minute in range(horizon):
+        if minute in arrivals:
+            _, job_row = seed_call(session, root=tmp_path, file_path=f"20261204/x/{arrivals[minute]}.mp3")
+            jobs[arrivals[minute]] = job_row.id
+        while (job := worker.claim()) is not None:
+            if minute < outage_minutes:
+                worker.fail(job, NoBackendAvailableError("every STT backend failed; last error: HTTP 500"))
+            else:
+                worker.complete(job, make_result(), good)
+        if minute % 2 == 0:
+            publish_backend(session)  # the stats row stays fresh: the probe says healthy
+            unpark_backend_outage(session)
+        # one minute passes, for every timestamp the queue reads
+        for column in ("scheduled_at", "finished_at", "created_at"):
+            session.execute(
+                text(f"UPDATE transcription_jobs SET {column} = {column} - interval '1 minute'")
+            )
+        session.commit()
+
+    session.expire_all()
+    states = {name: session.get(TranscriptionJob, job_id).status for name, job_id in jobs.items()}
+    assert states == dict.fromkeys(arrivals.values(), "done"), states
+
+
+def test_the_unpark_pass_spaces_its_requeues_out(session, worker, tmp_path) -> None:  # noqa: ANN001
+    """2, 10 and 30 minutes after each park: a probe that says healthy is not enough."""
+    from app.stt.router import NoBackendAvailableError
+    from app.stt.worker import UNPARK_DELAYS
+
+    publish_backend(session)
+    _, row = park(session, worker, tmp_path, NoBackendAvailableError("every STT backend failed"))
+    for requeues, delay in enumerate(UNPARK_DELAYS):
+        row.outage_requeues = requeues
+        row.status, row.parked_reason = "failed", PARKED_BACKEND_UNAVAILABLE
+        row.finished_at = datetime.now(UTC) - delay + timedelta(seconds=30)
+        session.commit()
+        assert unpark_backend_outage(session) == 0, f"too early after requeue {requeues}"
+        row.finished_at = datetime.now(UTC) - delay - timedelta(seconds=30)
+        session.commit()
+        assert unpark_backend_outage(session) == 1, f"due after requeue {requeues}"
+        session.expire_all()
+        row = session.get(TranscriptionJob, row.id)
+
+
+def test_requeue_all_finishes_even_when_the_worker_fails_the_rows_again(session, worker, tmp_path) -> None:  # noqa: ANN001
+    """A job the worker fails again at once (the claim's ``no audio`` path) is failed again
+    by the next batch's read.  The id cursor is what guarantees the loop ends."""
+    from app.stt import worker as worker_module
+    from app.stt.worker import requeue_all_failed
+
+    ids = []
+    for n in range(5):
+        _, job = seed_call(session, root=tmp_path, file_path=f"20261204/r/{n}.mp3")
+        job.status, job.attempts = "failed", 3
+        ids.append(job.id)
+    session.commit()
+
+    calls = 0
+    real = worker_module.requeue_failed
+
+    def requeue_then_fail_again(db, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        nonlocal calls
+        calls += 1
+        assert calls < 20, "requeue_all_failed keeps re-reading rows it already moved"
+        moved = real(db, **kwargs)
+        db.execute(update(TranscriptionJob).values(status="failed"))
+        return moved
+
+    worker_module.requeue_failed = requeue_then_fail_again
+    try:
+        assert requeue_all_failed(session, batch=2) == 5
+    finally:
+        worker_module.requeue_failed = real
+
+
+# --------------------------------------------------------------------------------------
+# a worker that stopped: its jobs count an attempt and park at the cap
+# --------------------------------------------------------------------------------------
+
+
+def test_a_job_reaped_at_its_attempt_cap_is_parked(session, worker, tmp_path) -> None:  # noqa: ANN001
+    """A recording that takes the process down with it must not go round for ever."""
+    call, job_row = seed_call(session, root=tmp_path)
+    for attempt in (1, 2, 3):
+        assert worker.claim() is not None
+        session.execute(
+            update(TranscriptionJob).values(locked_at=datetime.now(UTC) - timedelta(minutes=45))
+        )
+        session.commit()
+        assert requeue_stale(session, 10) == 1
+        session.expire_all()
+        row = session.get(TranscriptionJob, job_row.id)
+        assert row.attempts == attempt
+    assert row.status == "failed"
+    assert row.finished_at is not None
+    assert "stale" in row.last_error
+    assert session.get(Call, call.id).transcript_status == "failed"
+    assert worker.claim() is None
+
+
+def test_a_transcript_that_cannot_be_stored_is_a_failed_attempt(  # noqa: ANN001
+    session, worker, tmp_path, monkeypatch
+) -> None:
+    """``complete()`` raising used to be logged and nothing else: the row stayed ``running``."""
+    _, job_row = seed_call(session, root=tmp_path)
+    stop = threading.Event()
+    bound = threading.Timer(10, stop.set)  # a job nobody fails must not hang the suite
+    bound.start()
+
+    def broken(*args, **kw):  # noqa: ANN002, ANN003, ANN202
+        raise ValueError("a string literal cannot contain NUL (0x00) characters")
+
+    fail = worker.fail
+
+    def fail_and_stop(job, exc):  # noqa: ANN001, ANN202
+        fail(job, exc)
+        stop.set()
+
+    monkeypatch.setattr(worker, "complete", broken)
+    JobRunner(
+        claim=worker.claim, complete=worker.complete, fail=fail_and_stop, router=worker.router,
+        options_for=worker.options_for, workers=1, poll_s=0.05, stop_event=stop,
+    ).run()  # fmt: skip
+    bound.cancel()
+    session.expire_all()
+    row = session.get(TranscriptionJob, job_row.id)
+    assert (row.status, row.attempts) == ("queued", 1)
+    assert "NUL" in row.last_error
+
+
+# --------------------------------------------------------------------------------------
+# claiming under a deep queue
+# --------------------------------------------------------------------------------------
+
+
+def test_a_job_the_claim_finishes_itself_does_not_read_as_an_empty_queue(  # noqa: ANN001
+    session, worker, tmp_path
+) -> None:
+    """Backlog uploads ring no bell, so ``None`` here cost the thread a whole poll interval."""
+    for n in range(3):
+        call, _ = seed_call(session, root=tmp_path, tgid=1101 + n, file_path=f"quiet-{n}.mp3")
+        call.audio_meta = {"content": "none"}
+    _, spoken = seed_call(session, root=tmp_path, tgid=1110, priority=600, file_path="spoken.mp3")
+    session.commit()
+
+    job = worker.claim()
+    assert job is not None and job.id == spoken.id
+    session.expire_all()
+    statuses = session.scalars(select(TranscriptionJob.status).order_by(TranscriptionJob.id)).all()
+    assert statuses == ["cancelled"] * 3 + ["running"]
+
+
+def test_a_skipped_backlog_job_holds_no_slot(session, settings, tmp_path) -> None:  # noqa: ANN001
+    worker = backlog_worker(session, settings, tmp_path, workers=2, share=0.5)
+    call, _ = seed_call(session, root=tmp_path, priority=600, file_path="quiet.mp3")
+    call.audio_meta = {"content": "none"}
+    session.commit()
+    assert worker.claim() is None
+    assert worker._backlog_held == set()  # noqa: SLF001
+
+
+def test_a_locked_call_row_holds_up_one_thread_not_every_claim(  # noqa: ANN001
+    session, settings, tmp_path, monkeypatch
+) -> None:
+    """A slow ingest holds the first call's row: the next job is still claimed at once, and
+    the thread that met the lock gives its job back and moves on."""
+    from app.db import SessionLocal, lock_calls
+
+    monkeypatch.setattr(worker_module, "CLAIM_LOCK_TIMEOUT_S", 1)
+    worker = backlog_worker(session, settings, tmp_path, workers=2, share=1.0)
+    locked_call, locked_job = seed_call(session, root=tmp_path, tgid=1101, priority=1, file_path="a.mp3")
+    _, free_job = seed_call(session, root=tmp_path, tgid=1102, priority=2, file_path="b.mp3")
+
+    holder = SessionLocal()
+    got: list[tuple[int | None, float]] = []
+    started = time.monotonic()
+
+    def claim() -> None:
+        job = worker.claim()
+        got.append((job.id if job else None, time.monotonic() - started))
+
+    try:
+        lock_calls(holder, locked_call.id)
+        blocked = threading.Thread(target=claim)
+        blocked.start()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            session.expire_all()
+            if session.get(TranscriptionJob, locked_job.id).status == "running":
+                break
+            time.sleep(0.01)
+        claim()
+        assert got[0][0] == free_job.id
+        assert got[0][1] < 0.9
+        blocked.join(timeout=10)
+        assert got[1][0] is None
+        session.expire_all()
+        row = session.get(TranscriptionJob, locked_job.id)
+        assert (row.status, row.attempts, row.locked_by) == ("queued", 0, None)
+    finally:
+        holder.rollback()
+        holder.close()
+
+
+def test_a_claim_that_always_raises_counts_attempts_and_parks(  # noqa: ANN001
+    session, worker, tmp_path, monkeypatch
+) -> None:
+    """Only a locked call row is put back for free; anything else would go round for ever."""
+    call, job_row = seed_call(session, root=tmp_path, priority=600)
+
+    def broken(*args, **kw):  # noqa: ANN002, ANN003, ANN202
+        raise ValueError("cannot open this one")
+
+    monkeypatch.setattr(worker_module, "resolve_playback", broken)
+    for attempt in (1, 2, 3):
+        assert worker.claim() is None
+        session.expire_all()
+        row = session.get(TranscriptionJob, job_row.id)
+        assert row.attempts == attempt
+        assert "cannot open this one" in row.last_error
+        row.scheduled_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+    assert row.status == "failed"
+    assert session.get(Call, call.id).transcript_status == "failed"
+    assert worker._backlog_held == set()  # noqa: SLF001
+
+
+def test_the_runner_calls_the_database_claim_from_every_thread_at_once(tmp_path) -> None:  # noqa: ANN001
+    """The generic runner serializes claims; the database's claim needs no such lock."""
+    inside = threading.Barrier(2, timeout=5)
+    stop = threading.Event()
+
+    def claim() -> None:
+        try:
+            inside.wait()  # only passes when two threads are in here together
+        finally:
+            stop.set()
+
+    JobRunner(
+        claim=claim, complete=lambda *_: None, fail=lambda *_: None, router=None,
+        options_for=lambda job: None, workers=2, poll_s=0.01, stop_event=stop, serialize_claims=False,
+    ).run()  # fmt: skip
+    assert not inside.broken
+
+
+def test_a_job_that_found_every_backend_busy_spends_no_attempt(session, worker, tmp_path) -> None:  # noqa: ANN001
+    from app.stt.router import AllBackendsBusyError
+
+    _, job_row = seed_call(session, root=tmp_path)
+    worker.fail(worker.claim(), AllBackendsBusyError("all backends busy for 300s"))
+    session.expire_all()
+    row = session.get(TranscriptionJob, job_row.id)
+    assert (row.status, row.attempts) == ("queued", 0)
+
+
+# --------------------------------------------------------------------------------------
+# a call that became a duplicate while it was being transcribed
+# --------------------------------------------------------------------------------------
+
+
+def test_a_transcript_for_a_call_that_became_a_duplicate_is_not_announced(  # noqa: ANN001
+    session, worker, tmp_path, monkeypatch
+) -> None:
+    """Reconciliation cancels queued jobs only.  The primary has a transcription of its own."""
+    from app import webhooks
+
+    primary, _ = seed_call(session, root=tmp_path, tgid=1102, file_path="primary.mp3")
+    loser, job_row = seed_call(session, root=tmp_path, tgid=1101, priority=1, file_path="loser.mp3")
+    job = worker.claim()
+    assert job.call_id == loser.id
+    loser.duplicate_of = primary.id
+    session.commit()
+
+    said: list[str] = []
+    monkeypatch.setattr(worker_module, "notify", lambda s, event, payload: said.append(event))
+    monkeypatch.setattr(webhooks, "enqueue_call_event", lambda s, event, call_id: said.append(event))
+    worker.complete(job, make_result("structure fire"), GOOD)
+
+    session.expire_all()
+    assert said == []
+    assert session.get(TranscriptionJob, job_row.id).status == "done"
+    # the text is kept on the copy, where its own page shows it
+    assert session.scalar(select(Transcript).where(Transcript.call_id == loser.id)) is not None

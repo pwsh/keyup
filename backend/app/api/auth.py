@@ -173,6 +173,8 @@ def login(
         auth_kind="session",
         auth_required_read=get_settings().auth_require_read,
         guest_radio_visibility=guest_policy(effective_settings(db)),
+        default_listen_categories=effective_settings(db).default_listen_categories,
+        tz=get_settings().tz,
     )
 
 
@@ -194,6 +196,8 @@ def logout(request: Request, response: Response, db: DbSession) -> MeResponse:
         auth_required_read=get_settings().auth_require_read,
         radio_visibility=guest_policy(effective_settings(db)),
         guest_radio_visibility=guest_policy(effective_settings(db)),
+        default_listen_categories=effective_settings(db).default_listen_categories,
+        tz=get_settings().tz,
     )
 
 
@@ -205,7 +209,9 @@ def logout(request: Request, response: Response, db: DbSession) -> MeResponse:
         "Answers 200 for anonymous callers too, with `user: null` — the SPA uses it to decide "
         "whether to show the editing controls. `auth_required_read` reports whether reading this "
         "deployment needs an account at all, and `radio_visibility` what this caller is shown "
-        "of the radios (the radio pages are hidden unless it is `public`)."
+        "of the radios (the radio pages are hidden unless it is `public`), and "
+        "`default_listen_categories` the talkgroup categories Live and Calls open on. `tz` is the "
+        "deployment's time zone."
     ),
 )
 def me(principal: OptionalPrincipal, db: DbSession) -> MeResponse:
@@ -218,6 +224,8 @@ def me(principal: OptionalPrincipal, db: DbSession) -> MeResponse:
             auth_required_read=settings.auth_require_read,
             radio_visibility=guest_policy(effective_settings(db)),
             guest_radio_visibility=guest_policy(effective_settings(db)),
+            default_listen_categories=effective_settings(db).default_listen_categories,
+            tz=get_settings().tz,
         )
     return MeResponse(
         user=user_out(principal.user) if principal.user is not None else None,
@@ -225,6 +233,8 @@ def me(principal: OptionalPrincipal, db: DbSession) -> MeResponse:
         auth_kind=principal.kind,
         auth_required_read=settings.auth_require_read,
         guest_radio_visibility=guest_policy(effective_settings(db)),
+        default_listen_categories=effective_settings(db).default_listen_categories,
+        tz=get_settings().tz,
     )
 
 

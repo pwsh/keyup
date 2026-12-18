@@ -130,6 +130,7 @@ import {
   JOBS,
   LINKS,
   liveActivity,
+  MOCK_TZ,
   type MockCall,
   mockPeaks,
   NOTIFICATIONS,
@@ -371,6 +372,14 @@ export function setMockGuestRadioVisibility(value: "public" | "on_air_only" | "h
   mockGuestRadioVisibility = value;
 }
 
+/** `default_listen_categories` in the mock archive: the shipped list unless a test sets it. */
+const MOCK_DEFAULT_LISTEN = ["law", "fire", "ems", "multi", "interop"];
+let mockDefaultListen: string[] = [...MOCK_DEFAULT_LISTEN];
+
+export function setMockDefaultListen(categories: string[]): void {
+  mockDefaultListen = [...categories];
+}
+
 /** `GET /auth/me` — the same envelope for a signed-in and an anonymous caller. */
 const me = (user: User | null): MeResponse => ({
   user,
@@ -380,12 +389,15 @@ const me = (user: User | null): MeResponse => ({
   // The demo archive shows guests every radio; tests that need another policy override it.
   radio_visibility: user ? "public" : mockGuestRadioVisibility,
   guest_radio_visibility: mockGuestRadioVisibility,
+  default_listen_categories: mockDefaultListen,
+  tz: MOCK_TZ,
 });
 
 /** Tests start each case signed out with the fixtures untouched. */
 export function resetMockState(): void {
   session = null;
   mockGuestRadioVisibility = "public";
+  mockDefaultListen = [...MOCK_DEFAULT_LISTEN];
   favorites = [
     { talkgroup_id: 1, tgid: 1101, alias: "EC FIRE DISPATCH", muted: false },
     { talkgroup_id: 6, tgid: 50051, alias: "RC LAW DISPATCH", muted: false },
@@ -1193,7 +1205,8 @@ export async function handleMock<T>(
 
   /* -------------------------------------------------------------- search */
   if (path === "/search") {
-    const filtered = sortCalls(filterCalls(params), params.sort as string | undefined);
+    const byTime = { newest: "-started_at", oldest: "started_at" }[String(params.order)];
+    const filtered = sortCalls(filterCalls(params), byTime ?? (params.sort as string | undefined));
     const { page: current, pageSize } = page(params);
     const start = (current - 1) * pageSize;
     const q = params.q === undefined ? undefined : String(params.q);
@@ -1207,6 +1220,8 @@ export async function handleMock<T>(
       total_capped: false,
       page: current,
       page_size: pageSize,
+      // The mock pages every order by offset.
+      next_cursor: null,
       facets: buildFacets(filtered),
       fuzzy: null,
     });

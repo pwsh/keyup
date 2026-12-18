@@ -324,24 +324,25 @@ def test_live_is_not_refused_while_only_the_backlog_band_is_full(client, token, 
     assert post(client, tagged_mp3, priority="backlog", audioName="other.mp3").status_code == 429
 
 
-def test_live_is_refused_only_over_its_own_cap(client, token, tagged_mp3, monkeypatch, upload_settings) -> None:  # noqa: ANN001
-    gauge_reading(monkeypatch, live=upload_settings.upload_max_queue_live, audio=50.0)
+@pytest.mark.parametrize("priority", [None, "live", "urgent", "120"])
+def test_live_is_never_refused_for_a_deep_queue(  # noqa: ANN001, PLR0913
+    client, session, token, tagged_mp3, monkeypatch, priority
+) -> None:
+    """Whisper being down for a day must not stop storage, tone pages and the archive."""
+    gauge_reading(monkeypatch, live=1_000_000, audio=5e6)
 
-    response = post(client, tagged_mp3, priority="live")
+    response = post(client, tagged_mp3, priority=priority)
 
-    assert response.status_code == 429
-    assert response.json()["class"] == "live"
-    assert 5 <= int(response.headers["Retry-After"]) <= 600
+    assert (response.status_code, response.text) == (200, "Call imported successfully.")
+    assert response.headers["X-Keyup-Queue-Live"] == "1000000"
+    # It is stored *and* queued: it waits for its transcript, it does not lose it.
+    assert session.scalars(select(TranscriptionJob.status)).one() == "queued"
 
 
-def test_a_recorder_that_sent_no_priority_gets_the_plain_text_body(client, token, tagged_mp3, monkeypatch, upload_settings) -> None:  # noqa: ANN001
-    gauge_reading(monkeypatch, live=upload_settings.upload_max_queue_live, audio=50.0)
-
-    response = post(client, tagged_mp3)
-
-    assert response.status_code == 429
-    assert response.text == "queue full, retry later"  # sdrtrunk string-matches; no JSON
-    assert response.headers["Retry-After"]
+def test_the_gauge_never_tells_a_recorder_to_hold_live(client, token, monkeypatch) -> None:  # noqa: ANN001
+    gauge_reading(monkeypatch, live=1_000_000, audio=5e6)
+    body = client.get("/api/upload/flow", params={"key": KEY}).json()
+    assert body["accepting"] == {"live": True, "backlog": False}
 
 
 def test_a_recorder_that_sent_no_priority_is_never_refused_for_backlog_reasons(client, token, tagged_mp3, monkeypatch) -> None:  # noqa: ANN001

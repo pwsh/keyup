@@ -1,6 +1,9 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Call } from "../api/types";
+import { usePlayerStore } from "../state/player";
 import { renderWithProviders } from "../test/render";
 import { Home } from "./Landing";
 import { Privacy } from "./Privacy";
@@ -43,6 +46,42 @@ describe("Home", () => {
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Radio scanner archive");
     expect(screen.getByRole("link", { name: /listen live/i })).toHaveAttribute("href", "/live");
     expect(screen.getByRole("link", { name: /privacy/i })).toHaveAttribute("href", "/privacy");
+  });
+
+  // Review 2026-12-09 #14: what is on the air now, not only a list of links.
+  it("leads with Listen live and the five latest calls, each one playable", async () => {
+    renderHome();
+    expect(screen.getByRole("link", { name: "Listen live" })).toHaveAttribute("href", "/live");
+    const latest = await screen.findByRole("list", { name: "Latest calls" });
+    const cards = await within(latest).findAllByRole("listitem");
+    expect(cards.length).toBeGreaterThan(0);
+    expect(cards.length).toBeLessThanOrEqual(5);
+    expect(latest.querySelector("[data-play-state]")).not.toBeNull();
+  });
+
+  // Review of fix/frontend-review #3: opening the page must not take over the queue a
+  // listener is working through; only playing one of its calls does.
+  it("leaves the player's queue alone until one of its calls is played", async () => {
+    const elsewhere = [{ id: 1 } as Call, { id: 2 } as Call];
+    usePlayerStore.getState().setQueue(elsewhere);
+    renderHome();
+    const latest = await screen.findByRole("list", { name: "Latest calls" });
+    await within(latest).findAllByRole("listitem");
+    expect(usePlayerStore.getState().queue).toBe(elsewhere);
+
+    await userEvent.click(within(latest).getAllByRole("button")[0] as HTMLElement);
+    const queue = usePlayerStore.getState().queue;
+    expect(queue).not.toBe(elsewhere);
+    expect(queue.length).toBeGreaterThan(0);
+    expect(queue.length).toBeLessThanOrEqual(5);
+    usePlayerStore.getState().clear();
+    usePlayerStore.getState().setQueue([]);
+  });
+
+  it("aligns the title with the body and shows the description on a phone", () => {
+    vi.stubEnv("VITE_SITE_DESCRIPTION", "Radio from Example County.");
+    renderHome();
+    expect(screen.getByText("Radio from Example County.")).not.toHaveClass("sr-only");
   });
 
   it("says the site is not an official source", () => {

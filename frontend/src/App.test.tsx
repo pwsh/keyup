@@ -102,3 +102,12 @@ describe("the radio pages", () => {
     expect(await screen.findByRole("heading", { name: "Radios" })).toBeInTheDocument();
   });
 });
+
+describe("the not-found page (review 2026-12-09 #21)", () => {
+  it("offers the latest calls and a search instead of a list of directories", async () => {
+    renderWithProviders(<App />, "/no-such-page");
+    expect(await screen.findByRole("link", { name: "Go to latest calls" })).toHaveAttribute("href", "/calls");
+    expect(screen.getByRole("searchbox", { name: "Search the transcripts" })).toBeInTheDocument();
+    expect(screen.queryByText(/personnel and site directories/)).not.toBeInTheDocument();
+  });
+});

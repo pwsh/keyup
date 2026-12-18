@@ -17,6 +17,11 @@ Only the keys in :data:`SETTINGS_SPEC` may be overridden, and the spec deliberat
     :mod:`app.services.visibility` — what a guest is shown of the radios, and which stored
     alias sources among them, read per request, so tightening it takes effect on the next
     request.
+``default_listen_categories``
+    Not read by the backend at all: :mod:`app.api.auth` hands it to every visitor on
+    ``GET /auth/me``, and the browser's Live and Calls pages treat a URL with no
+    ``category`` as these categories.  It is here because "what the archive opens on" is a
+    policy an operator changes and watches, like the guest settings above.
 ``auth_session_days`` / ``auth_idle_hours``
     :mod:`app.auth`'s two session deadlines — the absolute one, read when a session is
     created, and the sliding idle one, read on every request.  Runtime rather than
@@ -379,6 +384,20 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "Raise a health alert when the newest database backup is older than this. Only checked when the backup directory is mounted into the worker (docs/OPERATIONS.md §7). 0 = off.",
     ),
     (
+        "health_failed_jobs",
+        "int",
+        "Health",
+        "Failed jobs before an alert",
+        "Raise a health alert when at least this many transcription jobs, audio passes, webhook deliveries or exports have failed for good within the window below. Each kind is counted and alerted on its own (`stt_failed`, `audio_failed`, `webhook_failed`, `export_failed`). The webhook alert also fires when the endpoint has accepted nothing for 30 minutes while deliveries wait. It clears when the count is back to half. 0 = off for all four.",
+    ),
+    (
+        "health_failed_window_hours",
+        "int",
+        "Health",
+        "Failed jobs window (hours)",
+        "How far back failures count. Older ones are history, so jobs parked weeks ago do not keep the alert raised. A day catches a slow trickle as well as a burst; the alert clears by itself this long after the last failure.",
+    ),
+    (
         "auth_require_read",
         "bool",
         "Access",
@@ -398,6 +417,13 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "Access",
         "Stored aliases guests see",
         "Under `on_air_only`, which radio aliases stored in the directory a guest may be shown, by where the alias came from. `talker` (the default): only the radio's own on-air alias. `talker,manual`: also the aliases an operator typed in or accepted. Aliases from an imported radio list, a recorder playlist or a recorder are never shown to guests. Has no effect under `hidden` (nothing is shown) or `public` (everything is). Takes effect within seconds.",
+    ),
+    (
+        "default_listen_categories",
+        "string",
+        "Listening",
+        "Default listen categories",
+        "The talkgroup categories Live and Calls show when nobody has picked any: comma-separated, for example `law,fire,ems,multi,interop` (the default). Calls on every other category, an uncategorised channel included, are still recorded, transcribed and searchable; they are one click away under *All categories* in the filter rail, which writes `category=all` into the link. Search ignores this. `all` turns the default filter off for everybody. Applies to every reader, guests included; a page already open picks it up within five minutes, or on reload.",
     ),
     (
         "auth_session_days",
@@ -498,18 +524,11 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "Refuse `priority=backlog` and `bulk` uploads (the archive migration) while letting live pushes through. Flip on to instantly pause a running backfill without stopping live recording.",
     ),
     (
-        "upload_max_queue_live",
-        "int",
-        "Upload",
-        "Live queue cap",
-        "If more than this many live-band transcription jobs are already waiting, even a live push is refused (429) so the recorder spools and retries instead of piling on.",
-    ),
-    (
         "upload_max_queue_backlog",
         "int",
         "Upload",
         "Backlog queue cap",
-        "The same ceiling for backlog/bulk jobs: above it, backlog uploads are refused so live traffic keeps priority over the migration.",
+        "Above this many waiting backlog/bulk jobs, backlog uploads are refused (429) so live traffic keeps priority over the migration. Live uploads are never refused for queue depth; only a disk under its free-space floor refuses them.",
     ),
     (
         "upload_backlog_max_eta_seconds",
@@ -656,7 +675,7 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "string",
         "Webhooks",
         "Webhook URL",
-        "Where to POST an event when something happens that a consumer can act on — a CAD integration matching a new call the moment it lands, rather than polling. **Blank turns the whole feature off**, which is how it ships: nothing is queued and nothing is sent. Each delivery is a JSON POST with an `X-Keyup-Event` header; a 2xx is success, anything else is retried with a widening backoff and then parked. Deliveries never affect ingest, transcription or playback — the queue is written in the same transaction as the work and drained separately.",
+        "Where to POST an event when something happens that a consumer can act on — a CAD integration matching a new call the moment it lands, rather than polling. **Blank turns the whole feature off**, which is how it ships: nothing is queued and nothing is sent. Each delivery is a JSON POST with an `X-Keyup-Event` header; a 2xx is success; an outage is waited out for up to a day, and an event the receiver refuses (4xx) is parked. Deliveries never affect ingest, transcription or playback — the queue is written in the same transaction as the work and drained separately.",
     ),
     (
         "webhook_secret",
@@ -680,11 +699,11 @@ SETTINGS_SPEC: list[tuple[str, str, str, str, str]] = [
         "Which calls are worth a delivery. `all` sends `call.stored`/`call.transcribed` for every call, which is what this shipped as — and on a deployment replaying an archive that is hundreds of thousands of events a day, nearly all of them about 2016. `live` sends only calls that arrived as live traffic (`ingest_priority` = `live`), so a backlog migration is silent. `linked` sends only calls that already carry an external link — the consumer has said this call matters. `live+linked` sends a call that is either. **Link events are never filtered by this**: `link.created` and `link.deleted` are somebody's deliberate act on one particular call and always go out.",
     ),
     (
-        "webhook_max_attempts",
-        "int",
+        "webhook_max_age_hours",
+        "float",
         "Webhooks",
-        "Max delivery attempts",
-        "How many times one event is retried against the receiver — with a widening backoff between tries — before it is parked as 'failed' and left alone. A receiver that has refused five times is refusing for a reason a sixth try will not fix, and a queue that retries for ever is a queue that never drains. Parked deliveries stay in the admin list and can be retried by hand.",
+        "Give up after (hours)",
+        "How old an undelivered event may get before it is parked as 'failed' and left alone. While the receiver cannot be reached, or answers 502, 503, 504, 408 or 429, deliveries wait and one request every few minutes finds out when it is back; everything younger than this then goes out, in order for each call. Any other 4xx parks an event at once, because the receiver has refused it; an event that alone keeps getting a 500 is parked after 8 tries. Parked deliveries stay in the admin list and can be retried by hand.",
     ),
     # ---- Audio (§5.5) ----------------------------------------------------------------
     # The whole processing chain is runtime-settable because the right value for every one
@@ -1281,6 +1300,10 @@ SETTINGS_BOUNDS: dict[str, tuple[float | None, float | None]] = {
     "health_ingest_lag_minutes": (0, None),
     "health_stt_backlog_minutes": (0, None),
     "health_backup_max_age_hours": (0, None),
+    "health_failed_jobs": (0, None),
+    "health_failed_window_hours": (1, 24 * 30),
+    # Zero would park every event before it was sent.
+    "webhook_max_age_hours": (0.5, 24 * 30),
     # A share outside 0-1 promotes nothing or everything; a zero window or count promotes
     # on no evidence at all.
     "alias_promote_min_share": (0, 1),

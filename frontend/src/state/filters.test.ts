@@ -248,3 +248,10 @@ describe("fuzzy (spelling variants)", () => {
     expect(activeFilterCount(parse("q=melrose&fuzzy=true"))).toBe(activeFilterCount(parse("q=melrose")));
   });
 });
+
+describe("parseFilters: repeated talkgroups", () => {
+  it("keeps each talkgroup once, in first-seen order", () => {
+    const filters = parseFilters(new URLSearchParams("talkgroup=52&talkgroup=7&talkgroup=52"));
+    expect(filters.talkgroup).toEqual([52, 7]);
+  });
+});

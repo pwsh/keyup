@@ -82,7 +82,8 @@ export function PageHeader({
               aria-label={`About ${title}`}
               onClick={toggle}
               className={cn(
-                "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-surface-2 hover:text-ink",
+                // 24 px drawn, 44 px to a thumb.
+                "relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full before:absolute before:-inset-2.5 before:content-[''] hover:bg-surface-2 hover:text-ink",
                 open ? "text-accent-ink" : "text-ink-2",
               )}
             >

@@ -204,6 +204,13 @@ def _epoch(value: object) -> int | None:
     return int(moment.timestamp())
 
 
+def _challenged(response: httpx.Response) -> str:
+    """The rest of the sentence when what answered was the bot check in front of OpenMHz."""
+    if response.headers.get("cf-mitigated") == "challenge":
+        return ": a browser check stands in front of their public API, which no exporter can pass"
+    return ""
+
+
 class OpenMhzClient:
     """One POST per call to ``{OPENMHZ_URL}/{shortName}/upload``."""
 
@@ -284,7 +291,7 @@ class OpenMhzClient:
         return {
             "ok": response.status_code < 500,
             "checked": checked,
-            "detail": f"{self.calls_url} answered HTTP {response.status_code}",
+            "detail": f"{self.calls_url} answered HTTP {response.status_code}{_challenged(response)}",
         }
 
     def _http(self) -> tuple[httpx.Client, bool]:
@@ -302,6 +309,13 @@ class OpenMhzClient:
         starting one millisecond before the call (``calls.js``: ``time > start``, oldest
         first, 50 at most) — and matched on talkgroup and **start second**, which is exactly
         what the server stored (``new Date(start_time * 1000)``).
+
+        The read API is behind a Cloudflare browser check: an automated GET is answered
+        ``403`` with ``cf-mitigated: challenge`` (seen 2026-12-18 with a generic client name,
+        and on every lookup this exporter has made), while uploads go through.  So in
+        practice this usually cannot answer.  Pretending to be a browser is not something
+        an exporter should do to somebody else's service; the row ends as
+        :data:`~app.exporters.ledger.UNCERTAIN_REASON` instead.
 
         Returns an :class:`UploadResult` carrying their ``_id`` when it is there, ``None``
         when it is not, and raises :class:`ExportError` when the question could not be
@@ -326,7 +340,7 @@ class OpenMhzClient:
             if owned:
                 client.close()
         if response.status_code != 200:
-            raise ExportError(f"openmhz lookup answered HTTP {response.status_code}")
+            raise ExportError(f"openmhz lookup answered HTTP {response.status_code}{_challenged(response)}")
         try:
             listed = response.json().get("calls")
         except (ValueError, AttributeError) as exc:

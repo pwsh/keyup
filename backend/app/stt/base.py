@@ -45,20 +45,54 @@ class BackendError(RuntimeError):
 
     #: the class default; an instance may say otherwise (see ``BackendUnavailableError``)
     reached: bool = False
+    #: Is this failure about the *server* rather than the recording — HTTP 5xx, a refused
+    #: or dropped connection, a server that gave up after its retries, a wrong key, a rate
+    #: limit?  ``None`` derives it: a failure that never reached a server is an outage.  An
+    #: outage-class failure is never evidence against the recording (``app.stt.router``).
+    outage_class: bool | None = None
+    #: Did the server (or the local decoder) positively reject *this input* — a 4xx bad
+    #: request, a decode error — as opposed to failing in a way that could have been about
+    #: anything (a read timeout)?  Only a definite rejection lets a lone backend fail a job
+    #: for good (:meth:`app.stt.router.BackendRouter._request_specific`).
+    definite: bool = False
 
-    def __init__(self, message: str, *, backend: str = "", reached: bool | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        backend: str = "",
+        reached: bool | None = None,
+        outage: bool | None = None,
+        definite: bool | None = None,
+    ) -> None:
         super().__init__(message)
         self.backend = backend
         if reached is not None:
             self.reached = reached
+        if outage is not None:
+            self.outage_class = outage
+        if definite is not None:
+            self.definite = definite
+
+    @property
+    def outage(self) -> bool:
+        """``True`` when this failure says nothing about the recording (see ``outage_class``)."""
+        if self.outage_class is not None:
+            return self.outage_class
+        return not self.reached
 
 
 class BackendUnavailableError(BackendError):
     """The backend could not be reached, or gave up after exhausting its retries.
 
     ``reached=True`` when every one of those retries got as far as the server (HTTP 5xx,
-    a dropped response) rather than failing to connect.
+    a dropped response) rather than failing to connect.  Either way it is outage-class: a
+    server answering 5xx is a server in trouble, whatever the file (2026-12-04: one server
+    answered HTTP 500 to most requests for half an hour, and its stray successes made 297
+    jobs look like bad recordings).
     """
+
+    outage_class = True
 
 
 class ModelNotInstalledError(BackendError):
@@ -73,15 +107,22 @@ class ModelNotInstalledError(BackendError):
     over on the assumption the next attempt will work — it disqualifies the backend instead.
     """
 
+    outage_class = True
+
     def __init__(self, message: str, *, backend: str = "", model: str = "") -> None:
         super().__init__(message, backend=backend)
         self.model = model
 
 
 class TranscriptionError(BackendError):
-    """The backend was reachable but the transcription itself failed."""
+    """The backend was reachable but the transcription itself failed.
+
+    A definite verdict on the input unless the raiser says otherwise: a 4xx bad request,
+    a decode error, a missing file.  A 401/403/429 is raised with ``outage=True``.
+    """
 
     reached = True
+    definite = True
 
 
 class RequestTimeoutError(TranscriptionError):
@@ -91,7 +132,12 @@ class RequestTimeoutError(TranscriptionError):
     to the clip (``app.stt.worker.request_timeout_s``), so a server that used all of it on
     this file will very likely use all of it again, and each retry holds one of its slots
     for the whole deadline.  The router fails over to the next backend instead.
+
+    Not ``definite``: a wedged server times out on every file, so a timeout on its own
+    cannot tell "this file" from "this server".
     """
+
+    definite = False
 
 
 @runtime_checkable

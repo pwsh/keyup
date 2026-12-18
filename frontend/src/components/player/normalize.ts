@@ -224,9 +224,32 @@ interface Graph {
  */
 let graph: Graph | null = null;
 
+/**
+ * iPhone, iPod and iPad — including an iPad that reports itself as a Mac, which only its
+ * touch screen gives away. Every browser on iOS is WebKit underneath.
+ *
+ * On iOS the element's sound never reaches a `MediaElementAudioSourceNode`: measured with
+ * `?audiodebug=1` on iOS 18 Safari, the element playing and the context running, the RMS
+ * into the source node was -inf for the whole call (8 kHz mono MP3, as every recorder
+ * call is). And since a claimed element cannot be handed back, claiming it there turns
+ * every call silent until the page is reloaded. So iOS is treated as having no Web Audio
+ * at all: the toggle is offered disabled and nothing is ever claimed. The processed copy
+ * the server serves by default is already leveled.
+ */
+function isIOS(): boolean {
+  try {
+    const agent = navigator.userAgent;
+    if (/iPhone|iPad|iPod/.test(agent)) return true;
+    return /Macintosh/.test(agent) && navigator.maxTouchPoints > 1;
+  } catch {
+    return false;
+  }
+}
+
 function audioContextConstructor(): AudioContextConstructor | null {
   try {
     if (typeof window === "undefined") return null;
+    if (isIOS()) return null;
     const scope = window as unknown as {
       AudioContext?: AudioContextConstructor;
       webkitAudioContext?: AudioContextConstructor;
@@ -237,7 +260,7 @@ function audioContextConstructor(): AudioContextConstructor | null {
   }
 }
 
-/** Whether this browser can do the leveling at all. jsdom and old Safari cannot. */
+/** Whether this browser can do the leveling at all. jsdom, old Safari and iOS cannot. */
 export function webAudioSupported(): boolean {
   return audioContextConstructor() !== null;
 }
@@ -398,7 +421,7 @@ export function setNormalizeEnabled(element: HTMLMediaElement | null, enabled: b
     const active = claim(element);
     if (active === null) return;
     rewire(active, true);
-    resumeAudioContext();
+    void resumeAudioContext();
   } catch {
     /* leveling is a nicety; never take the player down with it */
   }
@@ -411,12 +434,57 @@ export function setNormalizeEnabled(element: HTMLMediaElement | null, enabled: b
  * it ourselves when the player closes; either way a suspended context feeding a
  * claimed element is silence.
  */
-export function resumeAudioContext(): void {
+export function resumeAudioContext(): Promise<void> {
   try {
-    if (graph === null || graph.context.state !== "suspended") return;
-    void graph.context.resume?.()?.catch?.(() => {});
+    // Not only `suspended`: WebKit parks a running context as `interrupted` when the
+    // screen locks, another app takes the audio session or the tab is backgrounded, and
+    // an interrupted context feeding a claimed element is the same silence.
+    if (graph === null) return Promise.resolve();
+    const state = graph.context.state as string;
+    if (state === "running" || state === "closed") return Promise.resolve();
+    const resumed = graph.context.resume?.();
+    return resumed ? resumed.catch(() => {}) : Promise.resolve();
   } catch {
     /* nothing to wake */
+    return Promise.resolve();
+  }
+}
+
+/**
+ * Whether `element` is claimed by a graph whose context is not running — the one state
+ * in which the element plays (the playhead moves, the bar says Pause) and nothing comes
+ * out of the speaker. The player shows the tap prompt for it.
+ */
+export function audioGraphSilent(element: HTMLMediaElement | null): boolean {
+  try {
+    if (element === null || graph?.element !== element) return false;
+    return (graph.context.state as string) !== "running";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Inside a user gesture: claim `element` for leveling if that has not happened yet, and
+ * wake the context.
+ *
+ * WebKit only lets a context start inside a tap — one created on page load stays
+ * `suspended`, and `resume()` from a React effect (after the tap has ended) is refused —
+ * so the player calls this synchronously from its document-wide gesture listener, on
+ * every tap, while Normalize is on. Cheap when everything is already running.
+ */
+export function wakeNormalize(element: HTMLMediaElement | null): Promise<void> {
+  try {
+    if (element === null) return Promise.resolve();
+    if (graph?.element !== element) {
+      const active = claim(element);
+      if (active === null) return Promise.resolve();
+      rewire(active, true);
+    }
+    return resumeAudioContext();
+  } catch {
+    /* leveling is a nicety; never take the player down with it */
+    return Promise.resolve();
   }
 }
 
@@ -439,4 +507,78 @@ export function suspendAudioContext(): void {
 /** Tests reset the module singleton between cases. */
 export function resetAudioGraph(): void {
   graph = null;
+}
+
+/** What `?audiodebug=1` shows: where in the graph the sound is, or is not. */
+export interface AudioGraphProbe {
+  claimed: boolean;
+  state: string;
+  sampleRate: number;
+  baseLatency: number | null;
+  /** RMS of the samples the element hands the source node, dBFS (-Infinity: zeros). */
+  sourceDb: number;
+  /** RMS at the end of the chain, just before the speaker, dBFS. */
+  outDb: number;
+}
+
+let probeNodes: { context: AudioContext; input: AnalyserNode; output: AnalyserNode } | null = null;
+
+const rmsDb = (analyser: AnalyserNode): number => {
+  const samples = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(samples);
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  const rms = Math.sqrt(sum / samples.length);
+  return rms > 0 ? 20 * Math.log10(rms) : Number.NEGATIVE_INFINITY;
+};
+
+/**
+ * Read the graph for the diagnostic readout. Debug only: the analysers are built on the
+ * first call and tapped off the source and the tone node (re-tapped every call, because
+ * `rewire` disconnects both), each feeding the speaker through a gain of zero so the
+ * browser keeps pulling samples through them without adding any sound.
+ */
+export function probeAudioGraph(): AudioGraphProbe {
+  if (graph === null) {
+    return {
+      claimed: false,
+      state: "none",
+      sampleRate: 0,
+      baseLatency: null,
+      sourceDb: Number.NaN,
+      outDb: Number.NaN,
+    };
+  }
+  const active = graph;
+  try {
+    if (probeNodes === null || probeNodes.context !== active.context) {
+      const sink = active.context.createGain();
+      sink.gain.value = 0;
+      sink.connect(active.context.destination);
+      const input = active.context.createAnalyser();
+      const output = active.context.createAnalyser();
+      input.connect(sink);
+      output.connect(sink);
+      probeNodes = { context: active.context, input, output };
+    }
+    active.source.connect(probeNodes.input);
+    active.tone.connect(probeNodes.output);
+    return {
+      claimed: true,
+      state: active.context.state as string,
+      sampleRate: active.context.sampleRate,
+      baseLatency: typeof active.context.baseLatency === "number" ? active.context.baseLatency : null,
+      sourceDb: rmsDb(probeNodes.input),
+      outDb: rmsDb(probeNodes.output),
+    };
+  } catch {
+    return {
+      claimed: true,
+      state: String(active.context.state),
+      sampleRate: active.context.sampleRate,
+      baseLatency: null,
+      sourceDb: Number.NaN,
+      outDb: Number.NaN,
+    };
+  }
 }

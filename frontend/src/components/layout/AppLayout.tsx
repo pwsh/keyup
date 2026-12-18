@@ -9,11 +9,12 @@ import {
   Search,
   Sun,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
+import { type FormEvent, Fragment, type ReactNode, useEffect, useId, useState } from "react";
 import { NavLink, useLocation, useMatch, useNavigate } from "react-router";
 import { useCurrentUser, useLogout } from "../../api/hooks";
 import { HELP } from "../../help/help";
 import { cn } from "../../lib/cn";
+import { useSiteZone } from "../../lib/siteTime";
 import { useSignInStore } from "../../state/auth";
 import { SIDEBAR_PANEL, usePanelOpen } from "../../state/panels";
 import { toggleTheme, useTheme } from "../../state/theme";
@@ -46,6 +47,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const [expanded, setExpanded] = usePanelOpen(SIDEBAR_PANEL);
   const navId = useId();
   const mock = useMockMode();
+  const onSearch = useMatch("/search") !== null;
+  const siteZone = useSiteZone();
   useCollapseShortcut(expanded, setExpanded);
 
   return (
@@ -157,7 +160,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex shrink-0 items-center gap-2 border-b border-line bg-surface px-3 py-2 md:px-4">
           <p className="shrink-0 truncate text-sm font-semibold text-ink md:hidden">{SITE_NAME}</p>
-          <GlobalSearch />
+          {/* Not on Search itself, whose own box sat right under it. */}
+          {onSearch ? <div className="min-w-0 flex-1" /> : <GlobalSearch />}
           <div className="flex shrink-0 items-center gap-1.5">
             <NowPlaying />
             {mock ? <MockBadge /> : null}
@@ -186,7 +190,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
           // has no tab bar. `--player-height` is 0 when nothing is playing (set by Player).
           className="relative min-h-0 flex-1 overflow-y-auto pb-[calc(3.5rem+var(--player-height,0px))] md:pb-[var(--player-height,0px)]"
         >
-          {children}
+          {/* Keyed by the site's zone: a reader in another one gets the page again when
+              `/auth/me` names it, every time on it then being the site's. */}
+          <Fragment key={siteZone}>{children}</Fragment>
         </main>
       </div>
 
@@ -236,6 +242,7 @@ function MobileNav({ items }: { items: NavItem[] }) {
           <a key={item.to} href={item.to} {...NEW_TAB} className={linkClass({ isActive: false })}>
             <item.icon size={18} aria-hidden="true" />
             <span className="max-w-full truncate px-0.5">{item.short}</span>
+            <span className="sr-only"> (opens in a new tab)</span>
           </a>
         ) : (
           <NavLink key={item.to} to={item.to} className={linkClass}>
@@ -273,10 +280,11 @@ function MobileNav({ items }: { items: NavItem[] }) {
                     href={item.to}
                     {...NEW_TAB}
                     onClick={() => setOpen(false)}
-                    className="flex items-center gap-2 rounded px-2 py-2 text-sm text-ink hover:bg-surface-2"
+                    className="flex min-h-11 items-center gap-2 rounded px-2 py-2 text-sm text-ink hover:bg-surface-2"
                   >
                     <item.icon size={16} aria-hidden="true" />
                     {item.label}
+                    <span className="sr-only"> (opens in a new tab)</span>
                   </a>
                 ) : (
                   <NavLink
@@ -284,7 +292,7 @@ function MobileNav({ items }: { items: NavItem[] }) {
                     onClick={() => setOpen(false)}
                     className={({ isActive }) =>
                       cn(
-                        "flex items-center gap-2 rounded px-2 py-2 text-sm",
+                        "flex min-h-11 items-center gap-2 rounded px-2 py-2 text-sm",
                         isActive ? "bg-accent-soft text-accent-ink" : "text-ink hover:bg-surface-2",
                       )
                     }
@@ -309,7 +317,7 @@ function HeaderConnection() {
   const { state, following } = useHeaderConnection();
   // Nothing is streaming (a directory page, the help): no pill, rather than "Offline".
   if (state === "closed") return null;
-  return <ConnectionBadge state={state} following={following} />;
+  return <ConnectionBadge state={state} following={following} dotOnPhone />;
 }
 
 /** The header's search box: Enter opens `/search` with the query already applied. */
@@ -333,7 +341,8 @@ function GlobalSearch() {
             onChange={(event) => setValue(event.target.value)}
             placeholder="Search transcripts…"
             aria-label="Search transcripts, notes and aliases"
-            className="h-8 w-full max-w-xl rounded-md border border-control-border bg-page pl-8 pr-2.5 text-sm text-ink placeholder:text-muted"
+            // 16 px on a phone, or iOS zooms the page in on focus; 44 px tall there.
+            className="h-8 w-full max-w-xl rounded-md border border-control-border bg-page pl-8 pr-2.5 text-sm text-ink placeholder:text-muted max-md:h-11 max-md:text-base"
           />
         </div>
       </Tip>
@@ -393,6 +402,7 @@ function SidebarLink({ item, collapsed }: { item: NavItem; collapsed: boolean })
         >
           <item.icon size={16} aria-hidden="true" className="shrink-0" />
           <span className={collapsed ? "sr-only" : undefined}>{item.label}</span>
+          <span className="sr-only"> (opens in a new tab)</span>
         </a>
       ) : (
         <NavLink
@@ -504,7 +514,7 @@ function ThemeToggle({ mode }: { mode: "light" | "dark" }) {
         type="button"
         onClick={toggleTheme}
         aria-label={`Switch to ${mode === "dark" ? "light" : "dark"} theme`}
-        className="rounded-md border border-line p-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink"
+        className="inline-flex items-center justify-center rounded-md border border-line p-1.5 text-ink-2 hover:bg-surface-2 hover:text-ink max-md:size-11"
       >
         {mode === "dark" ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
       </button>

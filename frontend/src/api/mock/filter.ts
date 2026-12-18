@@ -111,16 +111,20 @@ export function filterCalls(params: QueryParams): MockCall[] {
   // on tgid so patched traffic counts, exactly as `talkgroup_ids[]` does in Postgres.
   const wantedTgids = new Set(talkgroups);
 
-  const fromMs = dateFrom ? Date.parse(`${dateFrom}T00:00:00`) : undefined;
-  const toMs = dateTo ? Date.parse(`${dateTo}T23:59:59.999`) : undefined;
+  // A bare date is the site's whole day; anything longer is an instant.
+  const isDay = (value: string) => value.length === 10;
+  const before = (call: Call, bound: string) =>
+    isDay(bound) ? call.started_local.slice(0, 10) < bound : Date.parse(call.started_at) < Date.parse(bound);
+  const after = (call: Call, bound: string) =>
+    isDay(bound) ? call.started_local.slice(0, 10) > bound : Date.parse(call.started_at) > Date.parse(bound);
   const fromMinutes = timeFrom ? Number(timeFrom.slice(0, 2)) * 60 + Number(timeFrom.slice(3, 5)) : undefined;
   const toMinutes = timeTo ? Number(timeTo.slice(0, 2)) * 60 + Number(timeTo.slice(3, 5)) : undefined;
 
   return CALLS.filter((call) => {
     if (!includeDuplicates && call.duplicate_of !== null) return false;
-    const started = Date.parse(call.started_at);
-    if (fromMs !== undefined && started < fromMs) return false;
-    if (toMs !== undefined && started > toMs) return false;
+    if (dateFrom !== undefined && before(call, dateFrom)) return false;
+    if (dateTo !== undefined && after(call, dateTo)) return false;
+    let day = new Date(`${call.started_local}Z`).getUTCDay();
     if (fromMinutes !== undefined && toMinutes !== undefined) {
       const minutes = localMinutes(call);
       // A window that wraps past midnight (23:00 → 05:00) is a union, not a range.
@@ -129,8 +133,10 @@ export function filterCalls(params: QueryParams): MockCall[] {
           ? minutes >= fromMinutes && minutes <= toMinutes
           : minutes >= fromMinutes || minutes <= toMinutes;
       if (!inside) return false;
+      // The small hours of an overnight window belong to the evening it started on.
+      if (fromMinutes > toMinutes && minutes <= toMinutes) day = (day + 6) % 7;
     }
-    if (dow.length && !dow.includes(new Date(`${call.started_local}Z`).getUTCDay())) return false;
+    if (dow.length && !dow.includes(day)) return false;
     if (site !== undefined && call.site_id !== site) return false;
     if (wantedTgids.size && !call.talkgroup_ids.some((tgid) => wantedTgids.has(tgid))) return false;
     if (radios.length && (call.radio_id === null || !radios.includes(call.radio_id))) return false;

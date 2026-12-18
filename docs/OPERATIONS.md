@@ -332,6 +332,28 @@ Index scan counts are cumulative **since `stats_reset`**. Reading `idx_scan = 0`
 a reset means nothing at all; the two-week window above is the minimum worth acting on, and
 even then §4's four exceptions are why the number alone is not the decision.
 
+### 6.1 Failed audio jobs, and restarting the worker
+
+A failed audio job means the call plays its original recording. After fixing the cause, requeue them:
+
+```bash
+# which ones, and why
+docker exec keyup-db-1 psql -U keyup -d keyup -c \
+  "SELECT id, call_id, attempts, finished_at, left(last_error, 120) FROM audio_jobs
+    WHERE status = 'failed' ORDER BY id DESC LIMIT 20"
+
+# every failed job, newest per call, with a clean attempt count
+docker compose exec worker keyup process-audio --retry-failed
+
+# or only these calls (leaves the failed rows as they are and queues a new job)
+docker compose exec worker keyup process-audio --ids 101,102
+```
+
+Both queue at the backlog band or the job's own priority, and neither announces an old page.
+
+Restarting the worker needs no preparation. Jobs in flight go back on the queue and resume at
+the next start, and alerts raised meanwhile are sent then, if they are under 30 minutes old.
+
 ---
 
 ## 7. Backups, the restore drill and health alerts
@@ -481,6 +503,17 @@ carry — but the push path's metadata that lives only in the database (per-sour
 talker aliases, quality reports) does not come back that way. That recovery path is
 untested; treat the window since the last dump as lost until it has been tried.
 
+To see which uploads have a file and no row, after a restore or a crash:
+
+```sh
+docker compose exec worker keyup orphan-audio                # counts, bytes, days, 200 paths
+docker compose exec worker keyup orphan-audio --limit 5000
+```
+
+It only reads. It walks all of `uploads/`, so run it off-peak on a large archive. After a
+crash (not a restore) an orphan is normally a spare: the recorder was never told the call was
+stored and sent it again. Check before deleting any.
+
 ### 7.4 Health alerts
 
 The worker checks every minute (`app/health.py`) and raises each condition **once**, then
@@ -494,13 +527,25 @@ runtime settings (Admin → Settings → Health); 0 switches a check off.
 | `ingest_lag` | no call at all recorded (longest real quiet in 14 days: 13.5 min) | 20 min |
 | `stt_backlog` | the oldest live-band transcription job — queued and due, or parked by an STT outage — has waited this long; backlog-band work never counts | 30 min |
 | `backup_stale` | the newest manifest in `BACKUP_DIR` is older than this (skipped if the directory is not mounted into the worker; compose mounts `.env`'s `BACKUP_DIR`, default `/srv/keyup/backups/db`, read-only — §7.2) | 30 h |
+| `stt_failed`, `audio_failed`, `webhook_failed`, `export_failed` | at least `health_failed_jobs` transcription jobs, audio passes, webhook deliveries or exports (each counted alone) failed for good in the last `health_failed_window_hours` | 10 in 24 h |
+
+The `*_failed` checks count recent failures only, so rows parked long ago do not keep an alarm
+up; each clears when its count is back to half the threshold. They do not count jobs an STT
+outage parked (`stt_backlog` does) or OpenMHz uploads that ended `uncertain`
+(docs/EXPORTERS.md). `webhook_failed` also fires when the endpoint has accepted nothing for 30
+minutes while deliveries wait, long before they are given up.
 
 Disk space is the separate `disk_low` alert (`app/disk_watch.py`).
+
+Both re-send an alert that did not get through: while a condition is still bad, or a disk still
+low, each channel whose last delivery failed is tried again every 15 minutes. The same
+notification row is updated, and its time is that of the last try. A "recovered" message is sent
+once and not retried.
 
 A raise or a clear is a `system.health` activity row and a delivery on every enabled alert
 rule of kind **`health`** — the same channels as every other rule (webhook, Discord, ntfy,
 email). A rule's pattern may list the checks it wants (`recorder_silent, ingest_lag`);
-blank hears all four. `GET /api/status` lists the raised ones under `health`, and the
+blank hears them all. `GET /api/status` lists the raised ones under `health`, and the
 status panel shows them in a banner.
 
 What this does not catch: the worker itself being down (nothing checks the checker). An

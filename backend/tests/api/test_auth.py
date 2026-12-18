@@ -85,6 +85,8 @@ def test_reads_are_open(client, archive) -> None:
         # The suite runs with guests seeing every radio (tests/conftest.py).
         "radio_visibility": "public",
         "guest_radio_visibility": "public",
+        "default_listen_categories": ["law", "fire", "ems", "multi", "interop"],
+        "tz": "America/Winnipeg",
     }
 
 

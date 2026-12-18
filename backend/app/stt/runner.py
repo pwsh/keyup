@@ -12,6 +12,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -75,6 +76,7 @@ class JobRunner:
         poll_s: float = 2.0,
         stop_event: threading.Event | None = None,
         wake: Doorbell | None = None,
+        serialize_claims: bool = True,
     ) -> None:
         self.claim = claim
         self.complete = complete
@@ -88,8 +90,10 @@ class JobRunner:
         #: (:mod:`app.wake`); without it the loop polls every ``poll_s`` as it always did.
         self.wake = wake
         # Claiming is the one shared step: two threads must not hand back the same row, and a
-        # caller's claim() may well be a plain non-thread-safe function.
-        self._claim_lock = threading.Lock()
+        # caller's claim() may well be a plain non-thread-safe function.  One that is safe
+        # says so (``serialize_claims=False``) and is called from every thread at once, so a
+        # claim that has to wait for something holds up its own thread only.
+        self._claim_lock = threading.Lock() if serialize_claims else nullcontext()
         self.processed = 0
         self.failed = 0
         self._counter_lock = threading.Lock()
@@ -109,6 +113,10 @@ class JobRunner:
             options = self.options_for(job)
             result = self.router.transcribe(Path(job.path), options, prefer=job.prefer)
             quality = assess(result, job.duration_s, options)
+            # A result that cannot be stored is a failed job like any other: it counts an
+            # attempt and parks at the cap.  Only logged, the row stayed ``running``, was
+            # reaped, transcribed and failed the same way again, for ever.
+            self.complete(job, result, quality)
         except Exception as exc:  # noqa: BLE001 - a bad job must never kill the worker thread
             log.warning("stt: job %s (call %s) failed: %s", job.id, job.call_id, exc)
             with self._counter_lock:
@@ -120,10 +128,6 @@ class JobRunner:
             return
         with self._counter_lock:
             self.processed += 1
-        try:
-            self.complete(job, result, quality)
-        except Exception:  # noqa: BLE001
-            log.exception("stt: complete() raised for job %s", job.id)
 
     def _worker(self) -> None:
         while not self.stop_event.is_set():
@@ -176,6 +180,7 @@ def run_jobs(
     poll_s: float = 2.0,
     stop_event: threading.Event | None = None,
     wake: Doorbell | None = None,
+    serialize_claims: bool = True,
 ) -> JobRunner:
     """Run the transcription loop until ``stop_event`` is set; returns the runner for its counters."""
     runner = JobRunner(
@@ -188,6 +193,7 @@ def run_jobs(
         poll_s=poll_s,
         stop_event=stop_event,
         wake=wake,
+        serialize_claims=serialize_claims,
     )
     runner.run()
     return runner

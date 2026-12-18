@@ -34,8 +34,23 @@ export function Switch({
   useHelpLoaded();
   return (
     <Tip label={tip}>
+      {/* The row is the phone's 44 px target, not an overflowing pseudo-element on the
+          track: stacked switches (the filter sheet, the player settings) sit closer than
+          44 px, and an overflow let a tap on one flip its neighbour. A tap anywhere on the
+          row but the track flips it, as a label would; the track handles its own. */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the switch inside is the keyboard path */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: as above */}
       <span
-        className={cn("inline-flex items-center gap-2 text-xs text-ink", disabled && "opacity-50", className)}
+        className={cn(
+          "inline-flex items-center gap-2 text-xs text-ink max-md:min-h-11",
+          disabled ? "opacity-50" : hasLabel && "cursor-pointer",
+          className,
+        )}
+        onClick={(event) => {
+          if (disabled || !hasLabel) return;
+          if ((event.target as HTMLElement).closest("button")) return;
+          onCheckedChange(!checked);
+        }}
       >
         <RadixSwitch.Root
           checked={checked}

@@ -11,7 +11,7 @@ import {
 import type { ConnectionState } from "../../api/types";
 import { HELP } from "../../help/help";
 import { cn } from "../../lib/cn";
-import { callTalkgroupLabel, formatLag } from "../../lib/format";
+import { callTalkgroupLabel, formatClock, formatLag } from "../../lib/format";
 import { usePlayerStore } from "../../state/player";
 import { Tip } from "../ui/Tooltip";
 
@@ -69,9 +69,15 @@ const SSE_FALLBACK_NOTE =
 export function ConnectionBadge({
   state,
   following = false,
+  dotOnPhone = false,
 }: {
   state: ConnectionState;
   following?: boolean;
+  /**
+   * Below `md`, only the dot (its words kept for screen readers): the header's pill
+   * repeated the page's own "Live" and squeezed the search box to "Search transc".
+   */
+  dotOnPhone?: boolean;
 }) {
   const transport = useLiveTransport();
   const journal = useLiveTransportJournal();
@@ -96,7 +102,7 @@ export function ConnectionBadge({
             <span className="mt-1 block border-t border-line/40 pt-1 text-[10px] opacity-80">
               {journal.map((entry) => (
                 <span key={`${entry.at}-${entry.note}`} className="block tabular-nums">
-                  {new Date(entry.at).toLocaleTimeString()} — {entry.note}
+                  {formatClock(new Date(entry.at).toISOString())} — {entry.note}
                 </span>
               ))}
             </span>
@@ -106,9 +112,11 @@ export function ConnectionBadge({
     >
       <span
         tabIndex={0}
+        data-dot-on-phone={dotOnPhone ? "true" : undefined}
         className={cn(
           "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
           tone,
+          dotOnPhone && "max-md:border-0 max-md:p-1.5",
         )}
       >
         {state === "closed" ? (
@@ -117,12 +125,15 @@ export function ConnectionBadge({
           <span
             className={cn(
               "inline-block h-1.5 w-1.5 rounded-full",
+              dotOnPhone && "max-md:size-2.5",
               state === "open" ? "bg-squelch" : state === "mock" ? "bg-warning" : "bg-muted",
             )}
             aria-hidden="true"
           />
         )}
-        {following && state === "open" ? "Following live" : CONNECTION_LABEL[state]}
+        <span className={cn(dotOnPhone && "max-md:sr-only")}>
+          {following && state === "open" ? "Following live" : CONNECTION_LABEL[state]}
+        </span>
       </span>
     </Tip>
   );
@@ -163,10 +174,11 @@ export function MockBadge() {
     <Tip label={HELP["app.mockBadge"]}>
       <span
         tabIndex={0}
-        className="inline-flex items-center gap-1 rounded-full border border-warning px-2 py-0.5 text-[11px] text-ink"
+        className="inline-flex items-center gap-1 rounded-full border border-warning px-2 py-0.5 text-[11px] text-ink max-md:border-0 max-md:px-1"
       >
         <FlaskConical size={11} aria-hidden="true" />
-        Sample data
+        {/* The flask alone on a phone, where the header is the search box's. */}
+        <span className="max-md:sr-only">Sample data</span>
       </span>
     </Tip>
   );

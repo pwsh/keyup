@@ -430,6 +430,35 @@ def test_the_status_counts_the_calls_that_were_already_too_late(client, archive,
     assert openmhz["late_24h"] == 0
 
 
+def test_the_status_counts_the_uploads_nobody_could_confirm(client, archive, session, read_token) -> None:  # noqa: ANN001
+    from datetime import UTC, datetime, timedelta
+
+    from app.exporters.ledger import UNCERTAIN_REASON
+    from app.models import CallExport
+
+    now = datetime.now(UTC)
+    for call_id, (reason, when) in zip(
+        archive.call_ids,
+        [
+            (f"{UNCERTAIN_REASON}: openmhz may already have it", now),
+            (f"{UNCERTAIN_REASON}: openmhz may already have it", now - timedelta(days=3)),
+            ("encrypted", now),
+        ],
+        strict=False,
+    ):
+        session.add(
+            CallExport(
+                call_id=call_id, service="openmhz", status="skipped", skip_reason=reason, updated_at=when
+            )
+        )
+    session.commit()
+    body = client.get("/api/admin/exports", headers=bearer(read_token)).json()
+    assert {row["service"]: row["uncertain_24h"] for row in body["services"]} == {
+        "broadcastify": 0,
+        "openmhz": 1,
+    }
+
+
 def test_the_status_counts_the_second_copies_it_declined_to_upload(client, archive, session, read_token) -> None:  # noqa: ANN001
     """"Duplicates avoided": our own second copy of one transmission, never sent.
 

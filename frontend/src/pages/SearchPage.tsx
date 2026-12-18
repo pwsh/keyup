@@ -1,4 +1,4 @@
-import { Bookmark, Play, Search as SearchIcon, Trash2 } from "lucide-react";
+import { Bookmark, Search as SearchIcon, Trash2 } from "lucide-react";
 import {
   type CSSProperties,
   type FormEvent,
@@ -25,6 +25,7 @@ import type { Call, FuzzySearch, SearchHit } from "../api/types";
 import { FacetsPanel } from "../components/calls/FacetsPanel";
 import { FeedDialog } from "../components/calls/FeedDialog";
 import { FeedsPanel } from "../components/calls/FeedsPanel";
+import { PlayGlyph } from "../components/calls/PlayGlyph";
 import { PageHeader } from "../components/layout/PageHeader";
 import { Button } from "../components/ui/Button";
 import { Card, CardHeader } from "../components/ui/Card";
@@ -32,6 +33,7 @@ import { Chip } from "../components/ui/Chip";
 import { Dialog } from "../components/ui/Dialog";
 import { inputClass, TextInput } from "../components/ui/Field";
 import { QualityDot } from "../components/ui/QualityDot";
+import { Select } from "../components/ui/Select";
 import { SkeletonRows } from "../components/ui/Skeleton";
 import { EmptyState, ErrorState } from "../components/ui/States";
 import { Switch } from "../components/ui/Switch";
@@ -47,7 +49,8 @@ import {
   PRESET_LABELS,
   SEARCH_DEFAULT_PRESET,
   SEARCH_PRESETS,
-  toApiParams,
+  type SearchOrder,
+  useApiParams,
   useCallFilters,
 } from "../state/filters";
 import { usePlayerStore } from "../state/player";
@@ -71,6 +74,27 @@ const SYNTAX = [
   ["engine OR ladder", "either word will do"],
   ["ten-four", "a hyphenated term is one word"],
 ];
+
+const ORDER_OPTIONS: { value: SearchOrder; label: string }[] = [
+  { value: "best", label: "Best match" },
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+];
+
+/** The query syntax, one example per line item. */
+function SyntaxHelp() {
+  return (
+    <Tip label={HELP["search.syntax"]}>
+      <ul tabIndex={0} className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted">
+        {SYNTAX.map(([example, meaning]) => (
+          <li key={example}>
+            <code className="font-mono text-ink-2">{example}</code> — {meaning}
+          </li>
+        ))}
+      </ul>
+    </Tip>
+  );
+}
 
 /** Full-text search across transcripts, notes and aliases. */
 export function SearchPage() {
@@ -96,8 +120,8 @@ export function SearchPage() {
   // Only the id, so a tick of the playhead does not re-render the list.
   const playingId = usePlayerStore((state) => (state.playing ? (state.current?.id ?? null) : null));
 
-  const params = useMemo(() => toApiParams(filters, { page_size: SEARCH_PAGE_SIZE }), [filters]);
-  const results = useSearchScroll(params, filters.q.trim().length > 0);
+  const { params } = useApiParams(filters, { page_size: SEARCH_PAGE_SIZE });
+  const results = useSearchScroll(params, filters.q.trim().length > 0, filters.order);
   const pages = results.data?.pages;
   // The first page is the question's: whether it widened, and how many calls match.
   const first = results.isPlaceholderData ? undefined : pages?.[0];
@@ -116,12 +140,21 @@ export function SearchPage() {
   const list = useMemo(() => flattenSearchPages(pages), [pages]);
   const hits = list.hits;
   // Stable while the hits are, so a memoised card re-renders only when its own call changes.
+  // The hit already in the player pauses or resumes, as a call card does.
+  const currentId = usePlayerStore((state) => state.current?.id ?? null);
+  const togglePlay = usePlayerStore((state) => state.toggle);
+  // `currentId` read at the tap, not closed over: a dependency would give the callback a
+  // new identity on every track change and re-render every memoised hit.
   const playHit = useCallback(
     (call: Call) => {
+      if (call.id === usePlayerStore.getState().current?.id) {
+        togglePlay();
+        return;
+      }
       setQueue(hits.map((item) => item.call));
       select(call);
     },
-    [hits, setQueue, select],
+    [hits, setQueue, select, togglePlay],
   );
 
   // The next page, once the reader nears the end of what is loaded (as on Calls). Not
@@ -144,6 +177,24 @@ export function SearchPage() {
     return () => element.removeEventListener("scroll", check);
   }, [canLoadMore, fetchNextPage, hits.length]);
 
+  // Another order is another list: start at its top, not where the last one was left.
+  const changeOrder = (order: string) => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+    patch({ order: order as SearchOrder });
+  };
+
+  const orderSelect = (
+    <Select
+      value={filters.order}
+      onValueChange={changeOrder}
+      options={ORDER_OPTIONS}
+      tip={HELP["search.order"]}
+      ariaLabel="Order of the results"
+      size="sm"
+      className="shrink-0"
+    />
+  );
+
   const run = (query: string) => {
     setDraft(query);
     setSuggestOpen(false);
@@ -160,22 +211,28 @@ export function SearchPage() {
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader
         title="Search"
-        description="Everything the transcripts, your notes and the aliases say, ranked by how well it matches."
+        description="Everything the transcripts, your notes and the aliases say, best match first or in time order."
+        // A guest is not shown two disabled buttons as the first thing on the page; one
+        // line says what signing in adds.
         actions={
-          <div className="flex items-center gap-2">
-            <Button
-              tip={canWrite ? HELP["search.save"] : HELP["app.readOnly"]}
-              size="sm"
-              disabled={!canWrite || !filters.q}
-              onClick={() => {
-                setSaveName(filters.q.slice(0, 40));
-                setSaveOpen(true);
-              }}
-            >
-              <Bookmark size={14} aria-hidden="true" /> Save this search
-            </Button>
-            <FeedDialog filters={params} canWrite={canWrite} />
-          </div>
+          canWrite ? (
+            <div className="flex items-center gap-2">
+              <Button
+                tip={HELP["search.save"]}
+                size="sm"
+                disabled={!filters.q}
+                onClick={() => {
+                  setSaveName(filters.q.slice(0, 40));
+                  setSaveOpen(true);
+                }}
+              >
+                <Bookmark size={14} aria-hidden="true" /> Save this search
+              </Button>
+              <FeedDialog filters={params} canWrite={canWrite} />
+            </div>
+          ) : (
+            <p className="text-xs text-muted">Sign in to save searches and publish feeds</p>
+          )
         }
       />
 
@@ -225,7 +282,7 @@ export function SearchPage() {
                 aria-activedescendant={
                   activeSuggestion >= 0 ? `search-suggestion-${activeSuggestion}` : undefined
                 }
-                className={`${inputClass} h-10 pl-8 text-base`}
+                className={`${inputClass} h-11 pl-8 text-base`}
               />
               {options.length ? (
                 <ul
@@ -283,15 +340,18 @@ export function SearchPage() {
 
         <RangePicker filters={filters} onChange={(preset) => patch({ preset })} />
 
-        <Tip label={HELP["search.syntax"]}>
-          <ul tabIndex={0} className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted">
-            {SYNTAX.map(([example, meaning]) => (
-              <li key={example}>
-                <code className="font-mono text-ink-2">{example}</code> — {meaning}
-              </li>
-            ))}
-          </ul>
-        </Tip>
+        {/* Open until the first query; after it, folded, so the results start near the
+            top of a phone rather than under four lines of help. */}
+        {filters.q ? (
+          <details className="group mt-1">
+            <summary className="inline-flex min-h-11 cursor-pointer items-center text-xs text-ink-2 hover:text-ink md:min-h-0 md:py-1">
+              Search tips
+            </summary>
+            <SyntaxHelp />
+          </details>
+        ) : (
+          <SyntaxHelp />
+        )}
       </div>
 
       <div className="flex min-h-0 flex-1 gap-4 p-4 md:p-6">
@@ -303,7 +363,9 @@ export function SearchPage() {
                 hint="Transcripts, your notes and every talkgroup and unit alias are covered."
                 icon={<SearchIcon size={28} />}
               />
-              <FeedsPanel canWrite={canWrite} />
+              {/* "Feeds you have published" is a signed-in reader's list; a guest finds the
+                  built-in feeds in the navigation. */}
+              {canWrite ? <FeedsPanel canWrite={canWrite} /> : null}
               <SavedSearches
                 saved={saved.data ?? []}
                 canWrite={canWrite}
@@ -311,7 +373,11 @@ export function SearchPage() {
               />
             </>
           ) : results.error ? (
-            <ErrorState error={results.error} onRetry={() => void results.refetch()} />
+            <>
+              {/* Kept here too: one order can take too long where another does not. */}
+              <div className="flex justify-end">{orderSelect}</div>
+              <ErrorState error={results.error} onRetry={() => void results.refetch()} />
+            </>
           ) : results.isLoading ? (
             <SkeletonRows rows={8} label="Loading results" />
           ) : hits.length === 0 ? (
@@ -330,23 +396,27 @@ export function SearchPage() {
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <Tip label={HELP["search.results"]}>
-                  <p tabIndex={0} className="text-sm text-ink-2">
-                    <span className="font-semibold text-ink">
-                      {formatNumber(list.total)}
-                      {list.totalCapped ? "+" : ""}
-                    </span>{" "}
-                    matching calls
-                  </p>
-                </Tip>
-                <Tip label={HELP["search.loaded"]}>
-                  <p tabIndex={0} className="text-xs tabular-nums text-muted" data-testid="search-loaded">
-                    {formatNumber(hits.length)} of {formatNumber(list.total)}
-                    {list.totalCapped ? "+" : ""} loaded
-                    {isFetchingNextPage ? " — loading more…" : ""}
-                  </p>
-                </Tip>
+              <div className="flex items-center gap-3">
+                {/* The counts wrap among themselves, so the order keeps their row on a phone. */}
+                <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+                  <Tip label={HELP["search.results"]}>
+                    <p tabIndex={0} className="text-sm text-ink-2">
+                      <span className="font-semibold text-ink">
+                        {formatNumber(list.total)}
+                        {list.totalCapped ? "+" : ""}
+                      </span>{" "}
+                      matching calls
+                    </p>
+                  </Tip>
+                  <Tip label={HELP["search.loaded"]}>
+                    <p tabIndex={0} className="text-xs tabular-nums text-muted" data-testid="search-loaded">
+                      {formatNumber(hits.length)} of {formatNumber(list.total)}
+                      {list.totalCapped ? "+" : ""} loaded
+                      {isFetchingNextPage ? " — loading more…" : ""}
+                    </p>
+                  </Tip>
+                </div>
+                {orderSelect}
               </div>
               <FuzzyNotice
                 q={filters.q}
@@ -357,15 +427,20 @@ export function SearchPage() {
               <ul ref={listRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto scrollbar-thin">
                 {hits.map((hit) => (
                   <li key={hit.call.id}>
-                    <SearchHitCard hit={hit} playing={playingId === hit.call.id} onPlay={playHit} />
+                    <SearchHitCard
+                      hit={hit}
+                      selected={currentId === hit.call.id}
+                      playing={playingId === hit.call.id}
+                      onPlay={playHit}
+                    />
                   </li>
                 ))}
                 {list.capped ? (
                   <li>
                     <Tip label={HELP["search.cap"]}>
                       <p tabIndex={0} role="status" className="px-1 py-2 text-xs text-muted">
-                        Showing the best {formatNumber(SEARCH_LIST_CAP)} matches. Narrow the date range or add
-                        a word to see the rest.
+                        Showing the {filters.order} {formatNumber(SEARCH_LIST_CAP)} matches. Narrow the date
+                        range or add a word to see the rest.
                       </p>
                     </Tip>
                   </li>
@@ -443,6 +518,12 @@ function isPlainCardClick(event: MouseEvent<HTMLElement>): boolean {
 }
 
 /**
+ * A link in a hit's meta line, reaching 12 px above and below its text so a thumb can hit
+ * it (44 px); the line itself stays compact. `relative` for the pseudo-element.
+ */
+const TAP_TALL = "relative before:absolute before:inset-x-0 before:-inset-y-3 before:content-['']";
+
+/**
  * One search hit. The card plays the call: a click anywhere outside its links plays it,
  * and the round button is the same action for the keyboard and screen readers. The
  * channel name opens the talkgroup and the time opens the call. The edge on the left is
@@ -451,10 +532,13 @@ function isPlainCardClick(event: MouseEvent<HTMLElement>): boolean {
  */
 const SearchHitCard = memo(function SearchHitCard({
   hit,
+  selected,
   playing,
   onPlay,
 }: {
   hit: SearchHit;
+  /** In the player, playing or paused. */
+  selected: boolean;
   playing: boolean;
   onPlay: (call: Call) => void;
 }) {
@@ -467,27 +551,24 @@ const SearchHitCard = memo(function SearchHitCard({
     // biome-ignore lint/a11y/useKeyWithClickEvents: the play button is the keyboard path; this is a larger mouse target for the same action
     // biome-ignore lint/a11y/noStaticElementInteractions: as above
     <div
-      className="key-edge flex cursor-pointer gap-3 overflow-hidden rounded-md border border-line bg-surface py-3 pl-3 pr-3 hover:bg-surface-2"
+      className="key-edge flex cursor-pointer gap-2 overflow-hidden rounded-md border border-line bg-surface py-3 pl-3 pr-3 hover:bg-surface-2"
       data-playing={playing}
       style={edge}
       onClick={(event) => {
         if (isPlainCardClick(event)) onPlay(call);
       }}
     >
+      {/* The same play mark as a call card's, here a button of its own because the
+          card body holds links (the channel, the time) that a button cannot contain. */}
       <Tip label={HELP["player.play"]}>
         <button
           type="button"
           aria-label={`Play the call on ${channel}, ${time}`}
           aria-pressed={playing}
           onClick={() => onPlay(call)}
-          className={cn(
-            "ml-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border",
-            playing
-              ? "border-squelch text-squelch-ink"
-              : "border-control-border text-ink-2 hover:border-accent hover:text-accent-ink",
-          )}
+          className="-my-1.5 -ml-1 shrink-0 self-start rounded-full"
         >
-          <Play size={14} aria-hidden="true" fill={playing ? "currentColor" : "none"} />
+          <PlayGlyph state={playing ? "playing" : selected ? "paused" : "idle"} />
         </button>
       </Tip>
       <div className="min-w-0 flex-1">
@@ -495,7 +576,11 @@ const SearchHitCard = memo(function SearchHitCard({
           {call.talkgroup_id != null ? (
             <Link
               to={`/talkgroups/${call.talkgroup_id}`}
-              className="min-w-0 truncate font-condensed text-[15px] font-semibold text-ink hover:underline"
+              // Taller to a thumb than it is drawn (see TAP_TALL).
+              className={cn(
+                "min-w-0 truncate font-condensed text-[15px] font-semibold text-ink hover:underline",
+                TAP_TALL,
+              )}
             >
               {channel}
             </Link>
@@ -505,7 +590,10 @@ const SearchHitCard = memo(function SearchHitCard({
             </span>
           )}
           <span>{call.radio_label ?? "unresolved"}</span>
-          <Link to={`/calls/${call.id}`} className="tabular-nums hover:text-ink hover:underline">
+          <Link
+            to={`/calls/${call.id}`}
+            className={cn("tabular-nums hover:text-ink hover:underline", TAP_TALL)}
+          >
             {time}
           </Link>
           <span className="tabular-nums">{formatDuration(call.duration_s)}</span>

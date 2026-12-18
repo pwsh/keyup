@@ -1,5 +1,5 @@
 import { RotateCcw, X } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   useAgencies,
   useAgencyLabel,
@@ -32,6 +32,7 @@ import {
   DURATION_MAX,
   DURATION_MIN,
   PRESET_LABELS,
+  sameCategories,
 } from "../../state/filters";
 import { InfoDot } from "../help/InfoDot";
 import { Button } from "../ui/Button";
@@ -41,6 +42,10 @@ import { inputClass } from "../ui/Field";
 import { MultiSelect } from "../ui/MultiSelect";
 import { Switch } from "../ui/Switch";
 import { Tip } from "../ui/Tooltip";
+import { hasTimeWindow, useTalkgroupActivity } from "./SelectedTalkgroups";
+
+/** The top of the time-of-day slider: the end of the day. */
+const DAY_MINUTES = 24 * 60;
 
 const PRESET_HELP: Record<Exclude<DatePreset, "custom">, keyof typeof HELP> = {
   today: "calls.filter.preset.today",
@@ -81,6 +86,8 @@ export function FilterRail({
   patch,
   reset,
   activeCount,
+  defaultCategories = [],
+  isDefault = activeCount === 0,
   onClose,
   embedded = false,
   className,
@@ -89,6 +96,16 @@ export function FilterRail({
   patch: (changes: Partial<CallFilters>) => void;
   reset: () => void;
   activeCount: number;
+  /**
+   * The page's default listen (`default_listen_categories`): what the categories read when
+   * the URL names none. Empty on a page without one, which hides the controls below.
+   */
+  defaultCategories?: readonly string[];
+  /**
+   * The view is the page's default, so "clear" has nothing to do. Not the same as no
+   * active filter once there is a default listen: that one counts, and clearing keeps it.
+   */
+  isDefault?: boolean;
   /** Present only in the mobile sheet, where the rail needs a way out. */
   onClose?: () => void;
   /**
@@ -117,7 +134,7 @@ export function FilterRail({
     [tonePlan.data],
   );
 
-  const talkgroupOptions = useMemo(
+  const directoryOptions = useMemo(
     () =>
       // The option's value is the **on-air tgid**, because that is what `?talkgroup=`
       // means. It used to be the row's primary key, which the API also accepted — and
@@ -134,6 +151,35 @@ export function FilterRail({
     [talkgroups.data],
   );
 
+  // With a time window the picker offers the talkgroups heard in it, busiest first: an
+  // incident is picked out of the channels that carried it, not out of the whole directory.
+  // Asked once the picker has been opened, not on load: the facets are the slowest query
+  // the Calls page makes, and most visits never open the picker.
+  const [showAllTalkgroups, setShowAllTalkgroups] = useState(false);
+  const [pickerOpened, setPickerOpened] = useState(false);
+  const hasWindow = hasTimeWindow(filters);
+  const activeBuckets = useTalkgroupActivity(filters, pickerOpened && !showAllTalkgroups);
+
+  const talkgroupOptions = useMemo(() => {
+    if (activeBuckets === null) return directoryOptions;
+    const byTgid = new Map((talkgroups.data?.items ?? []).map((tg) => [String(tg.tgid), tg]));
+    const name = (tgid: string, fallback?: string) => {
+      const tg = byTgid.get(tgid);
+      return `${tg ? talkgroupLabel(tg) : fallback || `TG ${tgid}`} · ${tgid}`;
+    };
+    // No groups: the picker sorts groups by name, and this list's order is the point.
+    const active = [...activeBuckets]
+      .sort((a, b) => b.count - a.count)
+      .map((bucket) => ({ value: bucket.key, label: name(bucket.key, bucket.label), count: bucket.count }));
+    // A ticked channel stays listed, silent or not, so it can be seen and unticked — and
+    // leads the list, so the picker's `maxVisible` cut never drops it.
+    const ticked = filters.talkgroup.map(String);
+    const byValue = new Map(active.map((option) => [option.value, option]));
+    const selected = ticked.map((tgid) => byValue.get(tgid) ?? { value: tgid, label: name(tgid), count: 0 });
+    const rest = active.filter((option) => !ticked.includes(option.value));
+    return [...selected, ...rest];
+  }, [activeBuckets, directoryOptions, talkgroups.data, filters.talkgroup]);
+
   const radioOptions = useMemo(
     () =>
       (radios.data?.items ?? []).map((radio) => ({
@@ -145,23 +191,60 @@ export function FilterRail({
     [radios.data, agencyName],
   );
 
+  // A default listen or a URL may name a category the fixed list does not carry; it is
+  // still offered, so it can be seen and unticked.
+  const categoryOptions = useMemo(
+    () => [
+      ...TALKGROUP_CATEGORIES,
+      ...[...defaultCategories, ...filters.category].filter(
+        (category, index, all) =>
+          !(TALKGROUP_CATEGORIES as readonly string[]).includes(category) && all.indexOf(category) === index,
+      ),
+    ],
+    [defaultCategories, filters.category],
+  );
+  const listening = defaultCategories.length > 0 && sameCategories(filters.category, defaultCategories);
+
+  /**
+   * Picking a channel the category filter hides would narrow the list to nothing, so the
+   * filter steps aside for it: the talkgroups are the more specific question.
+   */
+  const widenFor = (next: number[]): Partial<CallFilters> => {
+    if (filters.category.length === 0) return {};
+    const added = next.filter((tgid) => !filters.talkgroup.includes(tgid));
+    const byTgid = new Map((talkgroups.data?.items ?? []).map((tg) => [tg.tgid, tg]));
+    const hidden = added.some((tgid) => {
+      const tg = byTgid.get(tgid);
+      return tg !== undefined && !filters.category.includes((tg.category ?? "").toLowerCase());
+    });
+    return hidden ? { category: [] } : {};
+  };
+
   const timeFrom = filters.time_from ?? "00:00";
   const timeTo = filters.time_to ?? "23:59";
   const toMinutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+  // The slider's top is the end of the day, which is written 23:59: there is no 24:00, and
+  // in steps of 15 from 00:00 the thumb could never come back to 1439.
+  const toClock = (minutes: number) => (minutes >= DAY_MINUTES ? "23:59" : minutesToClock(minutes));
+  const overnight = toMinutes(timeFrom) > toMinutes(timeTo);
 
   return (
     <div className={cn("flex min-h-0 flex-col bg-surface", className)}>
       {embedded ? (
         <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-1.5">
           <p className="text-xs tabular-nums text-ink-2">
-            {activeCount > 0 ? `${activeCount} active` : "No filters active"}
+            {/* With nothing narrowing, the range is still the default one, and the sheet
+                said "No filters active" beside a highlighted "Last 24h". */}
+            {activeCount > 0
+              ? `${activeCount} active`
+              : `${filters.preset === "24h" ? "Last 24 hours" : PRESET_LABELS[filters.preset]} (default)`}
           </p>
           <Button
             tip={HELP["calls.filter.reset"]}
             size="sm"
             variant="ghost"
             onClick={reset}
-            disabled={activeCount === 0}
+            disabled={isDefault}
           >
             <RotateCcw size={13} aria-hidden="true" /> Clear all
           </Button>
@@ -185,7 +268,7 @@ export function FilterRail({
               variant="ghost"
               aria-label="Clear every filter"
               onClick={reset}
-              disabled={activeCount === 0}
+              disabled={isDefault}
             >
               <RotateCcw size={14} aria-hidden="true" />
             </Button>
@@ -211,7 +294,8 @@ export function FilterRail({
               type="search"
               value={filters.q}
               onChange={(event) => patch({ q: event.target.value })}
-              placeholder='"structure fire" -training'
+              // A placeholder that looked like a query already typed in.
+              placeholder="Words in the transcript"
               aria-label="Search transcripts, notes and aliases"
               className={inputClass}
             />
@@ -270,16 +354,22 @@ export function FilterRail({
         <Section title="Time of day" help="calls.filter.timeOfDay">
           <DualRange
             min={0}
-            max={1439}
+            max={DAY_MINUTES}
             step={15}
+            wrap
             low={toMinutes(timeFrom)}
-            high={toMinutes(timeTo)}
-            onChange={(low, high) => patch({ time_from: minutesToClock(low), time_to: minutesToClock(high) })}
-            format={minutesToClock}
+            high={timeTo === "23:59" ? DAY_MINUTES : toMinutes(timeTo)}
+            onChange={(low, high) => patch({ time_from: toClock(low), time_to: toClock(high) })}
+            format={toClock}
             labelLow="Earliest time of day"
             labelHigh="Latest time of day"
             tip={HELP["calls.filter.timeOfDay"]}
           />
+          {overnight ? (
+            <p className="mt-1 text-xs text-ink-2">
+              Overnight: {timeFrom} to {timeTo} the next morning
+            </p>
+          ) : null}
           {filters.time_from ? (
             <Button
               tip="Cover the whole day again"
@@ -314,14 +404,26 @@ export function FilterRail({
         </Section>
 
         <Section title="Who" help="calls.filter.talkgroup">
+          {hasWindow ? (
+            <Switch
+              className="mb-2 min-h-11 sm:min-h-0"
+              checked={showAllTalkgroups}
+              onCheckedChange={setShowAllTalkgroups}
+              label="Show all talkgroups"
+              tip={HELP["calls.filter.talkgroupShowAll"]}
+            />
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <MultiSelect
               label="Talkgroups"
               tip={HELP["calls.filter.talkgroup"]}
               options={talkgroupOptions}
               selected={filters.talkgroup.map(String)}
-              onChange={(next) => patch({ talkgroup: next.map(Number) })}
+              onChange={(next) => patch({ talkgroup: next.map(Number), ...widenFor(next.map(Number)) })}
               searchPlaceholder="Alias or talkgroup id…"
+              onOpenChange={(open) => {
+                if (open) setPickerOpened(true);
+              }}
             />
             {radioDirectory ? (
               <MultiSelect
@@ -347,14 +449,49 @@ export function FilterRail({
             <MultiSelect
               label="Categories"
               tip={HELP["calls.filter.category"]}
-              options={TALKGROUP_CATEGORIES.map((category) => ({
+              options={categoryOptions.map((category) => ({
                 value: category,
                 label: CATEGORY_LABELS[category] ?? category,
               }))}
               selected={filters.category}
+              // Clearing every category is "all of them": on a page with a default listen
+              // that writes `category=all`, so it does not read back as the default.
               onChange={(next) => patch({ category: next })}
             />
           </div>
+          {defaultCategories.length > 0 ? (
+            // Said in words, so nobody wonders where the other channels' calls went.
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted">
+              {listening ? (
+                <span>
+                  Default listen:{" "}
+                  {defaultCategories.map((category) => CATEGORY_LABELS[category] ?? category).join(", ")}
+                </span>
+              ) : filters.category.length === 0 ? (
+                <span>Every category</span>
+              ) : null}
+              {filters.category.length > 0 ? (
+                <Button
+                  tip={HELP["calls.filter.allCategories"]}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => patch({ category: [] })}
+                >
+                  All categories
+                </Button>
+              ) : null}
+              {!listening ? (
+                <Button
+                  tip={HELP["calls.filter.defaultListen"]}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => patch({ category: [...defaultCategories] })}
+                >
+                  Default listen
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </Section>
 
         <Section title="Call" help="calls.filter.callType">

@@ -88,12 +88,13 @@ from typing import Any
 
 from sqlalchemy import delete, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
 from app.db import lock_calls, notify
 from app.ingest.reconcile import (
     EXACT_HASH_MAX_SKEW_S,
+    REPAIR_MARKER,
     Interval,
     MatchResult,
     ReconcileConfig,
@@ -115,8 +116,10 @@ log = logging.getLogger("app.repair_fragment_duplicates")
 __all__ = [
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_REQUEUE_PRIORITY",
+    "FRAGMENT_SELECTION",
     "REPAIRED_RULES",
     "FragmentRepairReport",
+    "Selection",
     "repair_fragment_duplicates",
 ]
 
@@ -187,6 +190,8 @@ class FragmentRepairReport:
     merged_primaries: set[int] = field(default_factory=set)
     merged_fields: Counter = field(default_factory=Counter)
     merged_still_equal: Counter = field(default_factory=Counter)
+    #: the first few duplicates the fixed rules refuse, for the operator to look at
+    refused_sample_ids: list[int] = field(default_factory=list)
 
     def count(self, label: str, key: str) -> None:
         self.by_rule.setdefault(label, Counter())[key] += 1
@@ -218,6 +223,7 @@ class FragmentRepairReport:
                 "by_field": dict(sorted(self.merged_fields.items())),
                 "still_equal_to_separated_row": dict(sorted(self.merged_still_equal.items())),
             },
+            "refused_sample_ids": self.refused_sample_ids,
             "commits": self.commits,
             "dry_run": self.dry_run,
             "since": self.since.isoformat() if self.since else None,
@@ -231,22 +237,94 @@ class FragmentRepairReport:
 # --------------------------------------------------------------------------------------
 
 
-def _candidates(cursor: int, batch: int, since: datetime | None, until: datetime | None):  # noqa: ANN202 - a Select of Call
-    """The duplicates whose ruling the fixed rules have to answer again, by id.
+@dataclass(frozen=True)
+class Selection:
+    """Which duplicates a pass re-judges, and how it records what it freed.
 
-    Self-duplicates (``duplicate_of = id``) belong to :mod:`app.repair_self_duplicates` and
-    are left out.  ``reconcile_reason`` is JSONB, read with the same ``->'match'->>…`` path
-    the far-hash repair uses.
+    The judging, the locking and the restoring are the same for every wrongly-hidden
+    duplicate; what differs between repairs is the set of rows worth asking about and the
+    audit trail.  ``where`` gives the SQL predicates on the duplicate (``Call``), with
+    ``target`` the row its ``duplicate_of`` points at; ``accepts`` is the same filter on
+    rows already in hand (the end-of-pass retry).  ``note`` is formatted with ``primary``.
     """
+
+    rule: str
+    note: str
+    name: str
+    where: Callable[[Any], list[Any]]
+    accepts: Callable[[Call, Call | None], bool]
+    label: Callable[[Call, Call | None], str]
+
+
+def _stored_match(call: Call) -> dict[str, Any]:
+    return (call.reconcile_reason or {}).get("match") or {}
+
+
+def _fragment_where(target: Any) -> list[Any]:  # noqa: ARG001 - the duplicate's ruling is enough
+    """``reconcile_reason`` is JSONB, read with the same ``->'match'->>…`` path the
+    far-hash repair uses."""
     match = Call.reconcile_reason["match"]
-    query = select(Call).where(
-        Call.id > cursor,
-        Call.duplicate_of.isnot(None),
-        Call.duplicate_of != Call.id,
+    return [
         or_(
             match["rule"].astext.in_(REPAIRED_RULES),
             match["key"].astext.like(f"{FREQUENCY_KEY_PREFIX}%"),
-        ),
+        )
+    ]
+
+
+def _fragment_accepts(call: Call, target: Call | None) -> bool:  # noqa: ARG001
+    match = _stored_match(call)
+    return str(match.get("rule")) in REPAIRED_RULES or str(match.get("key") or "").startswith(
+        FREQUENCY_KEY_PREFIX
+    )
+
+
+def _fragment_label(call: Call, target: Call | None) -> str:  # noqa: ARG001
+    match = _stored_match(call)
+    rule = str(match.get("rule") or "?")
+    if str(match.get("key") or "").startswith(FREQUENCY_KEY_PREFIX):
+        return f"{rule} [frequency key]"
+    return rule
+
+
+#: The rulings the loosened ``fragment inside`` / frequency-key / cross-talkgroup hash rules
+#: made (``keyup reconcile repair-fragments``).
+FRAGMENT_SELECTION = Selection(
+    rule=REPAIR_RULE,
+    note=(
+        "ruled a duplicate of call {primary} on a rule the tightened check refuses: the two "
+        "were not on the air together, were keyed by different radios, or share only "
+        "a traffic frequency or voiceless bytes across two talkgroups"
+    ),
+    name="repair-fragments",
+    where=_fragment_where,
+    accepts=_fragment_accepts,
+    label=_fragment_label,
+)
+
+
+def _candidates(
+    selection: Selection,
+    cursor: int,
+    batch: int,
+    since: datetime | None,
+    until: datetime | None,
+):  # noqa: ANN202 - a Select of Call
+    """The duplicates whose ruling the fixed rules have to answer again, by id.
+
+    Self-duplicates (``duplicate_of = id``) belong to :mod:`app.repair_self_duplicates` and
+    are left out.
+    """
+    target = aliased(Call)
+    query = (
+        select(Call)
+        .join(target, target.id == Call.duplicate_of)
+        .where(
+            Call.id > cursor,
+            Call.duplicate_of.isnot(None),
+            Call.duplicate_of != Call.id,
+            *selection.where(target),
+        )
     )
     if since is not None:
         query = query.where(Call.started_at >= since)
@@ -255,22 +333,19 @@ def _candidates(cursor: int, batch: int, since: datetime | None, until: datetime
     return query.order_by(Call.id).limit(batch)
 
 
-def _is_candidate(call: Call) -> bool:
+def _target(session: Session, call: Call) -> Call | None:
+    return session.get(Call, call.duplicate_of) if call.duplicate_of is not None else None
+
+
+def _is_candidate(session: Session, selection: Selection, call: Call) -> bool:
     """:func:`_candidates`' filter on a row already in hand (the end-of-pass retry)."""
     if call.duplicate_of is None or call.duplicate_of == call.id:
         return False
-    match = (call.reconcile_reason or {}).get("match") or {}
-    return str(match.get("rule")) in REPAIRED_RULES or str(match.get("key") or "").startswith(
-        FREQUENCY_KEY_PREFIX
-    )
+    return selection.accepts(call, _target(session, call))
 
 
-def _label(call: Call) -> str:
-    match = (call.reconcile_reason or {}).get("match") or {}
-    rule = str(match.get("rule") or "?")
-    if str(match.get("key") or "").startswith(FREQUENCY_KEY_PREFIX):
-        return f"{rule} [frequency key]"
-    return rule
+def _label(session: Session, selection: Selection, call: Call) -> str:
+    return selection.label(call, _target(session, call))
 
 
 def _merged_into(dup: Call, primary: Call) -> list[str]:
@@ -310,6 +385,10 @@ def _before_merge(primary: Call, dup: Call) -> Interval:
         changes["talkgroup_ids"] = ()
     if "frequency_hz" in merged and primary.frequency_hz == dup.frequency_hz:
         changes["frequency_hz"] = None
+    if "site_id" in merged and primary.site_id == dup.site_id:
+        changes["site_id"] = None
+    if "encrypted" in merged and primary.encrypted == dup.encrypted:
+        changes["encrypted"] = None
     return replace(interval, **changes) if changes else interval
 
 
@@ -436,6 +515,8 @@ def _would_queue(session: Session, call: Call, settings: Settings) -> bool:
     """The dry-run answer to "would the requeue put this row in the transcription queue"."""
     if call.transcript_status != "skipped" or (call.audio_state or "present") != "present":
         return False
+    if call.encrypted:
+        return False
     if _has_transcript(session, call.id):
         return False
     talkgroup = session.get(Talkgroup, call.talkgroup_id) if call.talkgroup_id else None
@@ -452,10 +533,13 @@ def _requeue_transcription(
 ) -> int | None:
     """Queue a wrongly-skipped transcription at ``requeue_priority``, resolved against the
     talkgroup exactly as the push path resolves an upload's priority.  The talkgroup's own
-    policy still decides *whether* (``enqueue_transcription``)."""
+    policy still decides *whether* (``enqueue_transcription``).  An encrypted recording is
+    left ``skipped``: whatever audio it has is not speech anybody can transcribe."""
     if call.transcript_status != "skipped":
         return None
     if (call.audio_state or "present") != "present" or _has_transcript(session, call.id):
+        return None
+    if call.encrypted:
         return None
     from app.ingest.flow import parse_priority  # noqa: PLC0415 - cycle
     from app.ingest.service import enqueue_transcription  # noqa: PLC0415 - cycle
@@ -595,7 +679,7 @@ def _collapse(session: Session, dup: Call, chain: _Chain, now: datetime) -> None
     dup.duplicate_of = chain.primary.id
     session.flush()
     log.info(
-        "repair-fragments: call %s collapsed: duplicate_of %s -> %s (chain via %s)",
+        "repair: call %s collapsed: duplicate_of %s -> %s (chain via %s)",
         dup.id,
         via[0],
         chain.primary.id,
@@ -613,6 +697,7 @@ def _repair_one(
     *,
     requeue_priority: str,
     now: datetime,
+    selection: Selection = FRAGMENT_SELECTION,
 ) -> None:
     """Free ``dup`` from its chain and let the fixed rules place it.  The caller holds the
     locks (:func:`_lock_chain`)."""
@@ -624,17 +709,18 @@ def _repair_one(
     dup.duplicate_of = None
     dup.reconciled_at = None
     dup.reconcile_reason = {
-        "rule": REPAIR_RULE,
-        "note": (
-            f"ruled a duplicate of call {primary.id} on a rule the tightened check refuses: the two "
-            "were not on the air together, were keyed by different radios, or share only "
-            "a traffic frequency or voiceless bytes across two talkgroups"
-        ),
+        "rule": selection.rule,
+        "note": selection.note.format(primary=primary.id),
         "primary_was": primary.id,
         **({"chain_via": [row.id for row in chain.links]} if chain.links else {}),
         "at": now.isoformat(),
         "previous": previous,
     }
+    # Durable, unlike the ``reconcile_reason`` above: a re-match below may rule on this row
+    # again and overwrite that, but ``raw_meta`` stays with it if it wins the seat.
+    raw = dict(dup.raw_meta or {})
+    raw[REPAIR_MARKER] = {"rule": selection.rule, "at": now.isoformat()}
+    dup.raw_meta = raw
     report.repaired += 1
     released, fenced = _restore_exports(session, dup, chain.rows, settings, now)
     report.exports_released += released
@@ -709,6 +795,7 @@ def _process(
     requeue_priority: str,
     now: datetime,
     last_try: bool,
+    selection: Selection = FRAGMENT_SELECTION,
 ) -> bool:
     """Judge one candidate and act on the verdict.  ``False`` — only when not ``last_try``
     — means its chain changed between the verdict and the locks and nothing was counted or
@@ -717,8 +804,8 @@ def _process(
     if isinstance(chain, str):
         report.chains_unresolved += 1
         log.warning(
-            "repair-fragments: call %s: duplicate_of chain from %s not followed (%s, limit %s "
-            "hops); skipped",
+            "%s: call %s: duplicate_of chain from %s not followed (%s, limit %s hops); skipped",
+            selection.name,
             dup.id,
             dup.duplicate_of,
             chain,
@@ -746,8 +833,10 @@ def _process(
             report.chains_collapsed += 1
         return True
 
-    label = _label(dup)
+    label = _label(session, selection, dup)
     report.refused_by_new_rules += 1
+    if len(report.refused_sample_ids) < 10:
+        report.refused_sample_ids.append(dup.id)
     report.count(label, "refused")
     for row in chain.rows:
         _note_merge(report, dup, row)
@@ -769,6 +858,7 @@ def _process(
             report,
             requeue_priority=requeue_priority,
             now=now,
+            selection=selection,
         )
     return True
 
@@ -783,6 +873,7 @@ def repair_fragment_duplicates(
     batch: int = DEFAULT_BATCH_SIZE,
     requeue_priority: str = DEFAULT_REQUEUE_PRIORITY,
     progress: Progress | None = None,
+    selection: Selection = FRAGMENT_SELECTION,
 ) -> FragmentRepairReport:
     """Re-judge every ``fragment inside`` / ``identical sha256`` / frequency-key duplicate
     with the fixed rules and free the ones they refuse.
@@ -820,6 +911,7 @@ def repair_fragment_duplicates(
             requeue_priority=requeue_priority,
             now=now,
             last_try=last_try,
+            selection=selection,
         )
 
     def finish_batch() -> None:
@@ -832,7 +924,7 @@ def repair_fragment_duplicates(
             progress({"cursor": cursor, **_progress_counts(report)})
 
     while True:
-        rows = list(session.scalars(_candidates(cursor, batch, since, until)))
+        rows = list(session.scalars(_candidates(selection, cursor, batch, since, until)))
         if not rows:
             break
         # A repaired row leaves the set, but a kept one does not: the cursor is what walks it.
@@ -842,7 +934,7 @@ def repair_fragment_duplicates(
             if dup.duplicate_of is None:  # freed by an earlier pair of this batch
                 continue
             report.examined += 1
-            report.count(_label(dup), "examined")
+            report.count(_label(session, selection, dup), "examined")
             if not judge(dup, now, last_try=False):
                 retry.append(dup.id)
         finish_batch()
@@ -859,7 +951,7 @@ def repair_fragment_duplicates(
             if dup is None:  # pragma: no cover - deleted underneath
                 continue
             _reload(session, dup)
-            if _is_candidate(dup):
+            if _is_candidate(session, selection, dup):
                 judge(dup, now, last_try=True)
         finish_batch()
 
@@ -870,7 +962,7 @@ def repair_fragment_duplicates(
             session,
             source="system",
             level="info",
-            kind="reconcile.repair_fragments",
+            kind=f"reconcile.{selection.name.replace('-', '_')}",
             message=(
                 f"reconcile repair: {report.repaired} calls wrongly hidden as duplicates "
                 f"restored ({report.rematched_elsewhere} re-matched to another call, "
@@ -883,8 +975,9 @@ def repair_fragment_duplicates(
         report.commits += 1
 
     log.info(
-        "repair-fragments%s: examined %s, refused %s, repaired %s, re-matched %s, queued %s, "
+        "%s%s: examined %s, refused %s, repaired %s, re-matched %s, queued %s, "
         "chains followed %s, collapsed %s, unresolved %s, skipped %s",
+        selection.name,
         " (dry-run)" if dry_run else "",
         report.examined,
         report.refused_by_new_rules,

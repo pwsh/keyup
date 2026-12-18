@@ -1,27 +1,20 @@
-import { ArrowLeft, Pencil } from "lucide-react";
+import { ArrowLeft, Pencil, Radio } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useAgencyLabel, useCalls, useCurrentUser, useTalkgroup, useTalkgroupStats } from "../api/hooks";
+import { CallCards } from "../components/calls/CallsTable";
 import { BarChart } from "../components/charts/BarChart";
 import { EditTalkgroupDialog } from "../components/directory/EditTalkgroupDialog";
 import { PageHeader } from "../components/layout/PageHeader";
 import { Button } from "../components/ui/Button";
 import { Card, CardHeader } from "../components/ui/Card";
 import { StatusChip } from "../components/ui/Chip";
-import { QualityDot } from "../components/ui/QualityDot";
 import { SkeletonText } from "../components/ui/Skeleton";
 import { EmptyState, ErrorState } from "../components/ui/States";
 import { Tip } from "../components/ui/Tooltip";
 import { HELP } from "../help/help";
 import { seriesColor } from "../lib/colors";
-import {
-  categoryLabel,
-  formatCallTime,
-  formatDuration,
-  formatNumber,
-  hourLabel,
-  talkgroupLabel,
-} from "../lib/format";
+import { categoryLabel, formatDuration, formatNumber, hourLabel, talkgroupLabel } from "../lib/format";
 import { usePlayerStore } from "../state/player";
 import { useTheme } from "../state/theme";
 
@@ -43,6 +36,9 @@ export function TalkgroupDetail() {
   const tgid = talkgroup.data?.tgid ?? null;
   const calls = useCalls({ talkgroup: tgid === null ? [] : [tgid], page_size: 100 }, tgid !== null);
   const select = usePlayerStore((state) => state.select);
+  const togglePlay = usePlayerStore((state) => state.toggle);
+  const currentId = usePlayerStore((state) => state.current?.id ?? null);
+  const playingId = usePlayerStore((state) => (state.playing ? (state.current?.id ?? null) : null));
   const setQueue = usePlayerStore((state) => state.setQueue);
 
   const hourly = stats.data?.hourly ?? [];
@@ -54,6 +50,7 @@ export function TalkgroupDetail() {
 
   const detail = talkgroup.data;
   const items = calls.data?.items ?? [];
+  const recent = items.slice(0, 50);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -72,10 +69,16 @@ export function TalkgroupDetail() {
               </Button>
             ) : null}
             <Link
-              to={`/calls?talkgroup=${detail.tgid}`}
-              className="inline-flex h-8 items-center rounded-md border border-line px-2.5 text-sm text-ink hover:bg-surface-2"
+              to={`/calls?talkgroup=${detail.tgid}&category=all`}
+              className="inline-flex h-11 items-center rounded-md border border-line px-3 text-sm text-ink hover:bg-surface-2 md:h-8 md:px-2.5"
             >
-              Filter the calls page
+              Show calls on this channel
+            </Link>
+            <Link
+              to={`/live?talkgroup=${detail.tgid}&category=all`}
+              className="inline-flex h-11 items-center gap-1.5 rounded-md bg-accent-fill px-3 text-sm font-medium text-white hover:bg-accent-hover md:h-8 md:px-2.5"
+            >
+              <Radio size={14} aria-hidden="true" /> Listen live
             </Link>
           </>
         }
@@ -160,32 +163,18 @@ export function TalkgroupDetail() {
           ) : items.length === 0 ? (
             <EmptyState title="Nothing recorded on this channel yet" />
           ) : (
-            <ul className="divide-y divide-line">
-              {items.slice(0, 50).map((call) => (
-                <li key={call.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQueue(items);
-                      select(call);
-                    }}
-                    className="flex w-full items-center gap-3 px-4 py-2 text-left text-sm hover:bg-surface-2"
-                  >
-                    <span className="w-36 shrink-0 tabular-nums text-ink-2">
-                      {formatCallTime(call.started_at)}
-                    </span>
-                    <span className="w-24 shrink-0 truncate text-ink-2">{call.radio_label ?? "—"}</span>
-                    <span className="min-w-0 flex-1 truncate text-ink">
-                      {call.transcript_text ?? <span className="text-muted">{call.transcript_status}</span>}
-                    </span>
-                    <QualityDot quality={call.transcript_quality} />
-                    <span className="shrink-0 tabular-nums text-muted">
-                      {formatDuration(call.duration_s)}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            // The shared call card: channel, time, radio and what was said, with the play mark.
+            <CallCards
+              calls={recent}
+              selectedId={currentId}
+              playingId={playingId}
+              onSelect={(call) => {
+                setQueue(recent);
+                select(call);
+              }}
+              onTogglePlay={togglePlay}
+              label="Recent calls"
+            />
           )}
         </Card>
       </div>

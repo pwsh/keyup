@@ -89,24 +89,32 @@ export const HELP_TEXT = {
     "Narrow the archive down; every filter is kept in the address bar so the view is shareable",
   "calls.filter.q":
     "Full-text search across transcripts, notes and aliases. Quote a phrase to require it exactly, and prefix a word with - to exclude it",
-  "calls.filter.dateFrom": "Only calls on or after this date, in local time",
-  "calls.filter.dateTo": "Only calls on or before this date, in local time",
-  "calls.filter.preset.today": "Jump the date range to today so far",
-  "calls.filter.preset.yesterday": "Jump the date range to all of yesterday",
+  "calls.filter.dateFrom": "Only calls on or after this date, on the site's clock",
+  "calls.filter.dateTo": "Only calls on or before this date, on the site's clock: the whole day, to midnight",
+  "calls.filter.preset.today":
+    "Today so far, from midnight on the site's clock. It moves on to the new day at midnight",
+  "calls.filter.preset.yesterday": "All of yesterday, midnight to midnight on the site's clock",
   "calls.filter.preset.24h": "The last 24 hours, rolling — the usual view for catching up",
   "calls.filter.preset.7d": "The last seven days, for spotting a pattern rather than one incident",
   "calls.filter.preset.30d": "The last 30 days, rolling — the Search page's default",
   "calls.filter.preset.1y": "The last 365 days, rolling",
   "calls.filter.preset.all": "Everything in the archive, with no date limit",
   "calls.filter.timeOfDay":
-    "Keep only calls whose start time falls in this part of the day, on every day in the range. Set the end earlier than the start to cover an overnight window",
-  "calls.filter.dow": "Keep only calls on these days of the week — weekday against weekend traffic",
+    "Keep only calls whose start time falls in this part of the day, on every day in the range, on the site's clock. Set the end earlier than the start to cover an overnight window",
+  "calls.filter.dow":
+    "Keep only calls on these days of the week — weekday against weekend traffic. With an overnight window the day is the evening it starts: Fri with 22:00 to 02:00 is Friday night, the first hours of Saturday included",
   "calls.filter.talkgroup":
     "Limit to these channels. Patched traffic counts too, so a patch involving a selected talkgroup still shows up.",
+  "calls.filter.talkgroupShowAll":
+    "With a time window the picker lists only the talkgroups heard in it, busiest first. Turn this on to pick from every talkgroup in the directory instead",
   "calls.filter.radio": "Limit to calls keyed up by these radios",
   "calls.filter.unit": "Limit to these apparatus or unit numbers, whichever radio was carrying them",
   "calls.filter.agency": "Limit to the talkgroups mapped to these agencies",
   "calls.filter.category": "Limit to these kinds of channel — law, fire, EMS, public works and so on",
+  "calls.filter.allCategories":
+    "Show every category, the channels outside the default listen included. Clearing every category does the same",
+  "calls.filter.defaultListen":
+    "Go back to the categories this page opens on, the default listen this site picked",
   "calls.filter.callType": "Group traffic, patched supergroups, or one-to-one individual calls",
   "calls.filter.kind":
     "Who the traffic was addressed to: a talkgroup, or one other radio. Off shows both, which is what a timeline should",
@@ -138,13 +146,16 @@ export const HELP_TEXT = {
     "Show the second copy of calls the recorder wrote twice. Off by default, because the duplicate says nothing new",
   "calls.feed":
     "Publish these filters as an RSS/Atom feed, so new matching calls turn up in a reader with their transcripts and links back",
-  "calls.filter.reset": "Clear every filter and go back to the default view",
+  "calls.filter.reset":
+    "Clear every filter and go back to the default view — on Calls that is the default listen categories, not every category",
   "calls.filter.apply": "Apply the filters and close this sheet",
   "calls.filter.open": "Open the filters",
   "calls.filter.close": "Close the filters and go back to the results",
-  "calls.filter.activeCount": "How many filters are narrowing this view right now",
+  "calls.filter.activeCount":
+    "How many filters are narrowing this view right now. The default listen categories count as one",
 
-  "calls.table.time": "When the call started, in local time. Sort to put the newest or the oldest first",
+  "calls.table.time":
+    "When the call started, on the site's clock, whatever zone you are in. Sort to put the newest or the oldest first",
   "calls.table.talkgroup": "The channel the call was on, with its numeric talkgroup id",
   "calls.table.radio": "The radio that keyed up, shown by unit number where one is known",
   "calls.table.duration": "How long the transmission lasted",
@@ -162,11 +173,15 @@ export const HELP_TEXT = {
   "calls.table.transcript": "The start of the transcript; search terms are highlighted",
   "calls.table.quality": "Transcript confidence at a glance — green good, amber suspect, red noise",
   "calls.table.actions": "Play, star, share or download this call",
+  "calls.table.removeTalkgroup":
+    "Stop showing this call's talkgroup — drops it from the talkgroup filter and keeps every other filter",
   "calls.table.copy": "Copy a plain-text summary of this call — time, channel, radio, length and transcript",
   "calls.table.select": "Tick this call to include it in an export of just the ones you choose",
   "calls.table.selectAll": "Tick or clear every call currently loaded",
-  "calls.table.row": "Select this call: it loads into the player and its transcript opens below",
+  "calls.table.row": "Play this call in the player",
   "calls.table.open": "Open the full detail page for this call",
+  "calls.card.play": "Play this call in the player",
+  "calls.card.toggle": "Pause or resume this call",
   "calls.table.sort": "Sort by this column; click again to reverse the order",
   "calls.table.count": "How many calls match the current filters",
   "calls.table.loadMore": "Fetch the next page of results",
@@ -190,9 +205,13 @@ export const HELP_TEXT = {
   "calls.export.csv":
     "Download every matching call as a CSV spreadsheet — metadata and transcripts, no audio",
   "calls.export.json": "Download every matching call as JSON, for scripting against",
+  "calls.export.transcriptText":
+    "Download a readable transcript of every matching call, oldest first: time, talkgroup, radio, length and what was said, or why there is no text",
+  "calls.export.transcriptPrintable":
+    "Open the same transcript as a printable page, each line linking to its call; print it or save it as a PDF from the browser",
   "calls.export.m3u": "Download a playlist an external player can stream the matching calls from",
   "calls.export.bundle":
-    "Queue a background job that zips the audio and metadata for every matching call; you get a download link when it finishes",
+    "Queue a background job that zips the audio, in incident order, with the metadata and a readable transcript for every matching call; you get a download link when it finishes",
   "calls.export.progress": "How far the audio bundle has got",
   "calls.export.download": "Download the finished bundle",
 
@@ -224,7 +243,7 @@ export const HELP_TEXT = {
   "player.live": "Follow new calls: calls matching your filters are added to the top as they are recorded",
   "player.normalize": "Level out loud tones and quiet talkers during playback; audio files are unchanged",
   "player.normalizeUnavailable":
-    "Leveling needs the Web Audio API, which this browser does not offer; playback is unchanged",
+    "Leveling is not available in this browser (on iPhone and iPad it would play calls silently); the Processed copy is already leveled, and playback is unchanged",
   "player.download": "Save this call's MP3 to your device",
   "player.share": "Copy a link that opens this exact call for anyone who can reach this site",
   "player.close": "Close the player and clear the selection",
@@ -239,7 +258,7 @@ export const HELP_TEXT = {
   "call.header.identity":
     "The unit this radio is assigned to and the person carrying it, from the roster rather than from the air",
   "call.header.radio": "The radio that keyed up; open it to see where else this unit has been heard",
-  "call.header.time": "When the call started, in local time — the UTC instant is underneath",
+  "call.header.time": "When the call started, on the site's clock — the UTC instant is underneath",
   "call.header.timeSource":
     "How the start time was worked out. File-write times are accurate to about a second; pushed calls and trunk-recorder sidecars carry the true start",
   "call.header.duration": "How long the transmission lasted",
@@ -319,7 +338,9 @@ export const HELP_TEXT = {
   "search.syntax":
     "Quote a phrase to require it exactly, prefix a word with - to exclude it, and use OR between alternatives",
   "search.run": "Run the search over every transcript, note and alias in the archive",
-  "search.results": "Matching calls, most relevant first, with the matched words highlighted",
+  "search.results": "Matching calls in the order chosen, with the matched words highlighted",
+  "search.order":
+    "Best match puts the calls that say your words most, and closest together, first. Newest and oldest first put the same calls in time order. The choice is kept in the address, so a link or a saved search opens the same way",
   "search.range":
     "How far back to search. The last 30 days unless you pick otherwise; All time searches the whole archive",
   "search.loaded":
@@ -392,7 +413,10 @@ export const HELP_TEXT = {
   "live.resume": "Resume live updates: new calls are added to the list again",
   "live.clear": "Empty the list and start collecting from now",
   "live.autoplay": "Play each new call as it arrives, like a scanner left running",
-  "live.filterChip": "Narrow the live list to this channel; the filter also applies to what is played",
+  "live.filterChip":
+    "Narrow the live list to this channel; the filter also applies to what is played. The channels are the busiest of the hour before you opened the page, and keep their places while you are on it",
+  "live.defaultListen":
+    "Pressed, the live list shows only the default listen categories this site picked — usually the emergency services. Release it to hear every channel, aviation and transit included",
   "live.whoActive": "Radios heard in the last ten minutes, grouped by the channel they were on",
   "live.whoActive.radio": "Open this radio to see its full history",
   "live.feed": "Calls as they arrive, newest at the top",
@@ -964,7 +988,8 @@ export const HELP_TEXT = {
   "admin.ingest.filter": "Which files to list: only the failures, the duplicates, or everything",
   "admin.jobs.table": "Transcription jobs, newest first",
   "admin.jobs.status": "Which jobs to show",
-  "admin.jobs.requeue": "Put the failed jobs back in the queue to be tried again",
+  "admin.jobs.requeue":
+    "Put every failed job back in the queue to be tried again, not only the ones on this page",
   "admin.jobs.error": "Why this job failed the last time it ran",
   "admin.backends.health": "Whether the backend answered its last health check",
   "admin.backends.add":
@@ -1221,7 +1246,7 @@ export const HELP_TEXT = {
 
   /* ------------------------------------------------------- live activity */
   "status.health":
-    "A health condition the worker raised and has not seen recover for five minutes: a hot recorder silent, no new calls, live transcription stalled or the backup overdue. Rules of kind health deliver it. Thresholds: Admin → Settings → Health.",
+    "A health condition the worker raised and has not seen recover for five minutes: a recorder silent, no new calls, transcription stalled, the backup overdue, or too much failed work. Rules of kind health deliver it. Thresholds: Admin → Settings → Health.",
   "status.diskLow":
     "Free space is under the disk warning threshold (or the critical one). The estimate comes from the last 24 h of the worker's five-minute samples. Thresholds: Admin → Settings → Retention.",
   "status.live.window":

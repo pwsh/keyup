@@ -19,12 +19,13 @@ only way two workers can share a queue without a chance of handing both the same
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import BigInteger, bindparam, func, select, text, update
+from sqlalchemy import BigInteger, bindparam, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.orm import Session, aliased
 
@@ -49,6 +50,7 @@ __all__ = [
     "BACKOFF_BASE_S",
     "DUPLICATE_UPLOAD_REASON",
     "EXPORTED_STATUSES",
+    "LOOKUP_TRIES",
     "NO_SPEECH_REASON",
     "STATIC_REASON",
     "MAX_BACKOFF_S",
@@ -61,6 +63,7 @@ __all__ = [
     "discover",
     "duplicate_upload_reason",
     "mark_failed",
+    "mark_lookup_failed",
     "mark_skipped",
     "mark_uploaded",
     "no_speech_reason",
@@ -88,7 +91,8 @@ MAX_BACKOFF_S = 3600
 AMBIGUOUS_PREFIX = "ambiguous:"
 
 #: The skip reason for a row that may have been published and could not be checked — an
-#: ambiguous attempt on a client with no way to look the call up.  Never re-posted by the
+#: ambiguous attempt on a client with no way to look the call up, or whose lookups all went
+#: unanswered (:data:`LOOKUP_TRIES`).  Never re-posted by the
 #: worker; the operator's requeue is the only way back into the queue (and a requeued row
 #: keeps its ``last_error``, so it is still checked first when the client can).
 UNCERTAIN_REASON = "uncertain"
@@ -97,6 +101,13 @@ UNCERTAIN_REASON = "uncertain"
 #: its S3 put and Mongo save, so a call it did take is not listed for a few seconds; asking
 #: at once would find nothing and re-post exactly the duplicate the lookup exists to stop.
 VERIFY_DELAY_S = 60.0
+
+#: How many lookups may go unanswered before the row ends as :data:`UNCERTAIN_REASON`.  They
+#: are counted in ``last_error`` (``ambiguous: lookup 2 failed: …``), apart from
+#: ``attempts``: not being able to *ask* says nothing about the upload.  Each waits twice as
+#: long as the one before, from :data:`VERIFY_DELAY_S`.
+LOOKUP_TRIES = 4
+_LOOKUPS_RE = re.compile(rf"^{re.escape(AMBIGUOUS_PREFIX)} lookup (\d+) failed")
 
 
 #: One transmission, two recorders, one upload.  Reconciliation can demote a copy that has
@@ -116,7 +127,8 @@ DUPLICATE_UPLOAD_REASON = "already exported as call"
 #: for on this service: ``uploaded`` (it went out), ``pending`` (it is in the queue) and
 #: ``failed`` (it was attempted to exhaustion — a second copy is not a retry, and re-queuing
 #: is the operator's decision).  ``skipped`` is deliberately absent: a copy refused for
-#: being encrypted or audio-less says nothing about the copy that replaced it.
+#: being encrypted or audio-less says nothing about the copy that replaced it.  The one skip
+#: that does count is :data:`UNCERTAIN_REASON`, which :func:`discover` adds by its reason.
 EXPORTED_STATUSES = ("uploaded", "pending", "failed")
 
 #: Rows per multi-row INSERT in :func:`discover`.  Five bind parameters a row, so a chunk is
@@ -264,7 +276,10 @@ def discover(
             .where(
                 CallExport.call_id == copy.id,
                 CallExport.service == service,
-                CallExport.status.in_(EXPORTED_STATUSES),
+                or_(
+                    CallExport.status.in_(EXPORTED_STATUSES),
+                    CallExport.skip_reason.like(f"{UNCERTAIN_REASON}%"),
+                ),
             )
             .exists(),
         )
@@ -371,7 +386,9 @@ def repoint_exports(session: Session, *, winner_id: int, loser_id: int) -> None:
         so the row itself moves (``call_id = winner``), keeping its attempt count and its
         place in the queue.  ``UNIQUE (call_id, service)`` makes that a safe write; when
         the winner already has a row for the service the move would collide, so the
-        loser's row is skipped instead — either way exactly one row can be uploaded.
+        loser's row is skipped instead — either way exactly one row can be uploaded.  An
+        *ambiguous* pending row is the exception: something was sent, so it is treated as
+        ``uploaded`` and stays to be looked up under the start time it was sent with.
     ``failed`` / ``skipped``
         left alone.  Both are decisions already taken about a specific recording, and a
         change of primary is not new information about them.
@@ -403,7 +420,8 @@ def repoint_exports(session: Session, *, winner_id: int, loser_id: int) -> None:
     now = datetime.now(UTC)
     for row in rows:
         service = str(row.service)
-        if row.status == "uploaded":
+        maybe_sent = row.status == "pending" and (row.last_error or "").startswith(AMBIGUOUS_PREFIX)
+        if row.status == "uploaded" or (maybe_sent and service not in taken):
             if service in taken:
                 continue
             session.execute(
@@ -444,6 +462,12 @@ class Claimed:
     def verify_first(self) -> bool:
         """Did an earlier attempt end ambiguously?  Then ask the service before re-posting."""
         return (self.last_error or "").startswith(AMBIGUOUS_PREFIX)
+
+    @property
+    def lookups(self) -> int:
+        """How many lookups in a row have gone unanswered."""
+        match = _LOOKUPS_RE.match(self.last_error or "")
+        return int(match.group(1)) if match else 0
 
 
 def claim(
@@ -637,6 +661,28 @@ def mark_failed(
     return parked
 
 
+def mark_lookup_failed(session: Session, claimed: Claimed, *, error: str, skip_reason: str) -> bool:
+    """One unanswered lookup: ask again later, or end the row as uncertain.  ``True`` = ended.
+
+    ``attempts`` is left alone either way — nothing was sent.  The state is ``skipped`` with
+    :data:`UNCERTAIN_REASON` rather than ``failed``: the call may well be published, and a
+    "retry the failed ones" must not be what publishes it twice.
+    """
+    tried = claimed.lookups + 1
+    ended = tried >= LOOKUP_TRIES
+    values: dict[str, Any] = {
+        "last_error": f"{AMBIGUOUS_PREFIX} lookup {tried} failed: {error}"[:2000],
+        "updated_at": datetime.now(UTC),
+    }
+    if ended:
+        values |= {"status": "skipped", "skip_reason": f"{UNCERTAIN_REASON}: {skip_reason}"[:500]}
+    else:
+        delay = VERIFY_DELAY_S * 2**tried
+        values["next_attempt_at"] = datetime.now(UTC) + timedelta(seconds=delay)
+    session.execute(update(CallExport).where(CallExport.id == claimed.export_id).values(**values))
+    return ended
+
+
 def bump_attempt(session: Session, export_id: int, *, attempts: int, error: str) -> bool:
     """Count one attempt and push the row back by the backoff — nothing else.  ``True`` if bumped.
 
@@ -704,7 +750,8 @@ def requeue(session: Session, export_id: int) -> CallExport | None:
     guarantee itself and re-sending it would publish the call twice, which is the whole
     thing this module exists to prevent.  The attempt count is reset so the operator gets a
     full set of tries rather than one, and the last error is kept until the retry writes
-    its own outcome.
+    its own outcome — including its ``ambiguous:`` mark, so a row that may have been published
+    is still looked up before anything is sent, with a full set of lookups as well.
     """
     row = session.get(CallExport, export_id)
     if row is None or row.status not in ("failed", "skipped"):
@@ -712,6 +759,8 @@ def requeue(session: Session, export_id: int) -> CallExport | None:
     row.status = "pending"
     row.attempts = 0
     row.skip_reason = None
+    if row.last_error:
+        row.last_error = _LOOKUPS_RE.sub(f"{AMBIGUOUS_PREFIX} lookup failed", row.last_error)
     row.next_attempt_at = datetime.now(UTC)
     row.updated_at = datetime.now(UTC)
     session.flush()

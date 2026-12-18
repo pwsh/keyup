@@ -112,6 +112,33 @@ file carries its original timestamp, so the window is generous for every real ca
 like an excluded one: the scan continues, and the rung falls through to the interval rung, which does compare the
 channel and the time slice. Rows already written that way are freed by `keyup repair-far-hash-duplicates` (§7).
 
+### One recorder, one transmission — and two refusals that need no timing
+
+Once the channel agrees, three things refuse a pair before any rung is asked (§1's timing never sees it):
+
+- **The same recorder.** Both copies name the same non-null `source_instance` (the receiver a push names in its
+  `sourceQuality`) and the same site, and their bytes differ. One receiver on one site hears each transmission
+  once, so two different recordings from it are two transmissions however close together they are. Identical
+  bytes (`sha256`) are a recorder retransmitting a file and still match. Before this rule, matching keyed on
+  talkgroup and time alone: in one 30-day window of production **all 283** duplicate pairs had the same
+  `source_instance` on both sides — two real key-ups close together on one talkgroup, the second hidden — and 79 of
+  them did not even overlap in time. The push path passes the receiver and resolves the site (read-only) before the
+  lookup, so a same-receiver push is stored as its own call.
+- **Encryption differs.** One copy says `encrypted`, the other says clear. Encryption is per transmission and every
+  receiver decodes the same header; 65 encrypted metadata-only calls had been hidden behind a 0.144 s clear blip.
+- **Two frequencies at one site, on the loose rungs.** `short-call` and `fragment inside` match on very little — two
+  short recordings near each other — so they also refuse two known traffic frequencies that differ when both copies
+  were heard at the **same known site**: one site carries a transmission on one voice channel, so one radio keying
+  twice a second apart on two re-granted channels there is two transmissions. Across sites the frequency is no
+  evidence at all — a multi-site or simulcast system carries the same call on a different voice channel at every
+  site, so two receivers at two sites legitimately record one transmission on two frequencies — and with either site
+  unknown it is not read either. Rungs 1 and 2 have enough timing evidence and never read the frequency.
+
+An unknown value (`NULL` receiver, site, flag or frequency) is never evidence for a refusal: an sdrtrunk copy that says
+nothing about encryption still matches trunkd's encrypted metadata-only copy, which is how that copy's `encrypted`,
+`algorithm` and `keyId` reach the primary. Rows ruled before these rules existed are freed by
+`keyup unmerge-same-instance` (§7).
+
 ### What must *not* match
 
 Two genuinely different back-to-back transmissions on one talkgroup — the case the whole design has to get right. They
@@ -428,6 +455,33 @@ if the row is not already in a thread, and a `skipped` transcript with no transc
 call was ingested in. Committed every `--batch` rows, safe to interrupt, safe to re-run. The next batch reconciliation
 pass *will* re-examine every row this frees — with the fixed rung — and may rule some of them duplicates again on the
 interval rung, which is the intent.
+
+**Freeing calls hidden behind another transmission from the same recorder.** Before the refusals in §1 ("One
+recorder, one transmission"), two key-ups by one receiver, an encrypted call and a clear blip, or two short calls on
+two frequencies at one site could be ruled one transmission. Deploy the `matches` fix first; then:
+
+```
+keyup unmerge-same-instance                       # dry run (the default): count, by reason, and sample ids
+keyup unmerge-same-instance --apply               # free them, whole history, in batches of 500
+keyup unmerge-same-instance --since 2026-11-01    # only duplicates that started on or after a date
+```
+
+It selects every duplicate whose pair touches one of the refusals (the same receiver and site with different bytes,
+`encrypted` flags that disagree, or two frequencies at the same known site under a stored
+`short-call`/`fragment inside` ruling; a cross-site pair on two frequencies is a genuine copy and is not selected), re-judges it
+with the fixed rules — through the same machinery as `keyup reconcile repair-fragments`, chains and all — and frees the
+ones they refuse: `duplicate_of` cleared, `reconcile_reason` = `{"rule": "repair:same-instance-duplicate", …}` with the
+old ruling under `previous`, offered to reconciliation again against its other neighbours, back in its conversation,
+its transcription queued in the backlog band when the audio is present and the call is not encrypted (otherwise it
+stays `skipped`), an audio pass if it never had one. The export ledger is only released inside the live export
+window. Nothing is announced for history: no `call.new`, no webhook, a `call.updated` only for a row that started in
+the last day, and the requeued transcription of an older call finishes without `call.transcribed` on the bus or the
+webhooks (`app.stt.worker.quiet_completion`), so keyword alerts do not fire on weeks-old traffic. The repair stamps
+`raw_meta.restored_by_repair` on every row it frees, and that is what the check reads: a freed row that re-matches
+another receiver's copy and wins the seat has its `reconcile_reason` overwritten, but keeps the stamp. Fields
+`merge_metadata` filled on the old primary are counted, not undone, and the directory's `call_count` columns are
+left alone (whether a loser was counted when it was stored is not on the row). Committed every `--batch` rows, safe to
+interrupt, safe to re-run.
 
 **"Why is my call hidden?"** `GET /api/calls/{id}` on the *duplicate* returns its `reconcile_reason`, which names the
 winner, the component that decided and both scores. If the ruling is wrong, `POST /api/calls/{id}/make-primary`

@@ -5,6 +5,7 @@ import { resetMockFallback } from "../api/client";
 import { resetLiveStreamState } from "../api/liveStreamState";
 import { resetMockState } from "../api/mock";
 import { loadHelp } from "../help/help";
+import { setSiteZone } from "../lib/siteTime";
 import { resetSignIn } from "../state/auth";
 import { resetPanelsForTest } from "../state/panelStore";
 import { resetPlayer } from "../state/player";
@@ -116,6 +117,7 @@ afterEach(() => {
   resetPlayer();
   resetPanelsForTest();
   resetLiveStreamState();
+  setSiteZone(null);
 });
 
 /**

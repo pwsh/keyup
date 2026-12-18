@@ -256,41 +256,52 @@ def test_a_starred_call_keeps_its_audio(session, archive_root) -> None:  # noqa:
     assert plain.audio_state == "discarded"
 
 
-def test_the_queued_audio_job_is_cancelled_so_it_cannot_rewrite_the_file(
-    session, archive_root  # noqa: ANN001
-) -> None:
-    """A job that ran afterwards would write a processed copy of a deleted recording."""
-    from app.audio_discard import run_discard
-    from app.models import AudioJob
-
-    talkgroup = _talkgroup(session)
-    call = _call(session, archive_root, talkgroup)
-    job = AudioJob(call_id=call.id, status="queued", priority=100)
-    session.add(job)
-    session.flush()
-
-    report = run_discard(session, archive_root)
-    assert report.discarded == 1
-    assert report.audio_jobs_cancelled == 1
-    session.refresh(job)
-    assert job.status == "cancelled"
-    assert job.finished_at is not None
-
-
-def test_a_running_audio_job_is_left_alone(session, archive_root) -> None:  # noqa: ANN001
-    """Same rule reconciliation uses: a running job is mid-ffmpeg and not ours to pull."""
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_the_audio_is_kept_until_the_audio_pass_has_run(session, archive_root, status) -> None:  # noqa: ANN001
+    """Tone detection and the page alert come out of that pass: a Record-off,
+    Transcribe-off channel is otherwise eligible before it, whenever the queue is behind."""
     from app.audio_discard import run_discard
     from app.models import AudioJob
 
     talkgroup = _talkgroup(session, tgid=1500)
     call = _call(session, archive_root, talkgroup)
-    job = AudioJob(call_id=call.id, status="running", priority=100)
+    job = AudioJob(call_id=call.id, status=status, priority=100)
     session.add(job)
-    session.flush()
+    session.commit()
 
-    assert run_discard(session, archive_root).audio_jobs_cancelled == 0
+    assert run_discard(session, archive_root).discarded == 0
+    session.refresh(call)
     session.refresh(job)
-    assert job.status == "running"
+    assert (call.audio_state, job.status) == ("present", status)
+    assert (Path(archive_root.audio_root) / call.file_path).exists()
+
+    # …and any end to the job lets the file go, a failed pass included.
+    job.status = "done" if status == "running" else "failed"
+    session.commit()
+    assert run_discard(session, archive_root).discarded == 1
+
+
+def test_an_audio_job_queued_behind_the_selection_is_cancelled(session, archive_root, monkeypatch) -> None:  # noqa: ANN001
+    """A job that ran afterwards would write a processed copy of a deleted recording."""
+    from app import audio_discard
+    from app.models import AudioJob
+
+    talkgroup = _talkgroup(session)
+    call = _call(session, archive_root, talkgroup)
+    drop = audio_discard._drop_processed  # noqa: SLF001
+
+    def queue_meanwhile(row, *args):  # noqa: ANN001, ANN002, ANN202
+        session.add(AudioJob(call_id=row.id, status="queued", priority=100))
+        session.flush()
+        return drop(row, *args)
+
+    monkeypatch.setattr(audio_discard, "_drop_processed", queue_meanwhile)
+    report = audio_discard.run_discard(session, archive_root)
+    assert (report.discarded, report.audio_jobs_cancelled) == (1, 1)
+    job = session.query(AudioJob).filter_by(call_id=call.id).one()
+    session.refresh(job)
+    assert job.status == "cancelled"
+    assert job.finished_at is not None
 
 
 def test_one_activity_line_per_batch_and_none_for_an_empty_pass(session, archive_root) -> None:  # noqa: ANN001

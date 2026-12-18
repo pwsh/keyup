@@ -72,7 +72,6 @@ tone envelope and the loudness tail are about every recording and stay where the
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -293,6 +292,18 @@ class Measurement:
         return self.mean_db if self.trimmed_mean_db is None else self.trimmed_mean_db
 
 
+#: What ffmpeg's ``loudnorm`` accepts for each value handed back to the second pass
+#: (``ffmpeg -h filter=loudnorm``): ``measured_I``, ``measured_TP``, ``measured_LRA``,
+#: ``measured_thresh`` and ``offset``.
+_LOUDNORM_RANGES: dict[str, tuple[float, float]] = {
+    "input_i": (-99.0, 0.0),
+    "input_tp": (-99.0, 99.0),
+    "input_lra": (0.0, 99.0),
+    "input_thresh": (-99.0, 0.0),
+    "target_offset": (-99.0, 99.0),
+}
+
+
 @dataclass(frozen=True)
 class LoudnormStats:
     """``loudnorm``'s first-pass JSON, as the second pass needs it back."""
@@ -315,10 +326,12 @@ class LoudnormStats:
             )
         except (KeyError, TypeError, ValueError):
             return None
-        # ffmpeg reports -inf (and "-inf" as a string) for a clip with nothing in it; a
-        # second pass fed those produces silence or an error, so it is not attempted.
-        values = (stats.input_i, stats.input_tp, stats.input_lra, stats.input_thresh)
-        if any(math.isinf(v) or math.isnan(v) for v in values):
+        # ffmpeg reports -inf (as a string) for a clip with nothing in it, and an offset of
+        # inf for a near-silent one whose *output* measured nothing while its input did
+        # ("Value inf for parameter 'offset' out of range").  The second pass refuses the
+        # whole filter over any value outside its option ranges, so such a measurement is no
+        # measurement: the caller falls back to the measured gain.  A NaN fails both tests.
+        if not all(lo <= getattr(stats, name) <= hi for name, (lo, hi) in _LOUDNORM_RANGES.items()):
             return None
         return stats
 

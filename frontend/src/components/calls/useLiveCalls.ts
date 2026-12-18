@@ -21,7 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useLiveFeed } from "../../api/live";
 import type { Call, CallFilterParams, LiveEvent } from "../../api/types";
 import { useLocalStorage } from "../../lib/useLocalStorage";
-import { isOlderCopy, LIVE_LIST_CAP, mergeCalls } from "./liveCalls";
+import { compareNewestFirst, isOlderCopy, LIVE_LIST_CAP, mergeCalls } from "./liveCalls";
 import { useFreshIds } from "./useFreshIds";
 
 /** Where the pause toggle is remembered; a reader who turned it off meant it. */
@@ -37,8 +37,11 @@ const EMPTY_CALLS: Call[] = [];
 export type LiveStatus = "live" | "reconnecting" | "paused";
 
 export interface LiveCallsOptions {
-  /** The page the paginated query returned — the list live rows are folded into. */
-  base: Call[];
+  /**
+   * The page the paginated query returned — the list live rows are folded into. Undefined
+   * while there is none (loading, or failed), which is not the same as an empty one.
+   */
+  base: Call[] | undefined;
   /**
    * The rows of the pages after the first, loaded as the reader scrolls towards the end.
    * They belong *below* everything the list holds: appended, deduplicated by id, and never
@@ -112,7 +115,7 @@ export function useLiveCalls({
   const feed = useLiveFeed(params, enabled, questionKey);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [items, setItems] = useState<Call[]>(base);
+  const [items, setItems] = useState<Call[]>(base ?? EMPTY_CALLS);
   const [newCount, setNewCount] = useState(0);
   // Arrivals keep an amber key-up edge for a few seconds each (`useFreshIds`).
   const { freshIds, mark: markFresh, clear: clearFresh } = useFreshIds();
@@ -121,7 +124,7 @@ export function useLiveCalls({
   // The list is kept in a ref as well as in state so an arrival can be merged
   // outside the state updater: the updater has to stay pure, and merging is where
   // the decision to anchor the scroll or bump the counter is made.
-  const itemsRef = useRef<Call[]>(base);
+  const itemsRef = useRef<Call[]>(base ?? EMPTY_CALLS);
   const selectedRef = useRef<number | null>(selectedId);
   selectedRef.current = selectedId;
   /** The scroll position to restore once the browser has laid the new rows out. */
@@ -129,6 +132,13 @@ export function useLiveCalls({
 
   const paramsKey = useMemo(() => questionKey ?? JSON.stringify(params), [questionKey, params]);
   const paramsKeyRef = useRef(paramsKey);
+
+  /**
+   * A first page is owed, and *replaces* the list when it lands (`takeBase`). True from the
+   * start on a page that opens with none: folded in like a refetch under a live call that
+   * beat it, every row of it sorted below the list's end and was dropped.
+   */
+  const awaitingBaseRef = useRef(base === undefined);
 
   const setList = useCallback((next: Call[]) => {
     itemsRef.current = next;
@@ -145,12 +155,14 @@ export function useLiveCalls({
    * down, which is what "bump the list" means when you are already at the top.
    */
   /**
-   * Live arrivals since the filter last changed, kept until the new filter's first page
-   * has landed. The socket for the new filter opens at once, but the list is still the old
-   * answer until the query returns; replacing it with that page used to throw away
+   * Live arrivals since the page opened or the filter last changed, kept until the first
+   * page has landed. The socket opens at once, but the list is empty, or still the old
+   * answer, until the query returns; replacing it with that page used to throw away
    * everything that had arrived in between — the newest calls, the ones a live view is for.
    */
-  const pendingRef = useRef<Call[] | null>(null);
+  const pendingRef = useRef<Call[] | null>(base === undefined ? [] : null);
+  /** Copies demoted in that time: the page on its way may have been read before they were. */
+  const demotedRef = useRef<Set<number>>(new Set());
 
   const applyArrivals = useCallback(
     (arrivals: Call[]) => {
@@ -189,6 +201,7 @@ export function useLiveCalls({
   const applySuperseded = useCallback(
     (ids: number[]) => {
       if (ids.length === 0) return;
+      if (awaitingBaseRef.current) for (const id of ids) demotedRef.current.add(id);
       const known = new Set(ids.filter((id) => itemsRef.current.some((call) => call.id === id)));
       if (known.size === 0) return;
       const playing = selectedRef.current;
@@ -215,12 +228,16 @@ export function useLiveCalls({
   // rows sitting under the new filter. So: note that a fresh base is owed, keep showing
   // what is there until it lands, and *replace* the list with the first base that
   // differs from the one shown — a cache hit hands it over in the same render.
-  const baseRef = useRef<Call[]>(base);
-  const awaitingBaseRef = useRef(false);
+  const baseRef = useRef<Call[] | undefined>(base);
   /** The new base, with whatever arrived live while it was being fetched folded over it. */
   const takeBase = useCallback(
-    (next: Call[]) => {
-      const pending = pendingRef.current;
+    (page: Call[]) => {
+      const demoted = demotedRef.current;
+      demotedRef.current = new Set();
+      // The one in the player stays, dimmed, as it does in `applySuperseded`.
+      const kept = (call: Call) => !demoted.has(call.id) || call.id === selectedRef.current;
+      const next = demoted.size === 0 ? page : page.filter(kept);
+      const pending = pendingRef.current?.filter(kept) ?? null;
       pendingRef.current = null;
       if (pending === null || pending.length === 0) {
         setList(next);
@@ -240,22 +257,40 @@ export function useLiveCalls({
       clearFresh();
       setSupersededIds(EMPTY_IDS);
       pendingRef.current = [];
-      if (baseChanged) {
+      demotedRef.current = new Set();
+      if (base !== undefined && baseChanged) {
         awaitingBaseRef.current = false;
         takeBase(base);
       } else {
         awaitingBaseRef.current = true;
+        // No old page to keep showing, so what is here is the old filter's live calls.
+        if (base === undefined) setList(EMPTY_CALLS);
       }
       return;
     }
     if (!baseChanged) return;
+    if (base === undefined) {
+      // The page that stood in was withdrawn: the new one failed. Still owed, by a retry.
+      awaitingBaseRef.current = true;
+      pendingRef.current ??= [];
+      setList(
+        mergeCalls(
+          EMPTY_CALLS,
+          [...pendingRef.current].sort((a, b) => compareNewestFirst(b, a)),
+          {
+            cap: LIVE_LIST_CAP,
+          },
+        ).items,
+      );
+      return;
+    }
     if (awaitingBaseRef.current || itemsRef.current.length === 0) {
       awaitingBaseRef.current = false;
       takeBase(base);
       return;
     }
     applyArrivals(base);
-  }, [base, paramsKey, applyArrivals, takeBase, clearFresh]);
+  }, [base, paramsKey, applyArrivals, takeBase, setList, clearFresh]);
 
   // The next page of a scroll landed (or a refetch brought fresher copies of one). Its
   // rows go on the end; a row already held — an arrival that shifted across the page
@@ -317,7 +352,10 @@ export function useLiveCalls({
       if (call !== null) arrivals.push(call);
     }
     // Held for the new filter's first page as well, which is about to replace the list.
-    if (awaitingBaseRef.current && pendingRef.current !== null) pendingRef.current.push(...arrivals);
+    // The newest of them, and no more than the list could take: a page that never loads
+    // must not collect calls all day.
+    if (awaitingBaseRef.current && pendingRef.current !== null)
+      pendingRef.current = [...pendingRef.current, ...arrivals].slice(-LIVE_LIST_CAP);
     applyArrivals(arrivals);
     // After the arrivals: the winner of a swap comes through as its own `call.new`, and
     // the loser has to go whether or not that has landed yet.

@@ -120,6 +120,71 @@ def test_time_of_day_and_dow_filters_use_the_local_clock(client, archive) -> Non
     assert client.get("/api/calls", params={"dow": 9}).status_code == 422
 
 
+def _set_local(session, call_id: int, local: str) -> None:  # noqa: ANN001
+    """Move a call to a local wall-clock time (``started_at`` is not what these filters read)."""
+    from datetime import datetime
+
+    from app.models import Call
+
+    session.get(Call, call_id).started_local = datetime.fromisoformat(local)
+    session.commit()
+
+
+def _matching(client, **params) -> set[int]:  # noqa: ANN001, ANN003
+    return {c["id"] for c in client.get("/api/calls", params=params).json()["items"]}
+
+
+def test_a_window_ending_at_2359_reaches_midnight(client, archive, session) -> None:
+    """There is no 24:00 to ask for, so 23:59 is the end of the day, its last minute included."""
+    _set_local(session, archive.call_ids[0], "2026-08-28T23:59:30")
+    assert archive.call_ids[0] in _matching(client, time_from="20:00", time_to="23:59")
+    assert archive.call_ids[0] in _matching(client, time_to="23:59")
+
+
+def test_the_day_of_an_overnight_window_is_the_day_it_starts(client, archive, session) -> None:
+    """Friday 22:00 to 02:00 is one night: Friday evening and the small hours of Saturday."""
+    friday_small_hours, friday_late, saturday_small_hours, saturday_late = archive.call_ids[:4]
+    _set_local(session, friday_small_hours, "2026-08-28T01:00:00")
+    _set_local(session, friday_late, "2026-08-28T23:00:00")
+    _set_local(session, saturday_small_hours, "2026-08-29T01:00:00")
+    _set_local(session, saturday_late, "2026-08-29T23:00:00")
+    night = {"time_from": "22:00", "time_to": "02:00"}
+    mine = set(archive.call_ids[:4])
+    assert _matching(client, **night) & mine == mine
+    assert _matching(client, **night, dow=5) & mine == {friday_late, saturday_small_hours}
+    # A window inside one day, and a day on its own, still mean the calendar day.
+    assert _matching(client, dow=5) & mine == {friday_small_hours, friday_late}
+    assert _matching(client, time_from="00:30", time_to="02:00", dow=5) & mine == {friday_small_hours}
+
+
+def test_the_day_facet_counts_an_overnight_window_by_its_evening(client, archive, session) -> None:
+    """Clicking a day reproduces its count, so facet and filter must mean the same day."""
+    friday_late, saturday_small_hours = archive.call_ids[:2]
+    for call_id in archive.call_ids[2:]:
+        _set_local(session, call_id, "2026-08-27T12:00:00")
+    _set_local(session, friday_late, "2026-08-28T23:00:00")
+    _set_local(session, saturday_small_hours, "2026-08-29T01:00:00")
+
+    def days(**params) -> dict[str, int]:  # noqa: ANN003
+        body = client.get("/api/calls/facets", params={"dimensions": "dow", **params}).json()
+        return {bucket["key"]: bucket["count"] for bucket in body["dow"]}
+
+    assert days(time_from="22:00", time_to="02:00") == {"5": 2}
+    assert days(time_from="00:30", time_to="23:30") == {"4": len(archive.call_ids) - 2, "5": 1, "6": 1}
+
+
+@pytest.mark.parametrize("call_id", [2**63, -(2**63) - 1])
+def test_a_cursor_with_an_impossible_id_is_a_bad_cursor(client, archive, call_id) -> None:
+    from datetime import UTC, datetime
+
+    from app.api.filters import encode_cursor
+
+    cursor = encode_cursor(datetime(2026, 8, 29, tzinfo=UTC), call_id)
+    response = client.get("/api/calls", params={"cursor": cursor})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "cursor: not a cursor from this API"
+
+
 def test_date_filters_accept_a_bare_local_date(client, archive) -> None:
     """`date_to=<a date>` means through the end of that local day, not its midnight."""
     day = client.get("/api/calls", params={"sort": "started_at"}).json()["items"][0]["started_local"][:10]

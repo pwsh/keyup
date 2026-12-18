@@ -98,6 +98,15 @@ class ParseError(ValueError):
     """A file this ingest cannot make a call out of."""
 
 
+class ProbeUnavailable(RuntimeError):
+    """The audio could not be *examined* — a fault here, not a verdict on the file.
+
+    ffprobe timed out, could not be started, was killed or ran out of memory.  Kept apart
+    from :class:`ParseError` because the push path answers the two differently: a recorder
+    deletes a recording it is told is bad, and re-sends one it is told we failed on.
+    """
+
+
 # ``YYYYMMDD_HHMMSS_<System>_<Site>_<Name>__TO_<rest>``.  ``<rest>`` is everything after
 # the double underscore: the TO value, then optionally ``_FROM_<radio>``, then optionally
 # sdrtrunk's ``_V<n>`` collision suffix.
@@ -623,25 +632,35 @@ def sha256_file(path: str | Path, *, chunk: int = 1 << 20) -> str:
 _MUTAGEN_READERS = {".mp3": MP3, ".m4a": MP4, ".mp4": MP4, ".wav": WAVE}
 
 
+#: ffprobe's words for "this host could not", as against "this is not audio".
+_PROBE_FAULT_RE = re.compile(
+    r"Cannot allocate memory|Input/output error|Too many open files|Permission denied"
+    r"|Resource temporarily unavailable|error while loading shared libraries"
+)
+
+
 def _ffprobe_duration(path: Path) -> float | None:
     """Ask ffmpeg how long the file is — the fallback when mutagen will not read it.
 
     trunk-recorder's M4A comes out of whatever AAC encoder the host had, and a WAV whose
     writer was killed mid-call has a length field that lies; ffprobe decodes rather than
-    trusting a header, so it answers where mutagen gives up.  Returns None when ffprobe is
-    not installed or cannot make sense of the file either.
+    trusting a header, so it answers where mutagen gives up.  Returns None when ffprobe
+    cannot make sense of the file either, and raises :class:`ProbeUnavailable` when it
+    never got to look at it.
     """
     binary = shutil.which("ffprobe")
     if binary is None:
-        return None
+        raise ProbeUnavailable("ffprobe is not installed")
     try:
         out = subprocess.run(  # noqa: S603 - fixed argv, the path is the only variable
             [binary, "-v", "error", "-show_entries", "format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
             capture_output=True, text=True, timeout=30, check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ProbeUnavailable(f"ffprobe did not run: {type(exc).__name__}") from exc
+    if out.returncode < 0 or (out.returncode and _PROBE_FAULT_RE.search(out.stderr or "")):
+        raise ProbeUnavailable(f"ffprobe failed (exit {out.returncode}): {(out.stderr or '')[-200:]}")
     try:
         duration = float(out.stdout.strip())
     except ValueError:
@@ -658,6 +677,9 @@ def probe_audio(path: str | Path) -> AudioProbe:
     """
     path = Path(path)
     stat = path.stat()
+    # First, because it reads every byte: a disk that cannot give the file back raises its
+    # own OSError here, instead of reading as audio neither mutagen nor ffprobe understood.
+    digest = sha256_file(path)
     reader = _MUTAGEN_READERS.get(path.suffix.lower())
     duration: float | None = None
     bitrate = sample_rate = channels = None
@@ -683,7 +705,7 @@ def probe_audio(path: str | Path) -> AudioProbe:
         sample_rate=sample_rate,
         channels=channels,
         size=stat.st_size,
-        sha256=sha256_file(path),
+        sha256=digest,
         mtime=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
     )
 

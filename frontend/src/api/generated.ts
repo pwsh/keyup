@@ -53,7 +53,7 @@ export interface paths {
     };
     /**
      * The current session
-     * @description Answers 200 for anonymous callers too, with `user: null` — the SPA uses it to decide whether to show the editing controls. `auth_required_read` reports whether reading this deployment needs an account at all, and `radio_visibility` what this caller is shown of the radios (the radio pages are hidden unless it is `public`).
+     * @description Answers 200 for anonymous callers too, with `user: null` — the SPA uses it to decide whether to show the editing controls. `auth_required_read` reports whether reading this deployment needs an account at all, and `radio_visibility` what this caller is shown of the radios (the radio pages are hidden unless it is `public`), and `default_listen_categories` the talkgroup categories Live and Calls open on. `tz` is the deployment's time zone.
      */
     get: operations["me_api_auth_me_get"];
     put?: never;
@@ -116,6 +116,26 @@ export interface paths {
      * @description Uncapped and streamed: the response starts before the query has finished and costs a constant amount of memory, so exporting the whole archive is fine. `format=csv` (default) returns the stable column set documented in `app/exports.py`; `ndjson` is one object per line. Pass `ids` to export a hand-picked selection instead of everything the filters match.
      */
     get: operations["export_calls_api_calls_export_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/calls/transcript": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * A readable transcript of the filtered calls
+     * @description Every matching call as one line — local time, talkgroup, radio, duration and what was said — oldest first whatever `sort` says, all talkgroups interleaved. A call with no text still gets its line with the reason (`encrypted`, `no speech`, `not transcribed yet`, …). `format=txt` (default) is a plain-text download; `format=html` is a printable page whose lines link to each call. Same visibility and row cap as `/calls/export`; takes the same filters, `ids` included.
+     */
+    get: operations["call_transcript_api_calls_transcript_get"];
     put?: never;
     post?: never;
     delete?: never;
@@ -359,7 +379,7 @@ export interface paths {
     };
     /**
      * Ranked full-text search
-     * @description Accepts every `GET /calls` filter plus `q`, and returns hits ordered by `ts_rank_cd` with a `<mark>`-highlighted excerpt. websearch syntax works: `"engine 1" fire -test`. Without `q` this degrades to a plain filtered list in time order, so the Search page can show something before the reader types. `fuzzy=true` also matches spelling variants of the words in `q`; `fallback=true` does that only when the exact query matched nothing. Either way `fuzzy` in the response lists the variants that were used.
+     * @description Accepts every `GET /calls` filter plus `q`, and returns hits ordered by `ts_rank_cd` with a `<mark>`-highlighted excerpt, or by time with `order=newest` / `oldest`. websearch syntax works: `"engine 1" fire -test`. Without `q` this degrades to a plain filtered list in time order, so the Search page can show something before the reader types. `fuzzy=true` also matches spelling variants of the words in `q`; `fallback=true` does that only when the exact query matched nothing. Either way `fuzzy` in the response lists the variants that were used.
      */
     get: operations["search_api_search_get"];
     put?: never;
@@ -718,6 +738,8 @@ export interface paths {
     /**
      * Edit a system
      * @description Only the keys present are written. `name` and `description` are the two fields that are ours to choose; `wacn`, `system_id`, `nac` and `protocol` are what the control channel announced about itself and are filled from what the recorder heard. `systems.name` is unique across the archive, so a clash is a 409 naming the system that already has it.
+     *
+     *     The export destinations (`bcfy_api_key`, `bcfy_system_id`, `openmhz_short_name`, `openmhz_api_key`) are a system's own Broadcastify Calls account and OpenMHz system (docs/EXPORTERS.md, "Per-system destinations") and need an admin. The two keys are write-only: an empty string keeps the stored key, `null` clears it, and the response says only whether one is set.
      */
     patch: operations["patch_system_api_systems__system_id__patch"];
     trace?: never;
@@ -1799,7 +1821,7 @@ export interface paths {
     };
     /**
      * Delivery log
-     * @description Every alert delivery attempt, newest first, with the error when one failed.
+     * @description Every alert delivery, newest first, with the error of the last try when one failed.
      */
     get: operations["list_notifications_api_notifications_get"];
     put?: never;
@@ -2182,7 +2204,7 @@ export interface paths {
     put?: never;
     /**
      * Requeue failed transcription jobs (admin)
-     * @description Moves `failed` jobs back to `queued` and resets their attempt counter, so a backend that was down can be retried without touching the database. Pass `job_ids` for a subset. Requeues every failed job whatever parked it — the manual override over the automatic pass, which only ever moves the jobs an STT outage parked (§5.2).
+     * @description Moves `failed` jobs back to `queued` and resets their attempt counter, so a backend that was down can be retried without touching the database. Pass `job_ids` for a subset; without them every failed job is requeued, 1,000 per transaction. Requeues every failed job whatever parked it — the manual override over the automatic pass, which only ever moves the jobs an STT outage parked (§5.2).
      */
     post: operations["requeue_jobs_api_admin_jobs_requeue_post"];
     delete?: never;
@@ -2737,7 +2759,7 @@ export interface paths {
     put?: never;
     /**
      * Retry one webhook delivery (admin)
-     * @description Put a parked (or still-pending) delivery back at the front of the queue with its attempt count reset — a retry an operator asked for is a fresh start, not the sixth of five. The body that goes out is the one frozen when the event happened, not a re-read of the call as it is now. A delivery that already succeeded is a 409: sending it twice is the receiver's problem, not a repair.
+     * @description Put a parked (or still-pending) delivery back at the front of the queue with its attempt count reset, however old the event is. One past the give-up age gets one try. The body that goes out is the one frozen when the event happened, not a re-read of the call as it is now. A delivery that already succeeded is a 409: sending it twice is the receiver's problem, not a repair.
      */
     post: operations["retry_webhook_delivery_api_admin_webhooks_deliveries__delivery_id__retry_post"];
     delete?: never;
@@ -3631,11 +3653,11 @@ export interface paths {
      *
      *     `disk` is the audio root's filesystem with its alert level (`ok`/`warn`/`critical`, from the `disk_*` settings) and a days-to-full estimate fitted over the worker's last 24 h of five-minute samples; `disk_volumes` lists every filesystem the worker watches.
      *
-     *     `health` lists the health conditions the worker holds raised right now (a hot recorder silent, no new calls, transcription stalled, the database backup overdue); empty when all is well.
+     *     `health` lists the health conditions the worker holds raised right now (a hot recorder silent, no new calls, transcription stalled, the database backup overdue, transcriptions, audio passes, webhook deliveries or exports failing); empty when all is well.
      *
      *     `counts.calls` is an estimate (`pg_class.reltuples`, within a couple of percent) refreshed at most once a minute, and `ingest` is a cached measurement that says how old it is in `as_of`/`cached_s`. Everything else is current. For a liveness probe use `/api/healthz`, which is one `SELECT 1`.
      *
-     *     **Guests** (no session, no token) get the same shape with the operator-only fields blanked: `version` and `audio_root` are empty, `uptime_s` is 0, `database.detail` and `ingest` are null, each disk's `path` is a neutral label (`audio storage`, `storage 2`, …) and a `backup_stale` condition carries no `message`.
+     *     **Guests** (no session, no token) get the same shape with the operator-only fields blanked: `version` and `audio_root` are empty, `uptime_s` is 0, `database.detail` and `ingest` are null, each disk's `path` is a neutral label (`audio storage`, `storage 2`, …) a `backup_stale` condition carries no `message`, and a `*_failed` condition neither `message` nor `value`.
      */
     get: operations["status_api_status_get"];
     put?: never;
@@ -7091,6 +7113,12 @@ export interface components {
        */
       late_24h?: number;
       /**
+       * Uncertain 24H
+       * @description Rows from the last 24 hours whose upload was sent but never answered, and which the service could not be asked about. They may or may not be published, and are not sent again. No health alert counts them
+       * @default 0
+       */
+      uncertain_24h?: number;
+      /**
        * Responses 24H
        * @description The last 24 hours of stored responses, counted by class: `0 OK`, `1 SKIPPED`, `1 REJECTED-CALL-SKEW-TOO-LONG`, `100 NO-API-KEY-SPECIFIED`, else the code and the first word. The per-call tail (the upload id, the skew in seconds) is stripped so the histogram has one entry per kind of answer
        */
@@ -7803,14 +7831,22 @@ export interface components {
        * Check
        * @enum {string}
        */
-      check: "recorder_silent" | "ingest_lag" | "stt_backlog" | "backup_stale";
+      check:
+        | "recorder_silent"
+        | "ingest_lag"
+        | "stt_backlog"
+        | "backup_stale"
+        | "stt_failed"
+        | "audio_failed"
+        | "webhook_failed"
+        | "export_failed";
       /** Raised At */
       raised_at?: string | null;
       /** Checked At */
       checked_at?: string | null;
       /**
        * Value
-       * @description The last measurement, in minutes (hours for backups)
+       * @description The last measurement: minutes, hours for backups, a count for `*_failed`
        */
       value?: number | null;
       /** Message */
@@ -8487,6 +8523,17 @@ export interface components {
        * @description The deployment's `guest_radio_visibility`: what a guest is shown, whoever asks
        */
       guest_radio_visibility?: ("public" | "on_air_only" | "hidden") | null;
+      /**
+       * Default Listen Categories
+       * @description The deployment's `default_listen_categories`: the talkgroup categories Live and Calls show when the URL names none (`category=all` shows every one). Empty means no default filter. The same for every caller, guests included
+       */
+      default_listen_categories?: string[];
+      /**
+       * Tz
+       * @description The deployment's `TZ` (an IANA name): the clock `started_local`, bare dates and the time-of-day filters are on, and the one the web app shows times in
+       * @default UTC
+       */
+      tz?: string;
     };
     /**
      * MessageMixEntry
@@ -11375,7 +11422,7 @@ export interface components {
       items: components["schemas"]["SearchHit"][];
       /**
        * Total
-       * @description Calls matching `q` and the filters, ignoring pagination
+       * @description Calls matching `q` and the filters, ignoring pagination. On every page, a cursor page included (`GET /calls` leaves it null there)
        */
       total: number;
       /**
@@ -11388,6 +11435,11 @@ export interface components {
       page: number;
       /** Page Size */
       page_size: number;
+      /**
+       * Next Cursor
+       * @description With `order=newest` or `oldest`, pass it as `cursor` to continue exactly where this page ended. Null on the last page, and always under `order=best`: page that by `page`
+       */
+      next_cursor?: string | null;
       facets?: components["schemas"]["FacetsOut"] | null;
       /** @description Present only when spelling variants were looked up: with `fuzzy=true`, or when `fallback=true` found nothing exact. Absent on every exact search. */
       fuzzy?: components["schemas"]["FuzzyOut"] | null;
@@ -13354,7 +13406,7 @@ export interface components {
       default_audio_profile_name?: string | null;
       /**
        * Bcfy System Id
-       * @description Broadcastify's numeric Calls system id for this system's **own** account. Null: the global account.
+       * @description Broadcastify's numeric Calls system id for this system's **own** account (docs/EXPORTERS.md, "Per-system destinations"). Null: the global account.
        */
       bcfy_system_id?: string | null;
       /**
@@ -13656,7 +13708,7 @@ export interface components {
       export_openmhz?: boolean;
       /**
        * Bcfy Slot
-       * @description The Broadcastify Calls frequency-slot id this channel is filed under when its system is conventional (sent as `tg` in place of the channel number).
+       * @description The Broadcastify Calls **frequency-slot id** this channel is filed under when its system is conventional (sent as `tg` in place of the channel number). Read only for a conventional system with a Calls account of its own; a conventional channel without one is not uploaded (`no_bcfy_slot`).
        */
       bcfy_slot?: string | null;
       /**
@@ -13833,10 +13885,7 @@ export interface components {
        * @default true
        */
       export_openmhz?: boolean;
-      /**
-       * Bcfy Slot
-       * @description The Broadcastify Calls frequency-slot id this channel is filed under when its system is conventional (sent as `tg` in place of the channel number).
-       */
+      /** Bcfy Slot */
       bcfy_slot?: string | null;
       /** Audio Profile Id */
       audio_profile_id?: number | null;
@@ -13945,7 +13994,7 @@ export interface components {
       export_openmhz?: boolean;
       /**
        * Bcfy Slot
-       * @description The Broadcastify Calls frequency-slot id this channel is filed under when its system is conventional (sent as `tg` in place of the channel number).
+       * @description The Broadcastify Calls **frequency-slot id** this channel is filed under when its system is conventional (sent as `tg` in place of the channel number). Read only for a conventional system with a Calls account of its own; a conventional channel without one is not uploaded (`no_bcfy_slot`).
        */
       bcfy_slot?: string | null;
       /**
@@ -14012,7 +14061,7 @@ export interface components {
       export_openmhz?: boolean | null;
       /**
        * Bcfy Slot
-       * @description The Broadcastify Calls frequency-slot id this channel is filed under when its system is conventional (sent as `tg` in place of the channel number).
+       * @description Broadcastify Calls frequency-slot id; null clears it
        */
       bcfy_slot?: string | null;
       /**
@@ -15458,7 +15507,7 @@ export interface components {
       subject_id?: number | null;
       /**
        * Status
-       * @description `pending` is due or backing off, `delivered` got a 2xx, `failed` is parked after the attempt limit and is never retried automatically again.
+       * @description `pending` is due or waiting for the receiver, `delivered` got a 2xx, `failed` is parked (refused, or past the give-up age) and is never retried automatically.
        * @enum {string}
        */
       status: "pending" | "delivered" | "failed";
@@ -15522,10 +15571,11 @@ export interface components {
        */
       known_events?: string[];
       /**
-       * Max Attempts
-       * @default 5
+       * Max Age Hours
+       * @description How old an undelivered event may get before it is parked as `failed`
+       * @default 24
        */
-      max_attempts?: number;
+      max_age_hours?: number;
       /**
        * Counts
        * @description Queue tallies by status
@@ -15647,9 +15697,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -15749,6 +15799,8 @@ export interface operations {
       query?: {
         /** @description Values per dimension */
         limit?: number;
+        /** @description Comma-separated dimensions to compute — any of `total`, `talkgroup`, `radio`, `agency`, `category`, `hour`, `dow`, `transcript_status`, `quality`, `tag`. Default: all of them. The others come back empty (`total` 0), and `incomplete` speaks only for the ones asked for. */
+        dimensions?: string | null;
         /** @description Full-text search over the transcript, notes and the recorded talkgroup alias, using PostgreSQL websearch syntax: `"quoted phrase"`, `or`, `-negated`. */
         q?: string | null;
         /** @description Also match spelling variants of the words in `q` that the archive's transcripts contain (speech-to-text writes `Milrose` for Melrose). Each word of four or more letters, without digits and not negated, is widened to at most 8 vocabulary words within one edit (two for words over five letters). Default false: without it `q` matches exactly as it always has. No effect without `q`. */
@@ -15761,9 +15813,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -15867,9 +15919,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -15958,6 +16010,114 @@ export interface operations {
       };
     };
   };
+  call_transcript_api_calls_transcript_get: {
+    parameters: {
+      query?: {
+        /** @description Output format */
+        format?: "txt" | "html";
+        /** @description Full-text search over the transcript, notes and the recorded talkgroup alias, using PostgreSQL websearch syntax: `"quoted phrase"`, `or`, `-negated`. */
+        q?: string | null;
+        /** @description Also match spelling variants of the words in `q` that the archive's transcripts contain (speech-to-text writes `Milrose` for Melrose). Each word of four or more letters, without digits and not negated, is widened to at most 8 vocabulary words within one edit (two for words over five letters). Default false: without it `q` matches exactly as it always has. No effect without `q`. */
+        fuzzy?: boolean;
+        /** @description Explicit `calls.id` values; repeat for OR. Narrows whatever the other filters already match, so it means "these, out of those". At most 1000 per request (422 over) — past that, describe the set with filters instead. */
+        ids?: number[] | null;
+        /** @description Inclusive start. A date (local day) or an ISO timestamp; naive = local time (TZ). */
+        date_from?: string | null;
+        /** @description Inclusive end. A bare date means the end of that local day. */
+        date_to?: string | null;
+        /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
+        time_from?: string | null;
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
+        time_to?: string | null;
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
+        dow?: number[] | null;
+        /** @description System id or name; repeat for OR */
+        system?: string[] | null;
+        /** @description Site id or name; repeat for OR */
+        site?: string[] | null;
+        /** @description Talkgroup, as the **on-air `tgid`** — not this archive's `talkgroups.id`. Matches `calls.talkgroup_ids`, so patched traffic carrying the talkgroup is included. Add `system` to disambiguate a tgid two systems both use. */
+        talkgroup?: number[] | null;
+        /** @description Radio, as `radios.id` or the on-air `radio_id` */
+        radio?: number[] | null;
+        /** @description Apparatus id on the radio (`radios.unit_id`) */
+        unit?: string[] | null;
+        /** @description Agency code, short name or name; matched through `talkgroups.agency_code` */
+        agency?: string[] | null;
+        /** @description Talkgroup category (law/fire/ems/pw/transit/interop/…) */
+        category?: string[] | null;
+        /** @description `group`, `patch` or `individual` */
+        call_type?: string[] | null;
+        /** @description `group` for traffic on a talkgroup (the default for everything the archive held before private calls were recordable) or `unit` for a P25 unit-to-unit **private call** — one radio to one radio, on no talkgroup. Repeat for OR. Not the same axis as `call_type`, which says how the channel was granted. */
+        kind?: string[] | null;
+        /** @description Only emergency calls (true) or only non-emergency (false). The flag comes from a trunk-recorder sidecar or a push; an sdrtrunk file cannot carry one, so those calls match neither value. */
+        emergency?: boolean | null;
+        /** @description Only encrypted calls (true) or only clear (false). An encrypted call is kept for its metadata and has no audio (§1.7). */
+        encrypted?: boolean | null;
+        /** @description Only calls the audio-processing pass found a sustained tone in (true), or only those it did not (false). A call that has not been processed yet reads false (§5.5). */
+        tone_detected?: boolean | null;
+        /** @description Only pages (true) — a two-tone or alert pattern in the first seconds of the call. Not the same as `emergency`, which is the flag the radio asserted. */
+        alert?: boolean | null;
+        /** @description Only calls in which the tone plan recognised a page (true) — a department's two-tone pair, a warble or a long tone (docs/TONE_PAGES.md) — or only those with none (false). A pair no entry names does not count. */
+        paged?: boolean | null;
+        /** @description Only calls where one of these tone-plan entries (`/api/tone-plan` ids) was paged; repeat for OR */
+        paged_entry?: number[] | null;
+        /** @description Only calls whose recording is on hand (true → `audio_state='present'`) or only the metadata-only rows (false → archived or purged, which is how an encrypted call is kept). Omit for both (§1.7, §5.3). */
+        has_audio?: boolean | null;
+        /** @description `analog`, `digital` or `digital tdma`; repeat for OR */
+        audio_type?: string[] | null;
+        /** @description Minimum duration in seconds */
+        min_duration?: number | null;
+        /** @description Maximum duration in seconds */
+        max_duration?: number | null;
+        /** @description pending/queued/running/done/skipped/failed/empty */
+        transcript_status?: string[] | null;
+        /** @description good/suspect/noise */
+        quality?: string[] | null;
+        /** @description How the call reached the archive: `live` (recorded as it happened), `backlog` or `bulk` (pushed by an archive migration long afterwards). Repeat for OR. Reads `calls.ingest_priority`, the admission class the push path recorded; `urgent` reads back as `live` and a bare integer is judged against the same band edges the transcription queue uses. Calls the file watcher picked up off disk carry no class and match none of the three. */
+        priority?: string[] | null;
+        /** @description User tag; repeat for OR */
+        tag?: string[] | null;
+        /** @description Only starred (true) or only unstarred (false) */
+        starred?: boolean | null;
+        /** @description Patch, as `patches.id` or the on-air patch number */
+        patch?: number[] | null;
+        /** @description Conversation id */
+        conversation?: number[] | null;
+        /** @description Include calls the dedupe marked as duplicates of another (default false) */
+        include_duplicates?: boolean;
+        /** @description Let `agency` also match talkgroups flagged `shared` — the county dispatch and interop channels no single department owns. Default false, because a shared channel is not that agency's traffic and counting it as such would silently change what every existing `?agency=` query means. Has no effect without `agency`. */
+        include_shared?: boolean;
+        /** @description Sort key, `-` prefixed for descending. One of: duration, duration_s, id, ingested_at, quality, radio, recorded_at, started_at, started_local, talkgroup, transcript_status. Default `-started_at`. */
+        sort?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": unknown;
+          "text/plain": unknown;
+          "text/html": unknown;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
   playlist_api_calls_playlist_m3u_get: {
     parameters: {
       query?: {
@@ -15975,9 +16135,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -16497,9 +16657,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -16667,6 +16827,8 @@ export interface operations {
         facets?: boolean;
         /** @description When the exact `q` matches nothing, run it again with `fuzzy=true` and set `fuzzy.automatic`. A query with any exact match is returned exactly. Default false. */
         fallback?: boolean;
+        /** @description `best` (the default) ranks by `ts_rank_cd`; `newest` and `oldest` order the same hits by `started_at`, ties by id, and answer a `next_cursor` to page with. They override `sort`, which a ranked search ignores. A page in time order that takes over 12 s (a very common word whose calls are all at the far end) is a 422. */
+        order?: "best" | "newest" | "oldest";
         /** @description Full-text search over the transcript, notes and the recorded talkgroup alias, using PostgreSQL websearch syntax: `"quoted phrase"`, `or`, `-negated`. */
         q?: string | null;
         /** @description Also match spelling variants of the words in `q` that the archive's transcripts contain (speech-to-text writes `Milrose` for Melrose). Each word of four or more letters, without digits and not negated, is widened to at most 8 vocabulary words within one edit (two for words over five letters). Default false: without it `q` matches exactly as it always has. No effect without `q`. */
@@ -16679,9 +16841,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -18667,9 +18829,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -19159,9 +19321,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -19264,9 +19426,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -19371,9 +19533,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -19543,9 +19705,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;
@@ -20440,9 +20602,9 @@ export interface operations {
         date_to?: string | null;
         /** @description Start time of day (HH:MM) on the local clock; wraps midnight when after time_to */
         time_from?: string | null;
-        /** @description End time of day (HH:MM) on the local clock */
+        /** @description End time of day (HH:MM) on the local clock; 23:59 runs to midnight */
         time_to?: string | null;
-        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR */
+        /** @description Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window that wraps midnight it is the day the window starts: `dow=5` with 22:00 to 02:00 is Friday night, the first hours of Saturday included. */
         dow?: number[] | null;
         /** @description System id or name; repeat for OR */
         system?: string[] | null;

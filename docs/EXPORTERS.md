@@ -1093,9 +1093,23 @@ An ambiguous row stays `pending` with `last_error` starting `ambiguous:` and is 
 first asks the public read API — `GET /{shortName}/calls/newer?time=<start ms − 1>&filter-type=talkgroup&filter-code=<tg>`
 (`calls.js`: `time > start`, oldest first) — and matches on talkgroup and start second:
 found, the row becomes `uploaded` with their `_id` as `remote_id` and nothing is posted;
-not found, it is posted; the lookup failing counts as an attempt and posts nothing. A client
-with no lookup parks an ambiguous row as `skipped`, `uncertain: …`, which only an
-operator's retry puts back in the queue.
+not found, it is posted (or `failed`, when that was the last attempt allowed). A lookup that
+goes unanswered posts nothing and does not count as an attempt; it is tried 4 times over about
+15 minutes (`ledger.LOOKUP_TRIES`).
+
+**When nobody can say**, the row ends as `skipped` with `skip_reason` starting `uncertain:`, and
+a warning `export.uncertain` activity row names the call. It is not `failed`, because the call
+may well be published. It is never posted again by itself, and neither is another copy of the
+same transmission. An operator's retry runs the lookups again first. The service's card on
+Admin → Exports counts them as **Uncertain (24 h)** (`uncertain_24h` on `GET /api/admin/exports`);
+no health alert does, because there is nothing to fix on this side.
+
+**Expect `uncertain` on OpenMHz.** The read API sits behind a Cloudflare browser check: an
+automated GET gets `403` with `cf-mitigated: challenge` (checked 2026-12-18 with one anonymous
+request under a generic client name). Uploads are not affected.
+Keyup does not try to pass as a browser. An uncertain call can be checked by hand on
+openmhz.com. Rows that an earlier version left `failed` with `ambiguous: openmhz lookup answered
+HTTP 403` are the same case and are left as they are.
 
 `freq` is MHz for Broadcastify and Hz for OpenMHz. This is the easiest field to cross-wire.
 

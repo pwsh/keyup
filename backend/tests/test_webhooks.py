@@ -355,7 +355,8 @@ def test_a_5xx_backs_off_and_retries(session, session_factory) -> None:  # noqa:
     row = session.scalars(select(WebhookDelivery)).one()
     assert (row.status, row.attempts, row.response_status) == ("pending", 1, 503)
     assert "503" in row.last_error
-    # Backed off, so the very next tick does not hammer a server that is already down.
+    # Backed off, so the very next tick does not hammer a server that is already down, not
+    # even from a worker that has just started.
     assert row.next_at > datetime.now(UTC)
     assert _worker(session_factory).tick() == {"delivered": 0, "failed": 0}
 
@@ -401,33 +402,258 @@ def test_a_transport_failure_is_just_a_failure(session, session_factory) -> None
     assert row.response_status is None
 
 
-@respx.mock
-def test_it_parks_after_the_attempt_limit(session, session_factory) -> None:  # noqa: ANN001
-    _configure(session)
-    session.merge(Setting(key="webhook_max_attempts", value=2))
+# --------------------------------------------------------------------------------------
+# the consumer is down: back off the endpoint, keep the rows, keep the order
+# --------------------------------------------------------------------------------------
+
+
+class Receiver:
+    """The consumer's end: what it got, in order, and what it is answering right now."""
+
+    def __init__(self) -> None:
+        self.got: list[tuple[int, str]] = []
+        self.answer: object = 200
+        #: subject id -> status, for a body this receiver chokes on
+        self.chokes: dict[int, int] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.got.append((body["call"]["id"], body["event"]))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return httpx.Response(self.chokes.get(body["call"]["id"], self.answer))
+
+
+@pytest.fixture
+def receiver():  # noqa: ANN201
+    with respx.mock:
+        mine = Receiver()
+        respx.post(URL).mock(side_effect=mine)
+        yield mine
+
+
+def _due(session, worker=None) -> None:  # noqa: ANN001
+    """Every wait is over: the rows' and, for ``worker``, the endpoint's."""
+    session.execute(
+        WebhookDelivery.__table__.update()
+        .where(WebhookDelivery.status == "pending")
+        .values(next_at=datetime.now(UTC) - timedelta(seconds=1))
+    )
     session.commit()
+    if worker is not None:
+        worker.down_until = 0.0
+
+
+def _age(session, hours: float, *ids: int) -> None:  # noqa: ANN001
+    then = datetime.now(UTC) - timedelta(hours=hours)
+    stmt = WebhookDelivery.__table__.update().values(created_at=then, updated_at=then)
+    if ids:
+        stmt = stmt.where(WebhookDelivery.id.in_(ids))
+    session.execute(stmt)
+    session.commit()
+
+
+def _queue(session, calls: int, events=("call.stored",)) -> list[int]:  # noqa: ANN001
+    _configure(session, events="call.stored,call.transcribed")
+    ids = [_call(session, index=n).id for n in range(calls)]
+    for event in events:
+        for call_id in ids:
+            webhooks.enqueue_call_event(session, event, call_id)
+    session.commit()
+    return ids
+
+
+DOWN = [httpx.ConnectError("no route to host"), httpx.ReadTimeout("slow"), 502, 503, 429, 408]
+
+
+@pytest.mark.parametrize("answer", DOWN)
+def test_an_outage_costs_one_attempt_not_one_per_row(session, session_factory, receiver, answer) -> None:  # noqa: ANN001
+    _queue(session, 6)
+    receiver.answer = answer
+    worker = _worker(session_factory)
+
+    assert worker.tick() == {"delivered": 0, "failed": 1}
+    assert len(receiver.got) == 1, "the rest of the batch must not be thrown at a dead endpoint"
+    # …and the next tick waits for the endpoint, although five rows are still due.
+    assert worker.tick() == {"delivered": 0, "failed": 0}
+    assert len(receiver.got) == 1
+    rows = session.scalars(select(WebhookDelivery).order_by(WebhookDelivery.id)).all()
+    assert {row.status for row in rows} == {"pending"}
+    assert [row.attempts for row in rows] == [1, 0, 0, 0, 0, 0]
+
+
+def test_the_endpoint_backoff_widens_and_is_capped_at_minutes(session, session_factory, receiver) -> None:  # noqa: ANN001
+    """Capped low: the cap is also how late a consumer that came back hears from us."""
+    import time
+
+    _queue(session, 1)
+    receiver.answer = httpx.ConnectError("refused")
+    worker = _worker(session_factory)
+    waits = []
+    for _ in range(6):
+        _due(session, worker)
+        worker.tick()
+        waits.append(round(worker.down_until - time.monotonic()))
+    assert waits == [30, 60, 120, 240, 300, 300]
+
+
+def test_a_long_outage_loses_nothing_and_recovers_in_order(session, session_factory, receiver) -> None:  # noqa: ANN001
+    ids = _queue(session, 3, events=("call.stored", "call.transcribed"))
+    receiver.answer = httpx.ConnectError("refused")
+    worker = _worker(session_factory)
+    for _ in range(40):  # hours of probes; five used to be the end of it
+        _due(session, worker)
+        worker.tick()
+    assert {r.status for r in session.scalars(select(WebhookDelivery))} == {"pending"}
+
+    receiver.answer, receiver.got = 200, []
+    _due(session, worker)
+    worker.tick()
+    assert sorted(receiver.got) == sorted((i, e) for i in ids for e in ("call.stored", "call.transcribed"))
+    for call_id in ids:
+        assert [e for i, e in receiver.got if i == call_id] == ["call.stored", "call.transcribed"]
+    assert worker.down_until == 0.0
+
+
+def test_a_later_event_never_overtakes_an_earlier_one_for_the_same_call(  # noqa: ANN001
+    session, session_factory, receiver
+) -> None:
+    first, second = _queue(session, 2, events=("call.stored", "call.transcribed"))
+    receiver.chokes = {first: 500}
+    worker = _worker(session_factory)
+    worker.tick()
+    worker.down_until = 0.0  # the endpoint is tried again; the first row is still waiting
+    worker.tick()
+    assert receiver.got == [
+        (first, "call.stored"),
+        (second, "call.stored"),
+        (second, "call.transcribed"),
+    ], "the first call's transcript waits for its call.stored"
+
+
+def test_one_body_the_receiver_chokes_on_does_not_hold_up_the_rest(  # noqa: ANN001
+    session, session_factory, receiver
+) -> None:
+    """A plain 500 for one row is about that row: the others go out in the same pass."""
+    bad, *good = _queue(session, 12)
+    receiver.chokes = {bad: 500}
+    worker = _worker(session_factory)
+    assert worker.tick() == {"delivered": 11, "failed": 1}
+    assert [i for i, _ in receiver.got] == [bad, *good]
+    assert worker.down_until == 0.0
+
+    # …and on every later retry of it as well, with new rows behind it each time.
+    for n in range(1, 5):
+        fresh = _call(session, index=100 + n).id
+        webhooks.enqueue_call_event(session, "call.stored", fresh)
+        session.commit()
+        _due(session)
+        assert worker.tick() == {"delivered": 1, "failed": 1}
+        assert worker.down_until == 0.0
+    row = session.scalars(select(WebhookDelivery).where(WebhookDelivery.subject_id == bad)).one()
+    assert row.next_at > datetime.now(UTC) + timedelta(minutes=7), "the row backs off instead"
+
+
+def test_a_body_that_always_chokes_the_receiver_is_parked(session, session_factory, receiver) -> None:  # noqa: ANN001
+    bad, _ = _queue(session, 2)
+    receiver.chokes = {bad: 500}
+    worker = _worker(session_factory)
+    for _ in range(webhooks.MAX_BODY_FAILURES + 3):
+        _due(session)
+        worker.tick()
+    row = session.scalars(select(WebhookDelivery).where(WebhookDelivery.subject_id == bad)).one()
+    assert (row.status, row.attempts) == ("failed", webhooks.MAX_BODY_FAILURES)
+    assert "HTTP 500" in row.last_error
+
+
+def test_different_rows_failing_in_a_row_are_an_outage(session, session_factory, receiver) -> None:  # noqa: ANN001
+    _queue(session, 10)
+    receiver.answer = 500
+    worker = _worker(session_factory)
+    assert worker.tick() == {"delivered": 0, "failed": webhooks.SUSPECT_ROWS}
+    assert worker.down_until > 0
+    assert worker.tick() == {"delivered": 0, "failed": 0}
+    worker.down_until = 0.0  # while it is down, one row per probe is enough
+    assert worker.tick() == {"delivered": 0, "failed": 1}
+
+
+def test_a_receiver_that_answers_500_all_night_parks_nothing(session, session_factory, receiver) -> None:  # noqa: ANN001
+    """With nothing accepted there is no telling a bad body from a broken receiver."""
+    _queue(session, 1)
+    receiver.answer = 500
+    worker = _worker(session_factory)
+    for _ in range(webhooks.MAX_BODY_FAILURES + 5):
+        _due(session, worker)
+        worker.tick()
+    receiver.answer = 200
+    _due(session, worker)
+    assert worker.tick() == {"delivered": 1, "failed": 0}
+
+
+def test_a_delivery_is_given_up_by_age(session, session_factory, receiver) -> None:  # noqa: ANN001
+    old, young = _queue(session, 2)
+    receiver.answer = 503
+    rows = session.scalars(select(WebhookDelivery).order_by(WebhookDelivery.id)).all()
+    _age(session, 25, rows[0].id)
+    _age(session, 23, rows[1].id)
+    worker = _worker(session_factory)
+    worker.tick()
+
+    for row in rows:
+        session.refresh(row)
+    assert [row.status for row in rows] == ["failed", "pending"]
+    assert "24 h" in rows[0].last_error
+    # Parked unsent: after a day it is history, and a consumer back from a long outage is
+    # not handed all of it at once.
+    assert receiver.got == [(young, "call.stored")]
+    assert old not in [i for i, _ in receiver.got]
+
+
+def test_the_give_up_age_is_a_setting(session, session_factory, receiver) -> None:  # noqa: ANN001
     from app import runtime_settings
 
+    _queue(session, 1)
+    session.merge(Setting(key="webhook_max_age_hours", value=48))
+    session.commit()
     runtime_settings.invalidate()
+    _age(session, 40)
+    assert _worker(session_factory).tick() == {"delivered": 1, "failed": 0}
 
-    call = _call(session)
-    webhooks.enqueue_call_event(session, "call.stored", call.id)
+
+def test_rows_parked_before_this_release_stay_parked(session, session_factory, receiver) -> None:  # noqa: ANN001
+    """A consumer must not be handed months-old events by a deploy."""
+    _queue(session, 3)
+    session.execute(WebhookDelivery.__table__.update().values(status="failed", attempts=5))
+    session.commit()
+    assert _worker(session_factory).tick() == {"delivered": 0, "failed": 0}
+    assert receiver.got == []
+    assert {r.status for r in session.scalars(select(WebhookDelivery))} == {"failed"}
+
+
+def test_an_old_delivery_an_operator_retries_is_sent(session, session_factory, receiver) -> None:  # noqa: ANN001
+    _queue(session, 1)
+    row = session.scalars(select(WebhookDelivery)).one()
+    _age(session, 24 * 30)
+    session.execute(WebhookDelivery.__table__.update().values(status="failed", attempts=5))
     session.commit()
 
-    respx.post(URL).mock(return_value=httpx.Response(500))
-    worker = _worker(session_factory)
-    for _ in range(2):
-        row = session.scalars(select(WebhookDelivery)).one()
-        session.execute(
-            WebhookDelivery.__table__.update()
-            .where(WebhookDelivery.id == row.id)
-            .values(next_at=datetime.now(UTC))
-        )
-        session.commit()
-        worker.tick()
+    assert webhooks.requeue(session, row.id) is True
+    session.commit()
+    assert _worker(session_factory).tick() == {"delivered": 1, "failed": 0}
 
-    row = session.scalars(select(WebhookDelivery)).one()
-    assert (row.status, row.attempts) == ("failed", 2)
+
+def test_the_worker_keeps_the_endpoint_state_between_ticks(monkeypatch) -> None:  # noqa: ANN001
+    """The scheduler job must not build a new worker, and forget the outage, every tick."""
+    from app.worker import Worker
+
+    seen: list[int] = []
+    monkeypatch.setattr(
+        webhooks.WebhookWorker, "tick", lambda self: seen.append(id(self)) or {"delivered": 0, "failed": 0}
+    )
+    worker = Worker(Settings(_env_file=None))
+    worker.run_webhooks()
+    worker.run_webhooks()
+    assert len(set(seen)) == 1
 
 
 @respx.mock

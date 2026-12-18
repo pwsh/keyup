@@ -97,8 +97,11 @@ describe("scroll boxes a keyboard can reach", () => {
 
   it("Live's Who's active list takes focus", async () => {
     renderWithProviders(<Live />, "/live");
-    await waitFor(() =>
-      expect(screen.getByRole("list", { name: "Who's active" })).toHaveAttribute("tabindex", "0"),
+    // The list waits on the arrival seed, an hour of calls since review 2026-12-09 #4;
+    // under a loaded full run that took longer than waitFor's default second.
+    await waitFor(
+      () => expect(screen.getByRole("list", { name: "Who's active" })).toHaveAttribute("tabindex", "0"),
+      { timeout: 5000 },
     );
   });
 });

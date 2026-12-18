@@ -15,6 +15,8 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { agencyLabel } from "../lib/format";
+import { setSiteZone } from "../lib/siteTime";
+import { DEFAULT_LISTEN_CATEGORIES, type SearchOrder } from "../state/filters";
 import {
   apiDelete,
   apiGet,
@@ -279,8 +281,33 @@ export function useCallsScroll(filters: CallFilterParams, enabled = true) {
  */
 const FACET_DEBOUNCE_MS = 400;
 
-export function useCallFacets(filters: CallFilterParams, enabled = true) {
-  const params = toQueryParams(filters);
+export interface CallFacetsOptions {
+  /** Values per dimension (the facet route's own parameter, not a call filter). */
+  limit?: number;
+  /** Only these dimensions are computed; the rest come back empty. Default: all of them. */
+  dimensions?: readonly string[];
+}
+
+export function useCallFacets(filters: CallFilterParams, enabled = true, options: CallFacetsOptions = {}) {
+  return useSettlingCallFacets(filters, enabled, options).query;
+}
+
+/**
+ * `useCallFacets`, plus whether the answer is for the parameters on screen. The query key
+ * trails the filters by the debounce, and `keepPreviousData` holds the last answer while
+ * the next one loads: for that long, `data` describes a different question. `settling` is
+ * true until the answer is for these parameters.
+ */
+export function useSettlingCallFacets(
+  filters: CallFilterParams,
+  enabled = true,
+  options: CallFacetsOptions = {},
+) {
+  const params = toQueryParams({
+    ...filters,
+    ...(options.limit ? { limit: options.limit } : {}),
+    ...(options.dimensions?.length ? { dimensions: options.dimensions.join(",") } : {}),
+  });
   // Serialised so the effect compares by value: `toQueryParams` builds a fresh object on
   // every render, and an identity comparison would restart the timer forever.
   const serialised = JSON.stringify(params);
@@ -292,13 +319,15 @@ export function useCallFacets(filters: CallFilterParams, enabled = true) {
     const timer = setTimeout(() => setSettled(JSON.parse(serialised) as QueryParams), FACET_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [serialised]);
-  return useQuery<Facets>({
+  const query = useQuery<Facets>({
     queryKey: [...KEYS.facets, settled],
     queryFn: ({ signal }) => apiGet<Facets>("/calls/facets", settled, signal),
     placeholderData: keepPreviousData,
     staleTime: LIST_STALE,
     enabled,
   });
+  const settling = query.isPlaceholderData || JSON.stringify(settled) !== serialised;
+  return { query, settling };
 }
 
 export function useCall(id: number | null) {
@@ -407,13 +436,18 @@ export function useExportJob(id: string | null) {
  * towards the end (`fetchNextPage`) — by `page`, since a ranked search has no cursor; see
  * ./searchScroll.ts for the paging rules and the cap.
  */
-export function useSearchScroll(filters: CallFilterParams, enabled = true) {
+export function useSearchScroll(filters: CallFilterParams, enabled = true, order: SearchOrder = "best") {
   // No facets here: they are a second pass over the match set (nine aggregates, 0.1–6 s on
   // a first look) and the hits must not wait for them. The Search page asks
   // `/calls/facets` for the same filter beside this — see `useCallFacets`.
   // `fallback`: when the exact query matches nothing, the API retries it with spelling
   // variants and says so in `fuzzy`. A query with any exact hit comes back exact.
-  const params = { ...toQueryParams(filters), facets: false, fallback: true };
+  const params = {
+    ...toQueryParams(filters),
+    facets: false,
+    fallback: true,
+    ...(order === "best" ? {} : { order }),
+  };
   return useInfiniteQuery<
     SearchResponse,
     Error,
@@ -1555,11 +1589,23 @@ export function useJobs(status: string[]) {
   });
 }
 
+/** How many transcription jobs are failed in all, not just on the loaded page. */
+export function useFailedJobCount() {
+  return useQuery<number>({
+    queryKey: [...KEYS.admin, "jobs", "failed-total"],
+    queryFn: async ({ signal }) =>
+      (await apiGet<Paginated<TranscriptionJob>>("/admin/jobs", { status: ["failed"], page_size: 1 }, signal))
+        .total ?? 0,
+    refetchInterval: 15_000,
+  });
+}
+
+/** Requeue the given failed jobs, or every failed job when no ids are given. */
 export function useRequeueJobs() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (jobIds: number[]) =>
-      apiPost<{ requeued: number }>("/admin/jobs/requeue", { job_ids: jobIds }),
+    mutationFn: (jobIds?: number[]) =>
+      apiPost<{ requeued: number }>("/admin/jobs/requeue", jobIds?.length ? { job_ids: jobIds } : {}),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: KEYS.admin }),
   });
 }
@@ -2446,7 +2492,12 @@ export function useRemoveFavorite() {
 export function useCurrentUser() {
   const query = useQuery<MeResponse>({
     queryKey: KEYS.auth,
-    queryFn: ({ signal }) => apiGet<MeResponse>("/auth/me", undefined, signal),
+    queryFn: async ({ signal }) => {
+      const me = await apiGet<MeResponse>("/auth/me", undefined, signal);
+      // Before anything renders from this answer: every time shown is on the site's clock.
+      setSiteZone(me.tz);
+      return me;
+    },
     staleTime: 300_000,
     retry: false,
   });
@@ -2466,6 +2517,12 @@ export function useCurrentUser() {
     guestRadioVisibility: query.data?.guest_radio_visibility ?? null,
     /** The radio directory and the radio pages: browsable by this reader. */
     radioDirectory: query.data != null && (query.data.radio_visibility ?? "public") === "public",
+    /**
+     * The talkgroup categories Live and Calls open on (`default_listen_categories`), the
+     * same for every reader. The shipped list until `/auth/me` answers — or when an older
+     * API does not send it — so the first fetch is never everything narrowed a beat later.
+     */
+    defaultListenCategories: query.data?.default_listen_categories ?? DEFAULT_LISTEN_CATEGORIES,
     isLoading: query.isLoading,
   };
 }

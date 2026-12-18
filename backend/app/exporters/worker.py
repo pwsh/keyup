@@ -523,9 +523,13 @@ class ExportWorker:
             # An earlier attempt sent the whole request and heard nothing back.  The service
             # may have the call, and OpenMHz does not deduplicate: ask before sending again.
             # A lookup that cannot answer raises ExportError and the row keeps waiting —
-            # "could not ask" is never read as "not there".
+            # "could not ask" is never read as "not there", nor as a failed upload.
             if claimed.verify_first and callable(getattr(client, "find_uploaded", None)):
-                found = client.find_uploaded(facts)
+                try:
+                    found = client.find_uploaded(facts)
+                except ExportError as exc:
+                    self._lookup_failed(session, service, claimed, error=exc)
+                    return False
                 if found is not None:
                     return self._record_success(
                         session,
@@ -544,6 +548,10 @@ class ExportWorker:
                             },
                         ),
                     )
+                if claimed.attempts >= max(1, int(getattr(settings, "export_max_attempts", 5) or 5)):
+                    # The last attempt was the ambiguous one, and it did not land.
+                    self._park_absent(session, service, claimed)
+                    return False
 
             try:
                 path, processed = resolve_playback(call, self._where(settings))
@@ -880,6 +888,56 @@ class ExportWorker:
         finally:
             fresh.close()
 
+    def _lookup_failed(
+        self, session: Session, service: str, claimed: ledger.Claimed, *, error: ExportError
+    ) -> None:
+        """The service could not say whether it has this call.  Wait, or end as uncertain."""
+        ended = ledger.mark_lookup_failed(
+            session,
+            claimed,
+            error=str(error),
+            skip_reason=f"{service} may already have it, and could not be asked ({error})",
+        )
+        log.warning(
+            "export: %s lookup for call %s went unanswered (%s)%s",
+            service,
+            claimed.call_id,
+            error,
+            "; leaving it as uncertain, not sent again" if ended else "",
+        )
+        if ended:
+            activity.record(
+                session,
+                source="export",
+                level="warn",
+                kind="export.uncertain",
+                message=f"{service} may or may not have this call; not sent again: {error}"[:2000],
+                call_id=claimed.call_id,
+                meta={"service": service, "attempts": claimed.attempts},
+            )
+        session.commit()
+
+    def _park_absent(self, session: Session, service: str, claimed: ledger.Claimed) -> None:
+        """Looked up, not there, and the attempts are spent: failed, with nothing more sent."""
+        message = f"not found on {service} after an unanswered upload, and no attempts are left"
+        ledger.mark_failed(
+            session,
+            claimed.export_id,
+            attempts=claimed.attempts - 1,
+            error=message,
+            max_attempts=1,
+        )
+        activity.record(
+            session,
+            source="export",
+            level="error",
+            kind="export.failed",
+            message=f"{service} upload failed: {message}",
+            call_id=claimed.call_id,
+            meta={"service": service, "attempts": claimed.attempts, "parked": True},
+        )
+        session.commit()
+
     def _fail(
         self,
         session: Session,
@@ -904,8 +962,9 @@ class ExportWorker:
         * **ambiguous** (:class:`~app.exporters.base.AmbiguousExportError`): the service may
           have the call.  Retried only after :data:`~app.exporters.ledger.VERIFY_DELAY_S`
           and only behind a lookup (``last_error`` carries
-          :data:`~app.exporters.ledger.AMBIGUOUS_PREFIX`); a client that cannot look calls up
-          skips the row as :data:`~app.exporters.ledger.UNCERTAIN_REASON` instead.
+          :data:`~app.exporters.ledger.AMBIGUOUS_PREFIX`), even when it was the last
+          attempt allowed; a client that cannot look calls up skips the row as
+          :data:`~app.exporters.ledger.UNCERTAIN_REASON` instead.
         * **Broadcastify with the skew window on**: no retry is scheduled, because none can
           land in time — the immediate retry already happened in :meth:`_handle`.  Past the
           window the row is skipped as late (with the failure kept); inside it, parked.
@@ -928,6 +987,8 @@ class ExportWorker:
         if ambiguous and not callable(getattr(client, "find_uploaded", None)):
             skip_reason = f"{ledger.UNCERTAIN_REASON}: {service} may already have it ({error})"
         elif ambiguous:
+            # What comes next is a lookup, not an upload, so the budget does not end it here.
+            max_attempts = max(max_attempts, used + 1)
             retry_in = max(ledger.VERIFY_DELAY_S, ledger.backoff_seconds(before))
         elif service == BROADCASTIFY_SERVICE and _skew_window_on(settings) and not permanent:
             late = late_reason(claimed.call, settings)

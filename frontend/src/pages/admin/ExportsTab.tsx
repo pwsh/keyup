@@ -858,6 +858,14 @@ function ServiceCard({
             {formatNumber(view?.duplicate_uploads_24h ?? 0)}
           </span>
         </Stat>
+        <Stat label="Uncertain (24 h)">
+          <span
+            className={(view?.uncertain_24h ?? 0) > 0 ? "text-warning" : undefined}
+            title="Uploads that were sent but never confirmed; they may or may not be published, and are not sent again"
+          >
+            {formatNumber(view?.uncertain_24h ?? 0)}
+          </span>
+        </Stat>
         <ResponsesLine responses={view?.responses_24h} />
         <div className="col-span-2 sm:col-span-4">
           <dt className="text-ink-2">Last error</dt>

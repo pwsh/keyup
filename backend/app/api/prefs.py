@@ -173,7 +173,7 @@ def _status(row: Notification) -> str:
     response_model=Page[NotificationOut],
     dependencies=[Depends(require_scope("read"))],
     summary="Delivery log",
-    description="Every alert delivery attempt, newest first, with the error when one failed.",
+    description="Every alert delivery, newest first, with the error of the last try when one failed.",
 )
 def list_notifications(
     db: DbSession,

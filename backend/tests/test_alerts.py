@@ -283,13 +283,13 @@ def test_the_cooldown_suppresses_the_second_call(session, alert_settings) -> Non
 @respx.mock
 def test_the_cooldown_expires(session, alert_settings) -> None:  # noqa: ANN001
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(200))
-    call = seed_call(session)
+    call, later = seed_call(session), seed_call(session)
     row = rule(session, kind="talkgroup", filters={"talkgroup_ids": [1101]}, cooldown_seconds=60)
 
     now = datetime.now(UTC)
     evaluate(session, call.id, event="call.new", settings=alert_settings, now=now)
     evaluate(
-        session, call.id, event="call.new", settings=alert_settings, now=now + timedelta(seconds=61)
+        session, later.id, event="call.new", settings=alert_settings, now=now + timedelta(seconds=61)
     )
 
     assert route.call_count == 2
@@ -300,11 +300,11 @@ def test_the_cooldown_expires(session, alert_settings) -> None:  # noqa: ANN001
 @respx.mock
 def test_a_zero_cooldown_never_suppresses(session, alert_settings) -> None:  # noqa: ANN001
     route = respx.post(WEBHOOK).mock(return_value=httpx.Response(200))
-    call = seed_call(session)
+    first, second = seed_call(session), seed_call(session)
     rule(session, kind="talkgroup", filters={"talkgroup_ids": [1101]}, cooldown_seconds=0)
 
-    evaluate(session, call.id, event="call.new", settings=alert_settings)
-    evaluate(session, call.id, event="call.new", settings=alert_settings)
+    evaluate(session, first.id, event="call.new", settings=alert_settings)
+    evaluate(session, second.id, event="call.new", settings=alert_settings)
 
     assert route.call_count == 2
 

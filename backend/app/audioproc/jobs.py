@@ -20,7 +20,6 @@ there.
 from __future__ import annotations
 
 import logging
-import socket
 import threading
 import time
 from collections.abc import Callable
@@ -28,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import any_, func, select, text, update
+from sqlalchemy import any_, delete, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -43,6 +42,7 @@ from app.audio import (
 )
 from app.audioproc.chain import PIPELINE_VERSION, AudioConfig
 from app.audioproc.process import (
+    CONTENT_STATIC,
     NO_CONTENT,
     AudioProcessError,
     empty_clip_reason,
@@ -51,9 +51,19 @@ from app.audioproc.process import (
 from app.audioproc.profiles import ProfileError, render_steps
 from app.config import Settings, get_settings
 from app.db import SessionLocal, lock_calls, notify
-from app.models import AudioJob, AudioProfile, Call, System, Talkgroup, TranscriptionJob
+from app.models import (
+    AudioJob,
+    AudioProfile,
+    Call,
+    System,
+    Talkgroup,
+    Transcript,
+    TranscriptionJob,
+    WebhookDelivery,
+)
 from app.runtime_settings import effective_settings
 from app.services import pages as page_service
+from app.worker_presence import owner_name
 
 log = logging.getLogger("app.audioproc.jobs")
 
@@ -67,7 +77,9 @@ __all__ = [
     "enqueue_many",
     "process_call",
     "profile_for",
+    "skip_transcription",
     "requeue_failed",
+    "requeue_owned",
     "requeue_stale",
     "run_audio_worker",
     "select_for_reprocess",
@@ -212,7 +224,7 @@ _CLAIM = text(
     SET status = 'running', locked_by = :worker, locked_at = now(), started_at = clock_timestamp()
     FROM claimed
     WHERE j.id = claimed.id
-    RETURNING j.id, j.call_id, j.attempts, j.max_attempts, j.started_at
+    RETURNING j.id, j.call_id, j.attempts, j.max_attempts, j.started_at, j.last_error
     """
 )
 
@@ -385,6 +397,7 @@ def process_call(
     settings: Settings,
     *,
     config: AudioConfig | None = None,
+    retried: bool = False,
 ) -> dict[str, Any]:
     """Run the chain on one call and write the result back onto its row.
 
@@ -401,6 +414,10 @@ def process_call(
     :func:`profile_for` resolves; the profile's name goes into ``audio_meta.profile`` beside
     the literal filter string, so a call that sounds wrong can be traced to the chain that
     made it.
+
+    ``retried`` says an earlier claim of this call's job did not finish, which is what lets a
+    page in flight when the worker stopped still be announced
+    (:func:`app.services.pages.should_announce`).
 
     The Admin preview does not come through here — it calls
     :func:`app.audioproc.process.process_file` into a temporary directory, because "run the
@@ -431,7 +448,7 @@ def process_call(
     # fires on, seconds after the audio pass, without waiting for a transcript.  In a
     # savepoint: a fault in the page step is logged and costs the pages, never the pass —
     # the processed copy, the meta and the job still commit, and nothing is announced.
-    _record_pages(session, call, settings)
+    _record_pages(session, call, settings, retried=retried)
     # Nobody said anything, or nothing but static (``audio_meta.content``, §5.5).  The row
     # stays — the archive still knows this radio keyed up on this talkgroup at this second,
     # and that is the fact a pattern is read from — but there is no reason to keep half a
@@ -439,6 +456,11 @@ def process_call(
     # so the call joins the ones the discard pass collects after their grace (§5.6).  Only
     # ever tightened here: a call already marked ``discard`` for its talkgroup's Record
     # toggle is left as it is, and a call with speech in it is never demoted.
+    # …and nothing to transcribe.  The claim re-checks this, and waits for the pass, but a
+    # job claimed before the wait existed — or after it ran out — may already be running
+    # or done; the pass that found no speech is what takes it back.
+    if result.meta.get("content") in NO_CONTENT:
+        skip_transcription(session, call, result.meta.get("content"))
     if (
         result.meta.get("content") in NO_CONTENT
         and bool(getattr(settings, "audio_discard_no_speech", True))
@@ -453,15 +475,127 @@ def process_call(
     return result.meta
 
 
-def _record_pages(session: Session, call: Call, settings: Settings) -> None:
-    """Store the call's pages in a savepoint; announce them only if it committed."""
+#: statuses :func:`skip_transcription` moves to ``skipped``: anything about a transcription
+#: that should not have happened, or should not stand
+_SKIPPABLE = ("pending", "queued", "running", "failed", "done", "empty")
+
+
+def skip_transcription(session: Session, call: Call, content: str | None) -> dict[str, Any]:
+    """The audio pass found no speech (or only static): there is nothing to transcribe.
+
+    Leaves the call as the claim-time check would have (:meth:`app.stt.worker.SttWorker.claim`)
+    had the pass landed first:
+
+    * an open transcription job is **cancelled** with the same reason (``no speech`` /
+      ``static``); a running one's late result is then discarded, because its claim no
+      longer owns the job — no transcript row and no ``call.transcribed``;
+    * a transcript the engine already made is **demoted**: the call goes to ``skipped`` with
+      no ``transcript_text`` (so out of search and keyword alerts), and the transcript row
+      keeps its text but is relabeled ``noise`` with ``audio:<reason>`` appended, the way
+      :mod:`app.flag_hallucinations` relabels — nothing the engine said is erased;
+    * a ``call.transcribed`` webhook still waiting in the outbox is withdrawn, so a
+      consumer is not told about text that has just been taken back.
+
+    A call whose primary transcript a person wrote or corrected (``edited_by_user``, or a
+    ``manual`` caption) is not touched beyond the job: that text is theirs.  The changes are
+    made in the caller's transaction and not committed.  Returns what was done.
+    """
+    from app.exporters.ledger import NO_SPEECH_REASON, STATIC_REASON  # noqa: PLC0415 - cycle
+
+    reason = STATIC_REASON if content == CONTENT_STATIC else NO_SPEECH_REASON
+    # The call row's lock first, then the job and transcript rows (§5.2).  The status is
+    # re-read under it: the pass loaded the row before ffmpeg ran, and a transcription may
+    # have finished in the meantime.
+    lock_calls(session, call.id)
+    session.refresh(call, attribute_names=["transcript_status", "transcript_text", "transcript_quality"])
+    cancelled = session.execute(
+        update(TranscriptionJob)
+        .where(
+            TranscriptionJob.call_id == call.id,
+            TranscriptionJob.status.in_(("queued", "running")),
+        )
+        .values(
+            status="cancelled",
+            last_error=reason,
+            finished_at=datetime.now(UTC),
+            locked_by=None,
+            locked_at=None,
+        )
+        .returning(TranscriptionJob.id)
+        .execution_options(synchronize_session=False)
+    ).all()
+    by_hand = session.scalar(
+        select(
+            exists().where(
+                Transcript.call_id == call.id,
+                Transcript.is_primary.is_(True),
+                or_(Transcript.edited_by_user.is_(True), Transcript.engine == "manual"),
+            )
+        )
+    )
+    outcome: dict[str, Any] = {
+        "cancelled_jobs": len(cancelled),
+        "demoted": False,
+        "webhooks_withdrawn": 0,
+    }
+    if by_hand or call.transcript_status not in _SKIPPABLE:
+        return outcome
+
+    if call.transcript_status in ("done", "empty"):
+        label = f"audio:{reason}"
+        for transcript in session.scalars(
+            select(Transcript).where(
+                Transcript.call_id == call.id,
+                Transcript.is_primary.is_(True),
+                Transcript.edited_by_user.is_(False),
+            )
+        ):
+            reasons = list(transcript.quality_reasons or [])
+            if label not in reasons:
+                reasons.append(label)
+            transcript.quality = "noise"
+            transcript.quality_reasons = reasons
+        outcome["demoted"] = True
+    call.transcript_status = "skipped"
+    call.transcript_text = None
+    call.transcript_quality = None
+    outcome["webhooks_withdrawn"] = int(
+        session.execute(
+            delete(WebhookDelivery).where(
+                WebhookDelivery.event == "call.transcribed",
+                WebhookDelivery.subject_id == call.id,
+                WebhookDelivery.status == "pending",
+            )
+        ).rowcount
+        or 0
+    )
+    if outcome["demoted"] or cancelled:
+        log.info(
+            "audioproc: call %s holds %s — transcription skipped (%s job(s) cancelled%s)",
+            call.id,
+            reason,
+            len(cancelled),
+            ", engine transcript demoted" if outcome["demoted"] else "",
+        )
+    return outcome
+
+
+def _record_pages(session: Session, call: Call, settings: Settings, *, retried: bool = False) -> None:
+    """Store the call's pages in a savepoint; announce them only if it committed.
+
+    Also for a call that became another's copy while ffmpeg ran.  Its primary's pass may be
+    over, or may find no tones in its own recording, so the page is announced by whichever
+    copy stores it first; the other inherits the event (:func:`page_service.record_pages`,
+    hence the fresh ``duplicate_of``) and adds only what the first did not hear.
+    """
+    session.refresh(call, attribute_names=["duplicate_of"])
     try:
         with session.begin_nested():
             pages = page_service.record_pages(session, call, settings)
     except Exception:  # noqa: BLE001 - the page step must never fail the audio pass
         log.exception("audioproc: could not store the pages of call %s", call.id)
         return
-    if page_service.should_announce(call, pages):
+    if page_service.should_announce(call, pages, retried=retried):
         notify(
             session,
             "call.paged",
@@ -493,7 +627,7 @@ class AudioProcessWorker:
     ) -> None:
         self.settings = settings or get_settings()
         self.session_factory = session_factory
-        self.name = worker_name or f"{socket.gethostname()}:{threading.get_ident()}"
+        self.name = worker_name or owner_name()
         #: What an idle loop waits on (:mod:`app.wake`); ``None`` is the plain poll.
         self.bell = bell
         #: Rung after every pass: the call's transcription job was left for the processed
@@ -566,7 +700,11 @@ class AudioProcessWorker:
         else:
             session.close()
         try:
-            self._run(job_id, call_id, int(row.attempts), int(row.max_attempts), settings, row.started_at)
+            self._run(
+                job_id, call_id, int(row.attempts), int(row.max_attempts), settings, row.started_at,
+                # Every way back to ``queued`` but an operator's requeue leaves its reason here.
+                retried=row.last_error is not None,
+            )  # fmt: skip
         finally:
             if self.stt_bell is not None:
                 self.stt_bell.ring()
@@ -580,6 +718,8 @@ class AudioProcessWorker:
         max_attempts: int,
         settings: Settings,
         claimed_at: datetime | None = None,
+        *,
+        retried: bool = False,
     ) -> None:
         session = self.session_factory()
         try:
@@ -588,7 +728,7 @@ class AudioProcessWorker:
                 self._finish(session, job_id, "failed", "call row is gone", claimed_at)
                 return
             started = time.monotonic()
-            meta = process_call(session, call, settings)
+            meta = process_call(session, call, settings, retried=retried)
             # The call row before the job row, always (§5.2): ``process_call`` writes the
             # call through the ORM, and with ``autoflush=False`` that write would otherwise
             # wait for the commit below and land after ``audio_jobs``.
@@ -777,18 +917,63 @@ def requeue_stale(session: Session, older_than_minutes: int = STALE_MINUTES) -> 
     """Put ``running`` jobs whose worker died back on the queue.  Returns how many.
 
     A worker that was merely slow and finishes after this has no claim left to finish:
-    its ``_finish``/``_fail`` match nothing and its result is dropped.
+    its ``_finish``/``_fail`` match nothing and its result is dropped.  Being reaped counts as
+    an attempt (:func:`_requeue_running`).
     """
-    result = session.execute(
-        update(AudioJob)
-        .where(
-            AudioJob.status == "running",
-            AudioJob.locked_at < func.now() - text(f"interval '{int(older_than_minutes)} minutes'"),
-        )
-        .values(status="queued", locked_by=None, locked_at=None, started_at=None)
+    return _requeue_running(
+        session,
+        AudioJob.locked_at < func.now() - text(f"interval '{int(older_than_minutes)} minutes'"),
+        error="requeued: worker lock went stale",
     )
+
+
+def requeue_owned(session: Session, owners: list[str], *, error: str, count_attempt: bool) -> int:
+    """Requeue the ``running`` jobs these workers hold (``locked_by``).  Returns how many moved.
+
+    The transcription queue's :func:`app.stt.worker.requeue_owned`, for this one: a process
+    known to be gone counts an attempt, this one shutting down does not.
+    """
+    if not owners:
+        return 0
+    return _requeue_running(
+        session, AudioJob.locked_by.in_(owners), error=error, count_attempt=count_attempt
+    )
+
+
+def _requeue_running(session: Session, *conditions: Any, error: str, count_attempt: bool = True) -> int:
+    """Take ``running`` jobs from a worker that is not going to finish them; commits.
+
+    Counts as an attempt by default, and a job at ``max_attempts`` is parked: a recording that
+    takes the process down with it must not be handed to the next one for ever.  Touches
+    ``audio_jobs`` only, so it takes no part in the §5.2 lock order.
+    """
+    attempts = AudioJob.attempts + (1 if count_attempt else 0)
+    parked = 0
+    if count_attempt:
+        parked = session.execute(
+            update(AudioJob)
+            .where(AudioJob.status == "running", *conditions, attempts >= AudioJob.max_attempts)
+            .values(
+                status="failed", attempts=attempts, last_error=error, finished_at=func.now(),
+                locked_by=None, locked_at=None,
+            )  # fmt: skip
+            .execution_options(synchronize_session=False)
+        ).rowcount
+    queued = session.execute(
+        update(AudioJob)
+        .where(AudioJob.status == "running", *conditions)
+        .values(
+            status="queued", attempts=attempts, last_error=error,
+            locked_by=None, locked_at=None, started_at=None,
+        )  # fmt: skip
+        .execution_options(synchronize_session=False)
+    ).rowcount
     session.commit()
-    return int(result.rowcount or 0)
+    if parked or queued:
+        log.warning(
+            "audioproc: %s — %d job(s) back on the queue, %d parked at the attempt cap", error, queued, parked
+        )
+    return int(parked or 0) + int(queued or 0)
 
 
 def run_audio_worker(

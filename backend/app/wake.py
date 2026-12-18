@@ -27,7 +27,7 @@ __all__ = ["AUDIO", "AUDIO_FIRST", "STT", "Doorbell"]
 
 #: How often a waiter looks at the stop flag.  Stopping sets an Event the bell cannot see,
 #: so the wait is sliced; half a second costs nothing (no query) and keeps a SIGTERM well
-#: inside compose's ten-second grace period.
+#: inside the worker's grace period (compose.yaml, ``stop_grace_period``).
 STOP_CHECK_S = 0.5
 
 

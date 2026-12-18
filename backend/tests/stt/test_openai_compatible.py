@@ -347,3 +347,39 @@ def test_hotwords_are_left_out_when_the_backend_row_says_so(mp3, verbose_json):
     route = respx.post(TRANSCRIBE).mock(return_value=httpx.Response(200, json=verbose_json))
     make_backend(use_hotwords=False).transcribe(mp3, TranscribeOptions(hotwords="Approach Tower"))
     assert "hotwords" not in dict(form_fields(route.calls[0].request))
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [401, 403, 408, 429])
+def test_an_access_or_rate_limit_4xx_is_an_outage_not_the_recordings(mp3, status):
+    """A wrong key, a proxy refusing us or a rate limit says nothing about the audio."""
+    respx.post(TRANSCRIBE).mock(return_value=httpx.Response(status, json={"detail": "no"}))
+    with pytest.raises(TranscriptionError) as excinfo:
+        make_backend(attempts=3).transcribe(mp3, TranscribeOptions())
+    assert excinfo.value.outage is True
+
+
+@respx.mock
+def test_a_bad_request_4xx_is_a_definite_verdict_on_the_recording(mp3):
+    respx.post(TRANSCRIBE).mock(return_value=httpx.Response(422, json={"detail": "bad audio"}))
+    with pytest.raises(TranscriptionError) as excinfo:
+        make_backend(attempts=3).transcribe(mp3, TranscribeOptions())
+    assert excinfo.value.outage is False
+    assert excinfo.value.definite is True
+
+
+@respx.mock
+def test_giving_up_on_5xx_is_an_outage(mp3):
+    respx.post(TRANSCRIBE).mock(return_value=httpx.Response(500, json={"detail": "boom"}))
+    with pytest.raises(BackendUnavailableError) as excinfo:
+        make_backend(attempts=2).transcribe(mp3, TranscribeOptions())
+    assert excinfo.value.outage is True
+
+
+@respx.mock
+def test_a_read_timeout_is_neither_an_outage_nor_definite(mp3):
+    respx.post(TRANSCRIBE).mock(side_effect=httpx.ReadTimeout("timed out"))
+    with pytest.raises(TranscriptionError) as excinfo:
+        make_backend(attempts=3).transcribe(mp3, TranscribeOptions(timeout_s=50.0))
+    assert excinfo.value.outage is False
+    assert excinfo.value.definite is False

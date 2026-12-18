@@ -111,6 +111,28 @@ their upload date (docs/MIGRATION.md, "Timestamps"). A **live** push keeps that 
 there is no second chance at a live call, and says so: a `WARNING` at most once a minute, and a
 `call.time_fallback` activity event carrying the `audioName` and how many were suppressed.
 
+**A push with a wrong time.** A `dateTime` before 2000 or more than a day ahead (a recorder
+with no clock sync, or milliseconds sent as seconds) is not believed. A backlog or bulk push is
+refused with `400 incomplete call data: dateTime out of range`. A **live** push is stored and
+answered as a success: it takes the first credible time from `startMs`, the filename stamp or
+the ID3 `Date`, and otherwise the moment it arrived. The number it sent is kept as
+`raw_meta.dateTimeRejected`, and the same `call.time_fallback` event carries it as `dateTime`.
+If the recorder had spooled the call, its arrival time can be hours late.
+
+### What an upload answer means to a recorder
+
+Recorder authors: decide by status code. Only a **400** is a verdict on this push.
+
+| answer | meaning | what to do |
+|---|---|---|
+| **200** | stored, or a copy of a call already stored | delete your copy |
+| **400** | this push is unusable and the same bytes will be refused again: audio that is not audio, a clear call with no audio, an unknown `call_kind`, no nameable system, a backlog push with no credible time | do not re-send; set the recording aside if you can |
+| **401** | the key was refused | keep the call, fix the key |
+| **411 / 413** | no `Content-Length`, or over 50 MiB | do not re-send as is |
+| **429** | backlog flow control only; a live push is never refused for queue depth | keep the call, wait `Retry-After` |
+| **507** | free space is under the floor | keep the call, wait `Retry-After` |
+| **any other 5xx, a timeout, a dropped connection** | a fault on this side: ffprobe timed out or could not start, a disk error, a database lock or outage. Nothing was stored, or the answer was lost | **keep the call and send it again.** A repeat of a call that did land is recognised by its sha256 |
+
 ## 3. trunk-recorder, watching its capture directory
 
 trunk-recorder writes, per call, into `<captureDir>/<shortName>/<Y>/<M>/<D>/`:
@@ -1050,11 +1072,15 @@ costs the client nothing but the round trip.
 | situation | status | applies to |
 |---|---|---|
 | free space under `AUDIO_ROOT` below `UPLOAD_MIN_DISK_FREE_BYTES` | **507** | every class |
-| live band at or over `UPLOAD_MAX_QUEUE_LIVE` | **429** | `live`, `urgent`, integers < 500 |
 | backlog paused by the operator | **429** | `backlog`, `bulk`, integers ≥ 500 |
 | backlog band at or over `UPLOAD_MAX_QUEUE_BACKLOG` | **429** | ” |
 | queue drain estimate over `UPLOAD_BACKLOG_MAX_ETA_SECONDS` | **429** | ” |
 | `UPLOAD_BACKLOG_MAX_CONCURRENCY` uploads already in flight | **429** | ” |
+
+A live push (`live`, `urgent`, an integer under 500, or no `priority`) is **never refused for
+queue depth**. While speech-to-text is down its calls are still stored, searched, matched for
+pager tones and announced; only their transcripts wait. `accepting.live` is therefore always
+`true`. The `stt_backlog` health alert is what reports a queue that is not draining.
 
 Every refusal carries `Retry-After` in seconds (clamped 5–600 for queue pressure, 300 for
 disk) and, for a client that sent `priority`, a JSON body:
@@ -1152,7 +1178,6 @@ survives a restart and every API process sees it. The caps are settable there to
 
 | setting | default | |
 |---|---|---|
-| `UPLOAD_MAX_QUEUE_LIVE` | `5000` | live-band jobs above which even a live push is refused |
 | `UPLOAD_MAX_QUEUE_BACKLOG` | `300` | backlog-band jobs that may be queued at once |
 | `UPLOAD_BACKLOG_MAX_ETA_SECONDS` | `900` | drain estimate above which backlog is refused |
 | `UPLOAD_BACKLOG_MAX_CONCURRENCY` | `4` | simultaneous in-flight backlog uploads |

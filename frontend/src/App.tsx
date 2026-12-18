@@ -1,13 +1,16 @@
-import { lazy, type ReactNode, Suspense, useEffect } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import { useCurrentUser } from "./api/hooks";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AppLayout } from "./components/layout/AppLayout";
 import { Player } from "./components/player/Player";
+import { Button } from "./components/ui/Button";
+import { inputClass } from "./components/ui/Field";
 import { SkeletonText } from "./components/ui/Skeleton";
 import { EmptyState } from "./components/ui/States";
 import { Toaster } from "./components/ui/Toast";
 import { TooltipProvider } from "./components/ui/Tooltip";
+import { cn } from "./lib/cn";
 import { usePublicSite } from "./lib/publicSite";
 import { useDocumentTitle } from "./lib/useDocumentTitle";
 import { useSignInStore } from "./state/auth";
@@ -94,15 +97,50 @@ export function RequireRadioDirectory({ children }: { children: ReactNode }) {
   return <RequireAuth>{children}</RequireAuth>;
 }
 
-/** The not-found route: a heading and a tab title of its own. */
+/**
+ * The not-found route: a heading, a tab title of its own, and a way forward — the latest
+ * calls, or a search — rather than a list of directories a guest cannot open.
+ */
 function NotFound() {
   useDocumentTitle("Page not found");
+  const navigate = useNavigate();
+  const [q, setQ] = useState("");
   return (
     <div className="p-6">
       <h1 className="sr-only">Page not found</h1>
       <EmptyState
         title="Page not found"
-        hint="Use the navigation to reach the calls, the live feed, search, the talkgroup, radio, unit, personnel and site directories, statistics, the RSS feeds, alerts or the help."
+        hint="The link may be old, or mistyped. The latest calls are one tap away, or search the transcripts."
+        action={
+          <div className="mt-3 flex w-full max-w-sm flex-col items-stretch gap-3">
+            <Link
+              to="/calls"
+              className="inline-flex h-11 items-center justify-center rounded-md bg-accent-fill px-4 text-sm font-semibold text-white hover:bg-accent-hover"
+            >
+              Go to latest calls
+            </Link>
+            <form
+              aria-label="Search the transcripts"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (q.trim()) void navigate(`/search?q=${encodeURIComponent(q.trim())}`);
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="search"
+                value={q}
+                onChange={(event) => setQ(event.target.value)}
+                placeholder="Search the transcripts"
+                aria-label="Search the transcripts"
+                className={cn(inputClass, "h-11 min-w-0 flex-1")}
+              />
+              <Button tip="Search the transcripts" type="submit" className="h-11">
+                Search
+              </Button>
+            </form>
+          </div>
+        }
       />
     </div>
   );

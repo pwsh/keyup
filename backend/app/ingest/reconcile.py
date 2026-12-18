@@ -68,6 +68,7 @@ from app.models import (
     Conversation,
     Radio,
     Setting,
+    Site,
     TranscriptionJob,
 )
 
@@ -75,6 +76,7 @@ log = logging.getLogger("app.ingest.reconcile")
 
 __all__ = [
     "RECONCILE_LOCK_CLASS",
+    "REPAIR_MARKER",
     "SHORT_CALL_MAX_DURATION_DELTA_S",
     "SHORT_CALL_MAX_START_DELTA_S",
     "UNIT_RECONCILE_LOCK_CLASS",
@@ -104,6 +106,12 @@ UNIT_RECONCILE_LOCK_CLASS = 4245
 
 #: the key of the ``settings`` row holding the batch pass' watermark
 LAST_PASS_KEY = "reconcile_last_pass_at"
+
+#: ``calls.raw_meta`` key a duplicate repair stamps on every call it frees.  Unlike
+#: ``reconcile_reason``, which the next ruling overwrites, ``raw_meta`` stays with the row
+#: when it wins a later match (the merge only *adds* to the winner's), so a restored call's
+#: transcription can still be recognised as history (:func:`app.stt.worker.quiet_completion`).
+REPAIR_MARKER = "restored_by_repair"
 
 #: How far two copies of one sub-second key-up may differ in *length* and still be the same
 #: transmission (the ``short-call`` rung).  Two recorders measure the same key-up to within a
@@ -243,6 +251,17 @@ class Interval:
     #: sit :data:`FILE_STAMP_OFFSET_S` late, which the ``fragment inside`` rung removes
     #: before asking whether the fragment was on the air during the longer call.
     time_source: str | None = None
+    #: ``calls.source_instance`` and ``calls.site_id``: which receiver recorded it, where.
+    #: One receiver on one site hears each transmission once, so two different recordings
+    #: from the same pair are two transmissions (:func:`matches`).  ``None`` = unknown.
+    source_instance: str | None = None
+    site_id: int | None = None
+    #: ``calls.sha256`` — what tells a recorder's retransmit (identical bytes) from a
+    #: second transmission it recorded.  ``None`` (no audio) is never identical to anything.
+    sha256: str | None = None
+    #: ``calls.encrypted``.  A clear call and an encrypted one are two transmissions;
+    #: ``None`` (the recorder did not say) is not evidence either way.
+    encrypted: bool | None = None
 
     @classmethod
     def of(cls, call: Call) -> Interval:
@@ -256,6 +275,10 @@ class Interval:
             unit_pair=(call.radio_id, call.target_radio_id),
             source_radio=_decoded_radio(call),
             time_source=call.time_source,
+            source_instance=call.source_instance,
+            site_id=call.site_id,
+            sha256=call.sha256,
+            encrypted=call.encrypted,
         )
 
     @classmethod
@@ -264,6 +287,9 @@ class Interval:
         record: Any,
         unit_pair: tuple[int | None, int | None] = (None, None),
         source_radio: int | None = None,
+        *,
+        source_instance: str | None = None,
+        site_id: int | None = None,
     ) -> Interval:
         """The same view of a :class:`app.ingest.parser.CallRecord`, so a recording can be
         matched *before* it is written — which is what tells ingest whether to count it in
@@ -274,6 +300,10 @@ class Interval:
         the caller (:func:`find_match_for_record`) looks them up first.  Both ``None`` for a
         group call, and for a unit call whose radios the archive has never seen — which is
         the same statement as "there is no earlier copy of this to match".
+
+        ``source_instance`` and ``site_id`` are the caller's too: the receiver is named in
+        the push's ``sourceQuality``, not on the record, and the site is a row the record
+        only names.
         """
         tgids = tuple(record.talkgroup_ids or ())
         if not tgids and record.tgid is not None:
@@ -293,6 +323,10 @@ class Interval:
             unit_pair=unit_pair,
             source_radio=source_radio,
             time_source=getattr(record, "time_source", None),
+            source_instance=source_instance,
+            site_id=site_id,
+            sha256=getattr(record, "sha256", None) or None,
+            encrypted=getattr(record, "encrypted", None),
         )
 
 
@@ -309,6 +343,10 @@ def _decoded_radio(call: Call) -> int | None:
     session = Session.object_session(call)
     radio = session.get(Radio, call.radio_id) if session is not None else None
     return None if radio is not None and radio.radio_id == 0 else call.radio_id
+
+
+#: ``matches`` rulings the exact rung honours: identical bytes do not overrule them.
+HASH_RUNG_REFUSALS = frozenset({"same recorder", "encryption differs"})
 
 
 @dataclass(frozen=True)
@@ -373,6 +411,17 @@ def matches(a: Interval, b: Interval, cfg: ReconcileConfig) -> MatchResult:
     A shared **frequency** is the channel only when at least one side has no talkgroup: two
     calls that each name a talkgroup, and not the same one, are never one transmission.
 
+    Whatever the timing, three things refuse a pair once the channel agrees:
+
+    * **the same recorder** — both name the same ``source_instance`` and the same site, and
+      the bytes differ.  One receiver hears each transmission once; identical bytes are a
+      retransmit and still match.
+    * **encryption differs** — one copy says encrypted, the other says clear.
+    * on rungs 3 and 4 only, two known **traffic frequencies** that differ at the same
+      known site (another site carries the same call on its own channel).
+
+    An unknown (``None``) value is never evidence for a refusal.
+
     The one thing no rung will do is match two transmissions that merely follow each other
     on a talkgroup.
     """
@@ -409,6 +458,25 @@ def matches(a: Interval, b: Interval, cfg: ReconcileConfig) -> MatchResult:
             key = f"frequency:{a.frequency_hz}"
         else:
             return MatchResult(False, "different channel")
+
+    # One receiver on one site records each transmission once.  Two different recordings
+    # from the same one are two transmissions, however they line up — a recorder that
+    # sends the same bytes twice (a retransmit) is the exception.  Refused *after* the
+    # channel key is set: the exact rung reads ``key`` to ask "same channel?", and identical
+    # bytes pass here anyway.
+    if (
+        a.source_instance is not None
+        and a.source_instance == b.source_instance
+        and a.site_id is not None
+        and a.site_id == b.site_id
+        and not (a.sha256 and a.sha256 == b.sha256)
+    ):
+        return MatchResult(False, "same recorder", key=key)
+    # Encryption is per transmission and both receivers decode the same header: a clear
+    # call and an encrypted one are two calls (65 encrypted calls were hidden behind a
+    # 0.144 s clear blip).  An unknown flag is not a disagreement.
+    if a.encrypted is not None and b.encrypted is not None and a.encrypted != b.encrypted:
+        return MatchResult(False, "encryption differs", key=key)
 
     skew = timedelta(seconds=cfg.skew_s)
     start = max(a.started_at - skew, b.started_at - skew)
@@ -456,10 +524,24 @@ def matches(a: Interval, b: Interval, cfg: ReconcileConfig) -> MatchResult:
     same_radio = (
         a.source_radio is None or b.source_radio is None or a.source_radio == b.source_radio
     )
+    # Rungs 3 and 4 match on very little — two short recordings near each other — so they
+    # also refuse two known, different traffic frequencies *heard at the same site*: one
+    # site carries one transmission on one voice channel.  Across sites the frequency says
+    # nothing — a multi-site or simulcast system puts the same call on a different channel
+    # at every site — and neither does it when a site is unknown.  Rungs 1 and 2 have
+    # enough timing evidence not to need it.
+    same_frequency = (
+        a.frequency_hz is None
+        or b.frequency_hz is None
+        or a.frequency_hz == b.frequency_hz
+        or a.site_id is None
+        or a.site_id != b.site_id
+    )
     if (
         a.duration_s < short
         and b.duration_s < short
         and same_radio
+        and same_frequency
         and abs((a.started_at - b.started_at).total_seconds())
         <= min(cfg.skew_s, SHORT_CALL_MAX_START_DELTA_S)
         and abs(a.duration_s - b.duration_s) <= SHORT_CALL_MAX_DURATION_DELTA_S
@@ -478,7 +560,7 @@ def matches(a: Interval, b: Interval, cfg: ReconcileConfig) -> MatchResult:
     # during the longer call, measured with the one offset whose size and direction the
     # archive knows (a ``file_write`` copy is 1.7 s late) taken back out and no other slack,
     # and two different radios never make one transmission (rung 3's guard).
-    if shorter <= cfg.fragment_s and longer > shorter and same_radio:
+    if shorter <= cfg.fragment_s and longer > shorter and same_radio and same_frequency:
         inner, outer = (a, b) if a.duration_s <= b.duration_s else (b, a)
         if (
             inner.started_at >= outer.started_at - skew
@@ -745,7 +827,15 @@ def _find(
             # exactly when kind and channel agree, whatever it then says about the timing.
             if primary.system_id != system_id or (primary.kind or "group") != interval.kind:
                 continue
-            if not matches(interval, Interval.of(primary), cfg).key:
+            channel = matches(interval, Interval.of(primary), cfg)
+            if not channel.key:
+                continue
+            # The hit may be a sibling hidden behind ``primary``: identical bytes prove the
+            # newcomer is the sibling's recording, not the primary's transmission.  What
+            # ``matches`` refuses outright (the same recorder with other bytes, a clear call
+            # against an encrypted one) stays refused — a voiceless blip once rode a
+            # sibling's hash into another recording from its own receiver.
+            if channel.rule in HASH_RUNG_REFUSALS:
                 continue
             return primary, MatchResult(True, "identical sha256", key=f"sha256:{sha256[:12]}")
 
@@ -852,6 +942,8 @@ def find_match_for_record(
     record: Any,
     system_id: int,
     cfg: ReconcileConfig,
+    *,
+    source_instance: str | None = None,
 ) -> tuple[Call | None, MatchResult]:
     """The same question asked of a :class:`~app.ingest.parser.CallRecord` that has not
     been written yet — how both ingest paths learn, before the insert, that this recording
@@ -866,9 +958,23 @@ def find_match_for_record(
         and target_radio is not None
         else (None, None)
     )
+    # The site row the call will be filed under — read, never created: a site the archive
+    # has not seen yet cannot be the site of an earlier copy.
+    site_name = getattr(record, "site", None)
+    site_id = (
+        session.scalar(select(Site.id).where(Site.system_id == system_id, Site.name == site_name))
+        if site_name
+        else None
+    )
     return _find(
         session,
-        interval=Interval.of_record(record, unit_pair, source_radio=source_radio),
+        interval=Interval.of_record(
+            record,
+            unit_pair,
+            source_radio=source_radio,
+            source_instance=source_instance,
+            site_id=site_id,
+        ),
         system_id=system_id,
         sha256=record.sha256,
         file_path=record.file_path,
@@ -1693,8 +1799,14 @@ class UploadDecision:
     match: MatchResult | None = None
 
 
-def reconcile_lookup(session: Session, record: Any, settings: Settings) -> UploadDecision:
-    """Take the channel locks and find the copy this push duplicates, if any."""
+def reconcile_lookup(
+    session: Session, record: Any, settings: Settings, *, source_instance: str | None = None
+) -> UploadDecision:
+    """Take the channel locks and find the copy this push duplicates, if any.
+
+    ``source_instance`` is the receiver the push names in ``sourceQuality``: a second,
+    different recording from the same receiver and site is never a copy (:func:`matches`).
+    """
     from app.ingest.service import find_duplicate, lock_dedupe  # noqa: PLC0415 - cycle
 
     cfg = ReconcileConfig.of(settings)
@@ -1732,7 +1844,9 @@ def reconcile_lookup(session: Session, record: Any, settings: Settings) -> Uploa
             else (None, None)
         ),
     )
-    matched, match = find_match_for_record(session, record, system_id, cfg)
+    matched, match = find_match_for_record(
+        session, record, system_id, cfg, source_instance=source_instance
+    )
     return UploadDecision(
         matched_id=matched.id if matched is not None else None, match=match
     )

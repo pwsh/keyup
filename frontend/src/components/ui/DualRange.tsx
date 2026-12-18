@@ -44,6 +44,7 @@ export function DualRange({
   labelLow,
   labelHigh,
   tip,
+  wrap = false,
   className,
 }: {
   min: number;
@@ -56,9 +57,16 @@ export function DualRange({
   labelLow: string;
   labelHigh: string;
   tip: string;
+  /**
+   * The scale is a circle (a clock): the thumbs may pass each other, and `low` above `high`
+   * is the window that runs off the end and round to the start.
+   */
+  wrap?: boolean;
   className?: string;
 }) {
   const pct = (v: number) => ((v - min) / (max - min)) * 100;
+  const wrapped = wrap && low > high;
+  const fill = (from: number, to: number) => ({ left: `${from}%`, width: `${Math.max(0, to - from)}%` });
   // Which input is on top, recomputed as the pointer crosses the track — so the
   // thumb under the cursor is always the one that will be grabbed.
   const [reaching, setReaching] = useState<"low" | "high">("high");
@@ -81,8 +89,14 @@ export function DualRange({
           <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-line" />
           <div
             className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-accent"
-            style={{ left: `${pct(low)}%`, width: `${Math.max(0, pct(high) - pct(low))}%` }}
+            style={fill(pct(low), wrapped ? 100 : pct(high))}
           />
+          {wrapped ? (
+            <div
+              className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-accent"
+              style={fill(0, pct(high))}
+            />
+          ) : null}
           <input
             type="range"
             aria-label={labelLow}
@@ -90,7 +104,10 @@ export function DualRange({
             max={max}
             step={step}
             value={low}
-            onChange={(e) => onChange(Math.min(Number(e.target.value), high), high)}
+            aria-valuetext={format(low)}
+            onChange={(e) =>
+              onChange(wrap ? Number(e.target.value) : Math.min(Number(e.target.value), high), high)
+            }
             className={cn(
               reaching === "low" ? "z-20" : "z-10",
               "pointer-events-none absolute inset-x-0 top-0 h-6 w-full appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-moz-range-thumb]:pointer-events-auto",
@@ -104,7 +121,10 @@ export function DualRange({
             max={max}
             step={step}
             value={high}
-            onChange={(e) => onChange(low, Math.max(Number(e.target.value), low))}
+            aria-valuetext={format(high)}
+            onChange={(e) =>
+              onChange(low, wrap ? Number(e.target.value) : Math.max(Number(e.target.value), low))
+            }
             className={cn(
               reaching === "high" ? "z-20" : "z-10",
               "pointer-events-none absolute inset-x-0 top-0 h-6 w-full appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-moz-range-thumb]:pointer-events-auto",

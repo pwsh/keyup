@@ -433,6 +433,61 @@ def reconcile_repair_fragments_cmd(
         session.close()
 
 
+@app.command("unmerge-same-instance")
+def unmerge_same_instance_cmd(
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run/--apply", help="count without writing (the default)"),
+    ] = True,
+    since: Annotated[
+        str | None,
+        typer.Option("--since", help="only duplicates started at or after this date (default: all history)"),
+    ] = None,
+    until: Annotated[
+        str | None,
+        typer.Option("--until", help="only duplicates started before this date (YYYY-MM-DD or ISO)"),
+    ] = None,
+    batch: Annotated[
+        int, typer.Option("--batch", help="duplicates examined per committed transaction")
+    ] = FRAGMENT_BATCH_SIZE,
+) -> None:
+    """Free the calls reconciliation hid behind another transmission from the same recorder.
+
+    Re-judges, with the fixed rules, every duplicate whose pair has the same non-null
+    ``source_instance`` and site with different bytes, ``encrypted`` flags that disagree, or
+    two known frequencies at one known site under a ``short-call`` / ``fragment inside`` ruling — over the
+    whole archive unless ``--since``/``--until`` narrow it — and makes the ones they refuse
+    primaries again: ``duplicate_of`` cleared, back in their conversation, transcription
+    queued in the backlog band when the audio is present and the call is not encrypted.
+    No ``call.new`` or webhook is sent for history, and the requeued transcription of a call
+    older than a day finishes quietly.  ``--dry-run`` is the default; pass ``--apply`` to
+    write.  Committed every ``--batch`` rows; idempotent.
+    """
+    from app.repair_same_instance_duplicates import unmerge_same_instance
+
+    def progress(event: dict[str, Any]) -> None:
+        typer.echo(
+            "  through call {cursor}: examined {examined}, refused {refused}, repaired "
+            "{repaired}, re-matched {rematched}, queued {queued}".format(**event),
+            err=True,
+        )
+
+    session = _session()
+    try:
+        report = unmerge_same_instance(
+            session,
+            get_settings(),
+            since=_cli_moment(since, "--since"),
+            until=_cli_moment(until, "--until"),
+            dry_run=dry_run,
+            batch=batch,
+            progress=progress,
+        )
+        _echo(report.as_dict())
+    finally:
+        session.close()
+
+
 # --------------------------------------------------------------------------------------
 # repairs
 # --------------------------------------------------------------------------------------
@@ -931,6 +986,32 @@ def refile_audio_cmd(
         session.close()
 
 
+@app.command("orphan-audio")
+def orphan_audio_cmd(
+    older_than_hours: Annotated[
+        float, typer.Option("--older-than-hours", help="ignore files younger than this")
+    ] = 24.0,
+    limit: Annotated[int, typer.Option("--limit", help="how many files to list")] = 200,
+) -> None:
+    """Report uploaded recordings under ``uploads/`` that no call row names.
+
+    A crash between writing an upload's file and committing its row leaves one behind.  This
+    reads the tree and the ``calls`` table and prints counts, bytes, days and the first
+    ``--limit`` paths.  It never deletes or changes anything.
+    """
+    from app.orphan_audio import find_orphans
+
+    session = _session()
+    try:
+        _echo(
+            find_orphans(
+                session, get_settings(), older_than_hours=older_than_hours, limit=limit
+            )
+        )
+    finally:
+        session.close()
+
+
 @app.command("backfill-ingest-priority")
 def backfill_ingest_priority_cmd(
     apply: Annotated[
@@ -1068,6 +1149,63 @@ def transcripts_flag_hallucinations_cmd(
     finally:
         session.close()
 
+
+
+@app.command("requeue-outage-failures")
+def requeue_outage_failures_cmd(
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run/--apply", help="count without writing (the default)"),
+    ] = True,
+    batch: Annotated[
+        int, typer.Option("--batch", help="jobs requeued per committed transaction")
+    ] = 500,
+) -> None:
+    """Requeue the transcription jobs an STT outage failed for good.
+
+    Selects ``failed`` jobs with no ``parked_reason`` whose ``last_error`` is a
+    ``RequestFailedEverywhereError`` naming only outage-class causes (HTTP 5xx, give-ups
+    after retries, refused or dropped connections) — what the router filed as the
+    recording's fault before it learned to tell a struggling server from a bad file — and
+    jobs parked as ``outage_requeue_cap`` whose last error was an outage.
+    Prints the count, the time span and sample ids; ``--apply`` requeues them exactly as
+    ``POST /api/admin/jobs/requeue`` would.  Idempotent.
+    """
+    from app.repair_outage_failures import requeue_outage_failures
+
+    session = _session()
+    try:
+        _echo(requeue_outage_failures(session, dry_run=dry_run, batch=batch))
+    finally:
+        session.close()
+
+
+@app.command("demote-nospeech-transcripts")
+def demote_nospeech_transcripts_cmd(
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run/--apply", help="count without writing (the default)"),
+    ] = True,
+    batch: Annotated[
+        int, typer.Option("--batch", help="calls demoted per committed transaction")
+    ] = 500,
+) -> None:
+    """Demote engine transcripts of calls the audio pass found silent.
+
+    Selects calls whose ``audio_meta.content`` is ``none`` or ``static`` and whose
+    ``transcript_status`` is ``done`` — a transcription that beat the audio pass — leaving
+    out any whose primary transcript a person wrote or corrected.  ``--apply`` moves each
+    to ``skipped`` with no text, relabels the transcript row ``noise`` (its text is kept)
+    and withdraws a ``call.transcribed`` webhook still waiting to go.  No live events are
+    sent.  Idempotent.
+    """
+    from app.repair_nospeech_transcripts import demote_nospeech_transcripts
+
+    session = _session()
+    try:
+        _echo(demote_nospeech_transcripts(session, dry_run=dry_run, batch=batch))
+    finally:
+        session.close()
 
 
 # --------------------------------------------------------------------------------------

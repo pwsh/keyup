@@ -8,6 +8,7 @@ import time
 import pytest
 
 from app.stt.base import (
+    BackendError,
     BackendHealth,
     BackendUnavailableError,
     ModelNotInstalledError,
@@ -15,7 +16,9 @@ from app.stt.base import (
     TranscriptionError,
 )
 from app.stt.router import (
+    MIN_RECENT_SUCCESSES,
     SUCCESS_EVIDENCE_S,
+    AllBackendsBusyError,
     BackendRouter,
     NoBackendAvailableError,
     NoBackendEnabledError,
@@ -238,6 +241,54 @@ def test_single_busy_backend_blocks_rather_than_failing(tmp_path):
     for t in threads:
         t.join(timeout=15)
     assert backend.calls == 3 and backend.max_in_flight == 1
+
+
+def _busy(router, backend, tmp_path, name):
+    """Occupy one slot of ``backend`` in a thread of its own; returns once it is inside."""
+    before = backend.calls
+    thread = threading.Thread(target=router.transcribe, args=(tmp_path / name,), kwargs={"prefer": backend.name})
+    thread.start()
+    deadline = time.monotonic() + 5
+    while backend.calls == before and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return thread
+
+
+def test_a_thread_with_every_slot_taken_gets_whichever_frees_first(tmp_path):
+    """It used to wait on the last candidate only — the slowest backend, by priority."""
+    gpu = FakeBackend("gpu", priority=10, delay=0.2)
+    cpu = FakeBackend("cpu", priority=90, delay=2.0)
+    router = BackendRouter([gpu, cpu], acquire_timeout_s=10)
+    threads = [_busy(router, gpu, tmp_path, "a.mp3"), _busy(router, cpu, tmp_path, "b.mp3")]
+
+    started = time.monotonic()
+    assert router.transcribe(tmp_path / "c.mp3").backend_name == "gpu"
+    assert time.monotonic() - started < 1.5
+    for thread in threads:
+        thread.join(timeout=10)
+
+
+def test_a_failover_waits_for_the_backends_it_has_not_tried(tmp_path):
+    """The busy backend skipped on the way past is still a candidate after the free one fails."""
+    gpu = FakeBackend("gpu", priority=10, delay=0.3)
+    cpu = FakeBackend("cpu", priority=90, error=TranscriptionError("boom", backend="cpu"))
+    router = BackendRouter([gpu, cpu], acquire_timeout_s=10)
+    thread = _busy(router, gpu, tmp_path, "a.mp3")
+    assert router.transcribe(tmp_path / "b.mp3").backend_name == "gpu"
+    assert cpu.calls == 1
+    thread.join(timeout=10)
+
+
+def test_no_slot_at_all_is_its_own_error_and_gives_nothing_back_twice(tmp_path):
+    """Nobody tried the recording, so nobody failed on it; and the slot count stays right."""
+    gpu = FakeBackend("gpu", delay=0.5)
+    router = BackendRouter([gpu], acquire_timeout_s=0.05)
+    thread = _busy(router, gpu, tmp_path, "a.mp3")
+    with pytest.raises(AllBackendsBusyError, match="busy"):
+        router.transcribe(tmp_path / "b.mp3")
+    thread.join(timeout=10)
+    assert gpu.max_in_flight == 1
+    assert router.transcribe(tmp_path / "c.mp3").backend_name == "gpu"
 
 
 # --------------------------------------------------------------------------- stats
@@ -483,9 +534,10 @@ def test_a_health_flip_notifies_the_publisher(tmp_path):  # noqa: ARG001
 
 
 def served_others(router: BackendRouter, *backends: FakeBackend, tmp_path) -> None:  # noqa: ANN001
-    """Every backend transcribes somebody else's call first: the evidence it is working."""
-    for backend in backends:
-        router.transcribe(tmp_path / "other.mp3", prefer=backend.name)
+    """Every backend transcribes somebody else's calls first: the evidence it is working."""
+    for _ in range(MIN_RECENT_SUCCESSES):
+        for backend in backends:
+            router.transcribe(tmp_path / "other.mp3", prefer=backend.name)
 
 
 def test_every_serving_backend_timing_out_on_one_file_is_not_an_outage(tmp_path):
@@ -500,18 +552,138 @@ def test_every_serving_backend_timing_out_on_one_file_is_not_an_outage(tmp_path)
         router.transcribe(tmp_path / "poison.mp3")
 
     assert not isinstance(excinfo.value, NoBackendAvailableError)
-    assert all(b.calls == 2 for b in backends)  # one success each, then one try at the file
+    # its successes on other calls, then one try at the file
+    assert all(b.calls == MIN_RECENT_SUCCESSES + 1 for b in backends)
     assert "p2: no answer within 110s" in str(excinfo.value)
 
 
-def test_an_http_error_on_every_serving_backend_is_the_recordings_too(tmp_path):
+def test_a_4xx_on_two_serving_backends_is_the_recordings(tmp_path):
     a, b = FakeBackend("a"), FakeBackend("b", priority=500)
     router = BackendRouter([a, b])
     served_others(router, a, b, tmp_path=tmp_path)
     a.error = TranscriptionError("HTTP 422 from a: bad audio", backend="a")
-    b.error = BackendUnavailableError("b: giving up after 3 attempt(s): 500", backend="b", reached=True)
+    b.error = TranscriptionError("HTTP 400 from b: could not decode", backend="b")
     with pytest.raises(RequestFailedEverywhereError):
         router.transcribe(tmp_path / "poison.mp3")
+
+
+def test_5xx_after_retries_is_an_outage_even_on_a_server_that_serves_others(tmp_path):
+    """2026-12-04: one server answered HTTP 500 to most requests and 200 to a few.  Its
+    stray successes kept "served somebody lately" true, and 297 jobs were failed for good."""
+    a, b = FakeBackend("a"), FakeBackend("b", priority=500)
+    router = BackendRouter([a, b])
+    served_others(router, a, b, tmp_path=tmp_path)
+    for x in (a, b):
+        x.error = BackendUnavailableError(
+            f"{x.name}: giving up after 3 attempt(s): HTTP 500 from {x.name}: Internal Server Error",
+            backend=x.name,
+            reached=True,
+        )
+    with pytest.raises(NoBackendAvailableError) as excinfo:
+        router.transcribe(tmp_path / "a.mp3")
+    assert not isinstance(excinfo.value, RequestFailedEverywhereError)
+
+
+def test_one_serving_backend_on_its_own_with_a_5xx_is_an_outage(tmp_path):
+    """The production shape: a single backend, HTTP 500 after its retries."""
+    a = FakeBackend("a")
+    router = BackendRouter([a])
+    served_others(router, a, tmp_path=tmp_path)
+    a.error = BackendUnavailableError(
+        "a: giving up after 3 attempt(s): HTTP 500 from a: Internal Server Error",
+        backend="a",
+        reached=True,
+    )
+    with pytest.raises(NoBackendAvailableError) as excinfo:
+        router.transcribe(tmp_path / "a.mp3")
+    assert not isinstance(excinfo.value, RequestFailedEverywhereError)
+
+
+def test_one_witness_is_not_enough_when_a_second_backend_exists(tmp_path):
+    """A 422 from one server and a refused connection from the other: only one opinion."""
+    a, b = FakeBackend("a"), FakeBackend("b", priority=500)
+    router = BackendRouter([a, b])
+    served_others(router, a, b, tmp_path=tmp_path)
+    a.error = TranscriptionError("HTTP 422 from a: bad audio", backend="a")
+    b.error = BackendUnavailableError("b: connection refused", backend="b")
+    with pytest.raises(NoBackendAvailableError) as excinfo:
+        router.transcribe(tmp_path / "a.mp3")
+    assert not isinstance(excinfo.value, RequestFailedEverywhereError)
+
+
+def test_two_witnesses_outweigh_a_third_backend_that_is_down(tmp_path):
+    a, b, c = FakeBackend("a"), FakeBackend("b", priority=200), FakeBackend("c", priority=300)
+    router = BackendRouter([a, b, c])
+    served_others(router, a, b, c, tmp_path=tmp_path)
+    a.error = TranscriptionError("HTTP 422 from a: bad audio", backend="a")
+    b.error = TranscriptionError("HTTP 422 from b: bad audio", backend="b")
+    c.error = BackendUnavailableError("c: connection refused", backend="c")
+    with pytest.raises(RequestFailedEverywhereError):
+        router.transcribe(tmp_path / "poison.mp3")
+
+
+def test_a_lone_backend_rejecting_the_file_is_the_recordings(tmp_path):
+    """With one backend there is no second opinion to wait for: a definite rejection (a
+    4xx, a decode error) from a server that is serving everybody else counts."""
+    a = FakeBackend("a")
+    router = BackendRouter([a])
+    served_others(router, a, tmp_path=tmp_path)
+    a.error = TranscriptionError("HTTP 422 from a: could not decode audio", backend="a")
+    with pytest.raises(RequestFailedEverywhereError):
+        router.transcribe(tmp_path / "poison.mp3")
+
+
+def test_a_lone_backend_timing_out_is_an_outage(tmp_path):
+    """A timeout is not a definite rejection: one server alone cannot tell a wedged GPU from
+    a bad file, so the job parks as recoverable (OUTAGE_REQUEUE_CAP is the backstop)."""
+    a = FakeBackend("a")
+    router = BackendRouter([a])
+    served_others(router, a, tmp_path=tmp_path)
+    a.error = RequestTimeoutError("a: no answer within 110s", backend="a")
+    with pytest.raises(NoBackendAvailableError):
+        router.transcribe(tmp_path / "a.mp3")
+
+
+@pytest.mark.parametrize("status", [401, 403, 408, 429])
+def test_an_access_or_rate_limit_4xx_is_an_outage(tmp_path, status):
+    a, b = FakeBackend("a"), FakeBackend("b", priority=500)
+    router = BackendRouter([a, b])
+    served_others(router, a, b, tmp_path=tmp_path)
+    for x in (a, b):
+        x.error = TranscriptionError(f"HTTP {status} from {x.name}", backend=x.name, outage=True)
+    with pytest.raises(NoBackendAvailableError) as excinfo:
+        router.transcribe(tmp_path / "a.mp3")
+    assert not isinstance(excinfo.value, RequestFailedEverywhereError)
+
+
+def test_a_backend_failing_most_of_its_recent_work_is_not_a_witness(tmp_path):
+    """One stray success is not health: the recent success ratio has to be high too."""
+    a, b = FakeBackend("a"), FakeBackend("b", priority=500)
+    router = BackendRouter([a, b])
+    served_others(router, a, b, tmp_path=tmp_path)
+    # …and then mostly fails everybody else's calls as well
+    for x in (a, b):
+        x.error = RequestTimeoutError(f"{x.name}: no answer within 110s", backend=x.name)
+    for _ in range(4):
+        with pytest.raises(BackendError):
+            router.transcribe(tmp_path / "other.mp3")
+    for x in (a, b):
+        x.error = TranscriptionError(f"HTTP 422 from {x.name}: bad audio", backend=x.name)
+    with pytest.raises(NoBackendAvailableError) as excinfo:
+        router.transcribe(tmp_path / "poison.mp3")
+    assert not isinstance(excinfo.value, RequestFailedEverywhereError)
+
+
+def test_a_few_successes_are_not_enough_evidence(tmp_path):
+    a, b = FakeBackend("a"), FakeBackend("b", priority=500)
+    router = BackendRouter([a, b])
+    for x in (a, b):
+        router.transcribe(tmp_path / "other.mp3", prefer=x.name)  # one success each
+    for x in (a, b):
+        x.error = TranscriptionError(f"HTTP 422 from {x.name}: bad audio", backend=x.name)
+    with pytest.raises(NoBackendAvailableError) as excinfo:
+        router.transcribe(tmp_path / "poison.mp3")
+    assert not isinstance(excinfo.value, RequestFailedEverywhereError)
 
 
 def test_refused_connections_everywhere_are_an_outage(tmp_path):
@@ -546,7 +718,9 @@ def test_timeouts_with_no_recent_success_are_an_outage(tmp_path):
 
     served_others_long_ago = time.monotonic() - SUCCESS_EVIDENCE_S - 60
     for x in (a, b):
-        router._stats[x.name].last_success_mono = served_others_long_ago
+        stats = router._stats[x.name]
+        stats.outcomes.clear()
+        stats.outcomes.extend([(served_others_long_ago, True)] * MIN_RECENT_SUCCESSES)
     with pytest.raises(NoBackendAvailableError):
         router.transcribe(tmp_path / "a.mp3")
 

@@ -243,7 +243,14 @@ def notify(session: Session, event: str, payload: dict[str, Any]) -> None:
 
     The payload is ``{"event": ..., **payload}``.  ``pg_notify`` refuses payloads over
     8000 bytes, so callers should send identifiers, not rows; the API re-reads the call.
+
+    An event the alert rules fire on is also queued for them, in this transaction: the bus
+    forgets whatever nobody was listening to, and a page must not be forgotten
+    (:func:`app.alerts.queue_event`).
     """
+    from app.alerts import queue_event  # noqa: PLC0415 - app.alerts imports the settings table
+
+    queue_event(session, event, payload)
     body = json.dumps({"event": event, **payload}, default=str)
     if len(body.encode()) > 7900:  # pragma: no cover - defensive
         body = json.dumps({"event": event, "id": payload.get("id")}, default=str)

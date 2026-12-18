@@ -77,7 +77,7 @@ export function RadioDetail() {
               <Pencil size={14} aria-hidden="true" /> Edit
             </Button>
             <Link
-              to={`/calls?radio=${detail.id}`}
+              to={`/calls?radio=${detail.id}&category=all`}
               className="inline-flex h-8 items-center rounded-md border border-line px-2.5 text-sm text-ink hover:bg-surface-2"
             >
               Filter the calls page

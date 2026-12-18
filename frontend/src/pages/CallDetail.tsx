@@ -10,6 +10,7 @@ import {
   MoreHorizontal,
   Play,
   RefreshCw,
+  Siren,
   SlidersHorizontal,
   Star,
   Trash2,
@@ -50,6 +51,7 @@ import { callSummary } from "../lib/callSummary";
 import { copyAndToast } from "../lib/clipboard";
 import { cn } from "../lib/cn";
 import {
+  airModeLabel,
   audioProfileLabel,
   callTalkgroupLabel,
   categoryLabel,
@@ -220,6 +222,7 @@ export function CallDetail() {
     [detail],
   );
   const analog = analogFacts(detail?.raw.raw_meta);
+  const airMode = airModeLabel(detail?.audio_type);
 
   // `CallDetail.conversation` is the conversation *record*; its calls come from
   // `GET /conversations/{id}`, which is one extra request but keeps the call
@@ -348,6 +351,11 @@ export function CallDetail() {
               </span>
               <span className="tabular-nums text-muted">TG {detail.tgid}</span>
               {detail.agency_code ? <span>{agencyName(detail.agency_code)}</span> : null}
+              {/* When and who, up here: they were only in the folded recording details. */}
+              <time dateTime={detail.started_at} className="tabular-nums">
+                {formatCallTime(detail.started_at)}
+              </time>
+              {detail.radio_label ? <span className="tabular-nums">{detail.radio_label}</span> : null}
             </p>
           </div>
         </div>
@@ -357,7 +365,7 @@ export function CallDetail() {
         detail.emergency ||
         detail.encrypted ||
         detail.tone_detected ||
-        detail.audio_type ||
+        airMode ||
         analog ? (
           <div className="flex flex-wrap items-center gap-1.5 border-t border-line px-4 py-2">
             {detail.patch_label ? (
@@ -367,7 +375,7 @@ export function CallDetail() {
                 a patch is only interesting next to what its members do apart. */}
             {detail.patch_member_tgids.map((tgid) => (
               <Tip key={tgid} label={HELP["call.header.patch"]}>
-                <Link to={`/calls?talkgroup=${tgid}&preset=7d`} className={chipClass(false)}>
+                <Link to={`/calls?talkgroup=${tgid}&preset=7d&category=all`} className={chipClass(false)}>
                   {tgid}
                   {talkgroupByTgid.get(tgid) ? (
                     <span className="text-[11px] opacity-80">{talkgroupByTgid.get(tgid)}</span>
@@ -378,7 +386,19 @@ export function CallDetail() {
             {detail.duplicate_of ? (
               <StatusChip status="duplicate" tip={HELP["call.header.duplicate"]} />
             ) : null}
-            {detail.emergency ? <StatusChip status="failed" tip={HELP["call.header.emergency"]} /> : null}
+            {/* `failed` only borrows the critical tone; the words are the call's. */}
+            {detail.emergency ? (
+              <StatusChip
+                status="failed"
+                label={
+                  <>
+                    <Siren size={11} aria-hidden="true" />
+                    Emergency
+                  </>
+                }
+                tip={HELP["call.header.emergency"]}
+              />
+            ) : null}
             {/* A page is the badge a reader is scanning the header for; the tone segments
                 behind it are on the chip, because "625 Hz then 750 Hz" is what says which
                 agency's encoder sent it. */}
@@ -426,10 +446,10 @@ export function CallDetail() {
                 </span>
               </Tip>
             ) : null}
-            {detail.audio_type ? (
+            {airMode ? (
               <Tip label={HELP["call.header.audioType"]}>
                 <span className="rounded border border-line px-1.5 py-0.5 text-[11px] text-ink-2">
-                  {detail.audio_type}
+                  {airMode}
                 </span>
               </Tip>
             ) : null}
@@ -505,11 +525,12 @@ export function CallDetail() {
 
       <Tabs
         idPrefix="call"
+        // One line that scrolls, rather than "Links" wrapping alone onto a second.
         items={TABS}
         value={tab}
         onChange={setTab}
         label="Call sections"
-        listClassName="flex flex-wrap gap-1 border-b border-line pb-2"
+        listClassName="flex flex-nowrap gap-1 overflow-x-auto scrollbar-thin border-b border-line pb-2"
       />
 
       {tab === "transcript" ? (

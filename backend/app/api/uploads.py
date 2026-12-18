@@ -23,7 +23,9 @@ Two defenses, in order:
 
 from __future__ import annotations
 
+import errno
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -143,10 +145,40 @@ def stream_to_path(upload: UploadFile, target: Path, limit: int) -> int:
                 if written > limit:
                     raise UploadTooLarge(f"more than {limit} bytes")
                 handle.write(chunk)
+            # On the disk, not only in the page cache: the recorder deletes its own copy once
+            # the call is acknowledged, and a power cut must not leave the row with a
+            # truncated file.  An error here is an upload that failed, and is answered so.
+            handle.flush()
+            os.fsync(handle.fileno())
     except BaseException:
         target.unlink(missing_ok=True)
         raise
     return written
+
+
+def fsync_directories(leaf: Path, root: Path) -> None:
+    """Sync ``leaf`` and every parent up to and including ``root``.
+
+    A rename, and a directory this push may have been the first to create, are entries in
+    the directory above; each is only durable once that directory is synced.  A clean
+    directory costs next to nothing.  Only ``EIO`` is raised, because that is a failing disk.
+    Anything else (a network mount that cannot sync a directory, a parent this user may not
+    open) is logged and passed over: the file itself is synced already, and refusing every
+    call is worse than the power cut this guards against.
+    """
+    for directory in (leaf, *leaf.parents):
+        try:
+            fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            if exc.errno == errno.EIO:
+                raise
+            log.warning("uploads: could not sync the directory %s: %s", directory, exc)
+        if directory == root:
+            return
 
 
 async def read_import_payload(
@@ -195,6 +227,7 @@ __all__ = [
     "body_size_guard",
     "check_content_length",
     "enforce_body_limit",
+    "fsync_directories",
     "limit_for",
     "read_import_payload",
     "stream_to_path",

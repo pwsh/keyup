@@ -28,6 +28,16 @@ and stored as it will be sent.  A retry three hours later re-sends what was true
 event happened rather than what is true now, which is what an event log means by an event;
 it also means a delivery survives the call being deleted by retention.
 
+**An outage belongs to the endpoint, not to the rows.**  There is one receiver, so when it
+cannot be reached or answers 502/503/504, 408 or 429, the tick stops and the *endpoint* is
+left alone for 30 s, then 1, 2, 4 and 5 minutes; the rows behind it spend nothing.  A plain
+500 is taken to be about the one body until :data:`SUSPECT_ROWS` different rows in a row get
+one.  A delivery is given up by **age** (``webhook_max_age_hours``, 24), not by counting an
+outage's tries; a 4xx parks it at once, and :data:`MAX_BODY_FAILURES` plain 500s do while
+other deliveries are being accepted.
+Events about one subject keep their order: a row waits while an older one
+for the same call is still pending.
+
 **Never raises.**  Every entry point here swallows its own failures into the log, because
 losing a webhook must never fail an ingest, a transcription or an API request.
 
@@ -44,13 +54,15 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.alerts import call_pages, scrub_secrets
@@ -65,6 +77,22 @@ log = logging.getLogger("app.webhooks")
 #: transcription worker, so the backoff an operator already knows is the one they get.
 BACKOFF_BASE_S = 30
 MAX_BACKOFF_S = 3600
+#: The *endpoint's* pause follows the same curve to a much lower cap, because the cap is also
+#: how late a receiver that has come back hears from us, and the cost is one request.
+MAX_ENDPOINT_BACKOFF_S = 300
+
+#: Answers that say "not now" about the receiver itself, whatever was sent: a proxy with
+#: nothing behind it, or a rate limit.  Any other 5xx may be about this one body.
+OUTAGE_STATUSES = frozenset({408, 429, 502, 503, 504})
+
+#: A plain 5xx is first taken to be about the body that got it.  This many *different* rows
+#: failing with nothing accepted in between is the receiver, and pauses it.
+SUSPECT_ROWS = 3
+#: How many plain 5xx one row gets, over about an hour, before it is parked.  Counted in
+#: ``last_error`` (``refused 3 times: …``) and not in ``attempts``, which outage probes also
+#: move: a delivery must not be parked for having waited out somebody's downtime.
+MAX_BODY_FAILURES = 8
+_BODY_FAILURES_RE = re.compile(r"^refused (\d+) times: ")
 
 #: The header naming the event, so a receiver can route without parsing the body.
 EVENT_HEADER = "X-Keyup-Event"
@@ -419,30 +447,59 @@ def enqueue_link_event(
 # --------------------------------------------------------------------------------------
 
 
-def claim(session: Session) -> WebhookDelivery | None:
-    """Take the next due ``pending`` delivery, or ``None``.
+def due(session: Session, limit: int) -> list[int]:
+    """The ids of up to ``limit`` deliveries that may be sent now, soonest due first.
+
+    At most one per subject: a row is not offered while an older one for the same subject is
+    still pending — waiting out a retry, or in another worker's hands — so
+    ``call.transcribed`` cannot overtake its own ``call.stored``.  Rows with no subject wait
+    for nobody.
+
+    One pass over the pending rows, whatever their number.  Asking "is there an older one?"
+    row by row is the obvious spelling and needs an index on ``subject_id`` that this table
+    does not have: with a day's outage queued (80,000 rows) it ran for minutes.
+    """
+    rows = session.scalars(
+        text(
+            """
+            SELECT id FROM (
+                SELECT id, next_at,
+                       min(id) OVER (PARTITION BY coalesce(subject_id, -id)) AS first_id
+                FROM webhook_deliveries
+                WHERE status = 'pending'
+            ) AS queue
+            WHERE id = first_id AND next_at <= now()
+            ORDER BY next_at, id
+            LIMIT :limit
+            """
+        ),
+        {"limit": limit},
+    ).all()
+    session.rollback()
+    return [int(row) for row in rows]
+
+
+def claim(session: Session, delivery_id: int) -> WebhookDelivery | None:
+    """Lock one delivery :func:`due` offered, or ``None`` when it is no longer there to send.
 
     ``FOR UPDATE SKIP LOCKED``, held until the caller's transaction ends — the same
     pattern as ``transcription_jobs`` and ``call_exports``, and for the same reason: it is
     the only way two worker processes can share a queue without both being handed the same
     row and POSTing it twice.
     """
-    row = session.execute(
-        text(
-            """
-            SELECT id
-            FROM webhook_deliveries
-            WHERE status = 'pending' AND next_at <= now()
-            ORDER BY next_at, id
-            FOR UPDATE SKIP LOCKED
-            LIMIT 1
-            """
+    row = session.scalars(
+        select(WebhookDelivery)
+        .where(
+            WebhookDelivery.id == delivery_id,
+            WebhookDelivery.status == "pending",
+            WebhookDelivery.next_at <= func.now(),
         )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
     ).first()
     if row is None:
         session.rollback()
-        return None
-    return session.get(WebhookDelivery, row.id)
+    return row
 
 
 def mark_delivered(session: Session, delivery: WebhookDelivery, *, status_code: int) -> None:
@@ -468,18 +525,19 @@ def mark_failed(
     *,
     error: str,
     status_code: int | None,
-    max_attempts: int,
+    retry_in_s: float | None,
 ) -> bool:
     """Count the attempt and either schedule a retry or park it.  ``True`` = parked.
+
+    ``retry_in_s`` is ``None`` for an answer no retry will change.
 
     The error is stored with every URL scrubbed: an httpx failure quotes the URL it could
     not reach, that URL can carry a token in its path, and this column is read back by
     anybody who can see the archive.
     """
-    used = delivery.attempts + 1
-    parked = used >= max(1, max_attempts)
+    parked = retry_in_s is None
     values: dict[str, Any] = {
-        "attempts": used,
+        "attempts": delivery.attempts + 1,
         "response_status": status_code,
         "last_error": (scrub_secrets(error) or "")[:2000],
         "updated_at": datetime.now(UTC),
@@ -487,18 +545,58 @@ def mark_failed(
     if parked:
         values["status"] = "failed"
     else:
-        values["next_at"] = datetime.now(UTC) + timedelta(seconds=backoff_seconds(used - 1))
+        values["next_at"] = datetime.now(UTC) + timedelta(seconds=retry_in_s)
     session.execute(
         update(WebhookDelivery).where(WebhookDelivery.id == delivery.id).values(**values)
     )
     return parked
 
 
+def give_up_old(session: Session, *, max_age_hours: float) -> int:
+    """Park every pending delivery older than ``max_age_hours``; return how many.
+
+    Sent or not: a consumer back from three days of downtime is owed the last day, not a
+    flood of history it would act on as if it were news.  A row an operator re-queued has no
+    attempts and a fresh ``updated_at``, so it is measured from that instant until it has
+    been tried; if that one try fails, its real age applies again.
+    """
+    cutoff = datetime.now(UTC) - timedelta(hours=max_age_hours)
+    reason = f"gave up: not delivered within {max_age_hours:g} h"
+    result = session.execute(
+        update(WebhookDelivery)
+        .where(
+            WebhookDelivery.status == "pending",
+            WebhookDelivery.created_at < cutoff,
+            or_(WebhookDelivery.attempts > 0, WebhookDelivery.updated_at < cutoff),
+        )
+        .values(
+            status="failed",
+            last_error=func.concat_ws("; ", reason, WebhookDelivery.last_error),
+            updated_at=datetime.now(UTC),
+        )
+    )
+    session.commit()
+    return int(result.rowcount or 0)
+
+
+def _accepted_lately(session: Session) -> bool:
+    """Has the receiver accepted any delivery in the last hour?"""
+    since = datetime.now(UTC) - timedelta(hours=1)
+    return (
+        session.scalar(
+            select(WebhookDelivery.id)
+            .where(WebhookDelivery.status == "delivered", WebhookDelivery.updated_at >= since)
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def requeue(session: Session, delivery_id: int) -> bool:
     """Put a parked delivery back at the front of the queue.  ``True`` when one moved.
 
-    The attempt count is reset with it: a retry an operator asked for is a fresh start,
-    not the sixth of five, and leaving the count would park it again on the next failure.
+    The attempt count is reset with it: that is what tells :func:`give_up_old` an operator
+    asked for this one, however old the event is.
     """
     result = session.execute(
         update(WebhookDelivery)
@@ -525,7 +623,10 @@ def summary(session: Session) -> dict[str, int]:
 
 
 class WebhookWorker:
-    """Owns one delivery cycle.  Construct with a session factory; call :meth:`tick`.
+    """Owns the delivery cycle.  Construct once with a session factory; call :meth:`tick`.
+
+    Keep the instance: it is what remembers that the endpoint is down.  In memory on
+    purpose — a restarted worker simply asks once more and finds out again.
 
     Deliberately serial — one delivery in flight at a time, process-wide.  The receiver is
     somebody else's server, the ordering of ``call.stored`` before ``call.transcribed`` for
@@ -543,6 +644,12 @@ class WebhookWorker:
         self.settings = settings or get_settings()
         self.session_factory = session_factory
         self._client = client
+        #: ``time.monotonic()`` before which the endpoint is left alone; 0.0 when it is up
+        self.down_until = 0.0
+        self._strikes = 0
+        #: rows answered with a plain 5xx since the endpoint last accepted anything
+        self._suspects: set[int] = set()
+        self._url = ""
 
     def runtime(self, session: Session) -> Settings:
         return effective_settings(session, base=self.settings)
@@ -561,18 +668,34 @@ class WebhookWorker:
             url = str(getattr(settings, "webhook_url", "") or "").strip()
             if not url or not subscribed_events(settings):
                 return counts
+            if url != self._url:  # pointed somewhere else: what we knew was about the old one
+                self._url = url
+                self._endpoint_up()
+            max_age = float(getattr(settings, "webhook_max_age_hours", 24.0) or 24.0)
+            if given_up := give_up_old(session, max_age_hours=max_age):
+                log.warning("webhooks: gave up on %d deliveries older than %g h", given_up, max_age)
+            if time.monotonic() < self.down_until:
+                return counts
 
             batch = max(1, int(getattr(settings, "webhook_batch_size", 20) or 20))
             client = self._client or httpx.Client(
                 timeout=float(getattr(settings, "webhook_timeout_s", 10.0) or 10.0)
             )
             try:
+                # Read again when it runs dry: a delivery that went out may have been what
+                # the next one for its call was waiting on.
+                queue: list[int] = []
                 for _ in range(batch):
-                    delivery = claim(session)
-                    if delivery is None:
+                    queue = queue or due(session, batch)
+                    if not queue:
                         break
+                    delivery = claim(session, queue.pop(0))
+                    if delivery is None:
+                        continue
                     ok = self._send(session, client, delivery, settings=settings, url=url)
                     counts["delivered" if ok else "failed"] += 1
+                    if self.down_until:
+                        break  # the endpoint is down; every other row would only find out too
             finally:
                 if self._client is None:
                     client.close()
@@ -600,7 +723,6 @@ class WebhookWorker:
         the session is clean and the outcome is written inside the claim's transaction —
         exactly as :mod:`app.exporters.worker` does it.
         """
-        max_attempts = max(1, int(getattr(settings, "webhook_max_attempts", 5) or 5))
         body = json.dumps(
             {"delivery_id": delivery.id, **(delivery.payload or {})}, default=str
         ).encode()
@@ -617,30 +739,70 @@ class WebhookWorker:
         try:
             response = client.post(url, content=body, headers=headers)
         except Exception as exc:  # noqa: BLE001 - any transport failure is just a failure
-            mark_failed(
-                session, delivery, error=str(exc), status_code=None, max_attempts=max_attempts
-            )
+            pause = self._endpoint_down(str(exc))
+            mark_failed(session, delivery, error=str(exc), status_code=None, retry_in_s=pause)
             session.commit()
             return False
 
-        if 200 <= response.status_code < 300:
-            mark_delivered(session, delivery, status_code=response.status_code)
+        status = response.status_code
+        if 200 <= status < 300:
+            mark_delivered(session, delivery, status_code=status)
             session.commit()
+            self._endpoint_up()
             return True
 
-        # A 4xx that is not 408/429 is the receiver saying "not this, ever": retrying a
-        # rejected body four more times only fills their log and ours.  Park it now by
-        # capping the allowance at the attempt just made.
-        permanent = 400 <= response.status_code < 500 and response.status_code not in (408, 429)
-        mark_failed(
-            session,
-            delivery,
-            error=f"HTTP {response.status_code}: {response.text[:200]}",
-            status_code=response.status_code,
-            max_attempts=delivery.attempts + 1 if permanent else max_attempts,
-        )
+        error = f"HTTP {status}: {response.text[:200]}"
+        if 400 <= status < 500 and status not in OUTAGE_STATUSES:
+            # The receiver saying "not this, ever": retrying a rejected body only fills their
+            # log and ours.  It did answer, so the endpoint is up.
+            self._endpoint_up()
+            retry_in = None
+        elif status in OUTAGE_STATUSES:
+            # Due again as soon as the endpoint is: nothing is wrong with this row.
+            retry_in = self._endpoint_down(error)
+        else:
+            # A 500 may be the receiver or may be this body: the next rows tell.
+            error, retry_in = self._body_failed(session, delivery, error)
+        mark_failed(session, delivery, error=error, status_code=status, retry_in_s=retry_in)
         session.commit()
         return False
+
+    def _body_failed(
+        self, session: Session, delivery: WebhookDelivery, error: str
+    ) -> tuple[str, float | None]:
+        """An answer that may be about this one body: ``(error to store, seconds to wait)``.
+
+        The endpoint keeps working unless :data:`SUSPECT_ROWS` different rows in a row got
+        such an answer, or it was already down and has accepted nothing since.  The wait is
+        ``None`` (park it) after :data:`MAX_BODY_FAILURES` of them, but only when something
+        else was accepted meanwhile: without that, it is the receiver that is broken, and
+        :func:`give_up_old` decides by age.
+        """
+        self._suspects.add(delivery.id)
+        if self._strikes or len(self._suspects) >= SUSPECT_ROWS:
+            self._endpoint_down(error)
+        match = _BODY_FAILURES_RE.match(delivery.last_error or "")
+        failures = (int(match.group(1)) if match else 0) + 1
+        noted = f"refused {failures} times: {error}"
+        if failures >= MAX_BODY_FAILURES and _accepted_lately(session):
+            return noted, None
+        return noted, backoff_seconds(failures - 1)
+
+    def _endpoint_down(self, error: str) -> float:
+        """Leave the endpoint alone for a while; return the seconds.  Widens each time in a row."""
+        if not self._strikes:
+            log.warning("webhooks: the endpoint is failing (%s); holding deliveries", scrub_secrets(error))
+        self._strikes += 1
+        pause = min(float(MAX_ENDPOINT_BACKOFF_S), backoff_seconds(self._strikes - 1))
+        self.down_until = time.monotonic() + pause
+        return pause
+
+    def _endpoint_up(self) -> None:
+        if self._strikes:
+            log.info("webhooks: the endpoint answers again")
+        self._strikes = 0
+        self._suspects.clear()
+        self.down_until = 0.0
 
     def run(self, stop: threading.Event) -> None:  # pragma: no cover - the worker's loop
         """Tick until ``stop`` is set.  Only used where no scheduler is available."""
@@ -700,15 +862,18 @@ __all__ = [
     "DELIVERY_HEADER",
     "EVENT_HEADER",
     "MAX_BACKOFF_S",
+    "MAX_ENDPOINT_BACKOFF_S",
     "SIGNATURE_HEADER",
     "WebhookWorker",
     "backoff_seconds",
     "call_in_scope",
     "call_scope",
     "claim",
+    "due",
     "enqueue",
     "enqueue_call_event",
     "enqueue_link_event",
+    "give_up_old",
     "DELIVERED_KEEP_DAYS",
     "mark_delivered",
     "mark_failed",

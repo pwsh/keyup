@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ from app.api.filters import (
     count_call_select,
     cursor_condition,
     encode_cursor,
+    local_dow,
     order_by,
     resolve_filter_sets,
     search_query,
@@ -217,7 +219,22 @@ FACET_TTL_S = 60.0
 _FACET_LOCKS = tuple(threading.Lock() for _ in range(16))
 
 
-def _facet_key(f: CallFilters, limit: int) -> str:
+#: What ``/calls/facets?dimensions=`` may name: the answer's lists, and ``total``.
+FACET_DIMENSIONS = (
+    "total",
+    "talkgroup",
+    "radio",
+    "agency",
+    "category",
+    "hour",
+    "dow",
+    "transcript_status",
+    "quality",
+    "tag",
+)
+
+
+def _facet_key(f: CallFilters, limit: int, dimensions: frozenset[str] | None = None) -> str:
     """Cache key: the filter as it was applied, normalised, plus the per-dimension cap.
 
     ``sort`` is normalised away — it changes the order of the rows, not which rows they
@@ -226,7 +243,10 @@ def _facet_key(f: CallFilters, limit: int) -> str:
     because the resolved sets are an answer derived from the filter rather than part of it.
     """
     normalised = f.replace(sort=DEFAULT_SORT)
-    return "facets:" + json.dumps({"f": normalised.echo(), "limit": limit}, sort_keys=True, default=str)
+    wanted = sorted(dimensions if dimensions is not None else FACET_DIMENSIONS)
+    return "facets:" + json.dumps(
+        {"f": normalised.echo(), "limit": limit, "dimensions": wanted}, sort_keys=True, default=str
+    )
 
 
 def _is_timeout(exc: BaseException) -> bool:
@@ -250,7 +270,9 @@ def _arm_facet_timeout(session: Session) -> None:
     session.execute(text(f"SET LOCAL statement_timeout = '{FACET_TIMEOUT}'"))
 
 
-def facets(session: Session, f: CallFilters, *, limit: int = 50) -> FacetsOut:
+def facets(
+    session: Session, f: CallFilters, *, limit: int = 50, dimensions: frozenset[str] | None = None
+) -> FacetsOut:
     """Counts per dimension for the current filter — the Calls sidebar (§4.1).
 
     Every dimension is computed against the *same* filtered set, so clicking a value and
@@ -265,14 +287,22 @@ def facets(session: Session, f: CallFilters, *, limit: int = 50) -> FacetsOut:
       eight counts and a caveat beat a 500;
     * the whole answer is cached for a minute under a single-flight lock, so seven clicks
       on the category picker cost one round of queries rather than seven.
+
+    ``dimensions`` (default: every one) narrows the work to the ones asked for; the rest
+    come back empty, and ``incomplete`` speaks only for the ones computed.
     """
-    key = _facet_key(f, limit)
+    wanted = frozenset(FACET_DIMENSIONS) if dimensions is None else dimensions
+    key = _facet_key(f, limit, wanted)
     lock = _FACET_LOCKS[hash(key) % len(_FACET_LOCKS)]
     with lock:
-        return counts_service.cached(key, FACET_TTL_S, lambda: _facets(session, f, limit=limit))
+        return counts_service.cached(
+            key, FACET_TTL_S, lambda: _facets(session, f, limit=limit, wanted=wanted)
+        )
 
 
-def _facets(session: Session, f: CallFilters, *, limit: int = 50) -> FacetsOut:
+def _facets(
+    session: Session, f: CallFilters, *, limit: int = 50, wanted: frozenset[str] = frozenset(FACET_DIMENSIONS)
+) -> FacetsOut:
     """Compute the facet set — see :func:`facets`, which is the caching front door."""
     f = resolve_filter_sets(session, f)
     incomplete = False
@@ -303,6 +333,9 @@ def _facets(session: Session, f: CallFilters, *, limit: int = 50) -> FacetsOut:
     def counts(
         name: str, *columns: Any, group: Any, order_desc: bool = True, cap: int | None = None
     ) -> list[Any]:
+        if name not in wanted:
+            return []
+
         def run() -> list[Any]:
             stmt = base_call_select(f, *columns, func.count().label("count")).group_by(*group)
             stmt = stmt.order_by(func.count().desc()) if order_desc else stmt.order_by(*group)
@@ -310,7 +343,11 @@ def _facets(session: Session, f: CallFilters, *, limit: int = 50) -> FacetsOut:
 
         return guarded(run, [], name)
 
-    total = guarded(lambda: int(session.scalar(count_call_select(f)) or 0), 0, "total")
+    total = (
+        guarded(lambda: int(session.scalar(count_call_select(f)) or 0), 0, "total")
+        if "total" in wanted
+        else 0
+    )
     # Keyed by the **on-air tgid**, because the bucket key is what the sidebar hands back to
     # ``?talkgroup=`` and that parameter means the tgid.  It used to be ``calls.talkgroup_id``
     # — the primary key — so clicking a bucket asked a question about a different channel
@@ -344,21 +381,21 @@ def _facets(session: Session, f: CallFilters, *, limit: int = 50) -> FacetsOut:
     )
     hour_expr = func.to_char(Call.started_local, "HH24")
     hours = counts("hour", hour_expr, hour_expr, group=(hour_expr,), order_desc=False, cap=24)
-    dow_expr = func.cast(func.extract("dow", Call.started_local), String)
+    dow_expr = func.cast(local_dow(f), String)
     dows = counts("dow", dow_expr, dow_expr, group=(dow_expr,), order_desc=False, cap=7)
     tag_expr = func.unnest(Call.tags).label("tag")
-    tag_rows = guarded(
-        lambda: list(
+
+    def tags() -> list[Any]:
+        return list(
             session.execute(
                 base_call_select(f, tag_expr, func.count().label("count"))
                 .group_by(tag_expr)
                 .order_by(func.count().desc())
                 .limit(limit)
             )
-        ),
-        [],
-        "tag",
-    )
+        )
+
+    tag_rows = guarded(tags, [], "tag") if "tag" in wanted else []
     del base  # only used to keep the join list honest above
     return FacetsOut(
         talkgroup=_bucket(talkgroup),
@@ -653,20 +690,81 @@ def conversation_out(session: Session, row: Conversation) -> ConversationOut:
     )
 
 
+#: How long the page of a time-ordered search may run. Walking by time is quick when a common
+#: word is spread through the archive and a walk to the far end when all its calls are there.
+TIME_ORDER_TIMEOUT = "12s"
+
+
+class SearchTooSlow(Exception):
+    """A time-ordered page hit :data:`TIME_ORDER_TIMEOUT`; the same request would again."""
+
+
+@contextmanager
+def _time_order_timeout(session: Session) -> Iterator[None]:
+    """Run the block under :data:`TIME_ORDER_TIMEOUT`, then put back the timeout it found."""
+    setting = text("SELECT set_config('statement_timeout', :value, true)")
+    before = session.scalar(text("SHOW statement_timeout"))
+    session.execute(setting, {"value": TIME_ORDER_TIMEOUT})
+    try:
+        yield
+    except DBAPIError as exc:
+        if not _is_timeout(exc):
+            raise
+        session.rollback()  # and with it the setting, which is the transaction's
+        log.warning("search: a time-ordered page timed out after %s", TIME_ORDER_TIMEOUT)
+        raise SearchTooSlow from exc
+    session.execute(setting, {"value": before})
+
+
+def search_page_select(f: CallFilters, *, capped: bool, cursor: str | None = None) -> Any:
+    """``(id)`` of a time-ordered search's matches, in ``f.sort`` order, for the page to cut.
+
+    Which end to read from depends on how many calls match, and the planner cannot tell: it
+    guesses the selectivity of ``@@``, and guessing "common" for a rare word makes it walk
+    ``ix_calls_started_at`` through the whole archive looking for hits that are not there.
+    The caller has just counted them, so the choice is made here:
+
+    * ``capped`` (more than the counting cap): the word is common, so walking by time meets a
+      page of hits soon. The plain ``ORDER BY … LIMIT`` lets the planner do that. Unless
+      all of them are at the far end, which :data:`TIME_ORDER_TIMEOUT` is for.
+    * otherwise the matches are few enough to collect through ``ix_calls_search_tsv`` and
+      sort, which is what a ranked search always does. ``MATERIALIZED`` keeps the ``LIMIT``
+      out of sight of the plan that finds them.
+    """
+    columns = (Call.id, Call.started_at)
+    stmt = apply_call_filters(with_call_joins(select(*columns).select_from(Call)), f)
+    if cursor:
+        stmt = stmt.where(cursor_condition(f, cursor))
+    if capped:
+        return stmt.order_by(*order_by(f))
+    matches = stmt.cte("matches").prefix_with("MATERIALIZED")
+    keys = (matches.c.started_at, matches.c.id)
+    if f.sort.startswith("-"):
+        return select(matches.c.id).order_by(*(k.desc() for k in keys))
+    return select(matches.c.id).order_by(*(k.asc() for k in keys))
+
+
 def search_calls(
-    session: Session, f: CallFilters, paging: PageParams
-) -> tuple[list[tuple[CallOut, str, float]], int, bool]:
+    session: Session, f: CallFilters, paging: PageParams, *, by_time: bool = False
+) -> tuple[list[tuple[CallOut, str, float]], int, bool, str | None]:
     """Ranked full-text search: ``ts_rank_cd`` order plus ``ts_headline`` highlights (§4.3).
 
     The headline is taken over the transcript when there is one and the recorded talkgroup
     alias otherwise, so an untranscribed call still shows *why* it matched.
 
-    Returns the hits, the match count and whether that count stopped at
-    :data:`~app.api.filters.COUNT_CAP` — "at least this many".
+    ``by_time`` orders the same hits by ``f.sort`` (a ``started_at`` sort) instead, and pages
+    by cursor; a rank has no keyset, so a ranked search pages by offset and ignores one.
+
+    Returns the hits, the match count, whether that count stopped at
+    :data:`~app.api.filters.COUNT_CAP` — "at least this many" — and the next cursor.
     """
     if not f.q:
         page = list_calls(session, f, paging)
-        return [(c, "", 0.0) for c in page.items], page.total or 0, page.total_capped
+        cursor = page.next_cursor if by_time else None
+        total, capped = page.total, page.total_capped
+        if total is None:  # a cursor page: ``/calls`` leaves the count out, a search never does
+            total, capped = capped_count(session, resolve_filter_sets(session, f))
+        return [(c, "", 0.0) for c in page.items], total, capped, cursor
 
     f = resolve_filter_sets(session, f)
     # Widened to its spelling variants when ``f.fuzzy`` found any, so the rank and the
@@ -680,20 +778,42 @@ def search_calls(
         literal_column("'english'"), document, query, literal(HEADLINE_OPTIONS)
     ).label("highlight")
     total, capped = capped_count(session, f)
-    stmt = (
-        base_call_select(f, *CALL_COLUMNS, rank, highlight)
-        .order_by(rank.desc(), Call.started_at.desc(), Call.id.desc())
-        .limit(paging.page_size)
-        .offset(paging.offset)
-    )
+    if by_time:
+        # The page's ids first, as in ``_deferred_page``: only its rows are ranked and
+        # highlighted, never the matches it skips.
+        ids = search_page_select(f, capped=capped, cursor=paging.cursor).limit(paging.page_size)
+        if not paging.cursor:
+            ids = ids.offset(paging.offset)
+        page_ids = ids.subquery("page_ids")
+        stmt = with_call_joins(
+            select(*CALL_COLUMNS, rank, highlight)
+            .select_from(page_ids)
+            .join(Call, Call.id == page_ids.c.id)
+        ).order_by(*order_by(f))
+    else:
+        stmt = (
+            base_call_select(f, *CALL_COLUMNS, rank, highlight)
+            .order_by(rank.desc(), Call.started_at.desc(), Call.id.desc())
+            .limit(paging.page_size)
+            .offset(paging.offset)
+        )
     hits = []
     guest = guest_settings(session, f)
-    for row in session.execute(stmt):
+    if by_time:
+        with _time_order_timeout(session):
+            rows = list(session.execute(stmt))
+    else:
+        rows = list(session.execute(stmt))
+    for row in rows:
         mapping = row._mapping
         hits.append(
             (row_to_call(row, guest=guest), mapping["highlight"] or "", float(mapping["rank"] or 0))
         )
-    return hits, total, capped
+    next_cursor = None
+    if by_time and rows and len(rows) == paging.page_size:
+        last = rows[-1]._mapping
+        next_cursor = encode_cursor(last["started_at"], last["id"])
+    return hits, total, capped, next_cursor
 
 
 #: ``%``, ``_`` and the escape character itself are wildcards to ``ILIKE``; typing one in

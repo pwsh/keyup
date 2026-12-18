@@ -771,6 +771,16 @@ class TestLoudnormBranch:
                                         "target_offset": "0"}) is None
         assert LoudnormStats.from_json({}) is None
 
+    @pytest.mark.parametrize("field", ["input_i", "input_tp", "input_lra", "input_thresh", "target_offset"])
+    @pytest.mark.parametrize("value", ["inf", "-inf", "nan", "250.0"])
+    def test_a_value_the_second_pass_would_refuse_is_refused_here(self, field: str, value: str) -> None:
+        """Any of the five, not only the input ones: ffmpeg rejects the whole filter over a
+        non-finite or out-of-range ``measured_*``/``offset``."""
+        good = {"input_i": "-24.42", "input_tp": "-3.10", "input_lra": "7.20",
+                "input_thresh": "-34.50", "target_offset": "0.42"}
+        assert LoudnormStats.from_json(good) is not None
+        assert LoudnormStats.from_json({**good, field: value}) is None
+
     def test_a_good_first_pass_is_parsed(self) -> None:
         stats = LoudnormStats.from_json(
             {"input_i": "-24.42", "input_tp": "-3.10", "input_lra": "7.20",
@@ -878,6 +888,61 @@ class TestProcessFile:
         assert result.meta["silent"] is True
         assert result.meta["gain_db"] == 0.0
         assert (tmp_path / "quiet.proc.mp3").is_file()
+
+    @staticmethod
+    def near_silent(path: Path) -> Path:
+        """3.05 s of nothing with a whisper of a key-up in the last tenth of a second.
+
+        The shape that made loudnorm's measuring pass answer with a finite ``input_i`` and
+        ``target_offset: inf``; every encode of it then failed and the job parked.
+        """
+        signal = np.concatenate([silence(2.95), tone(700, 0.1, amplitude=0.001)])
+        raw = (np.clip(signal, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "s16le", "-ar", str(SR),
+             "-ac", "1", "-i", "-", str(path)],
+            input=raw, check=True, capture_output=True,
+        )
+        return path
+
+    def test_a_near_silent_call_with_an_infinite_offset_still_encodes(self, tmp_path: Path) -> None:
+        """"Value inf for parameter 'offset' out of range": four production calls parked on it."""
+        source = self.near_silent(tmp_path / "keyup.wav")
+        # no trim and no noise stages, so the clip reaches loudnorm as generated
+        config = AudioConfig(
+            trim_silence=False, noise_reduction="off", gate_db=-200.0, bandpass_low_hz=0.0, bandpass_high_hz=0.0
+        )
+        first = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "info", "-i", str(source), "-af",
+             "loudnorm=I=-16:TP=-2:LRA=11:print_format=json", "-f", "null", "-"],
+            check=True, capture_output=True, text=True,
+        ).stderr
+        assert '"target_offset" : "inf"' in first, "the fixture no longer reproduces the fault"
+        assert '"input_i" : "-inf"' not in first
+
+        result = process_file(source, config, dst=tmp_path / "keyup.proc.mp3")
+
+        assert result.wrote is True
+        assert result.meta["gain_mode"] == "volume"
+        assert "inf" not in result.meta["filter"]
+        assert result.meta["silent"] is True
+
+    def test_the_single_pass_loudnorm_users_take_the_same_clip(self, tmp_path: Path) -> None:
+        """Exports and transcription run loudnorm in one pass, with no measured values."""
+        from app.exporters.loudness import export_filter
+        from app.stt.normalize import transcode_to_wav
+
+        source = self.near_silent(tmp_path / "keyup.wav")
+        stage = export_filter(
+            None, type("S", (), {"export_target_lufs": -11.0})(), path=source, duration_s=3.05
+        )
+        assert stage is not None and "loudnorm" in stage and "inf" not in stage
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-af", stage,
+             str(tmp_path / "export.mp3")],
+            check=True, capture_output=True,
+        )
+        assert transcode_to_wav(source, af="loudnorm=I=-16:TP=-1.5:LRA=11")
 
     def test_removing_tones_shortens_the_file(self, tmp_path: Path) -> None:
         signal = np.concatenate([tone(625, 1.0), silence(0.05), tone(750, 1.0), speechish(2.0)])
@@ -1639,6 +1704,113 @@ class TestNoSpeechRetention:
 
         assert process_call(session, call, settings)["content"] == "none"
         assert call.audio_policy == "keep"
+
+    @staticmethod
+    def settings(tmp_path):  # noqa: ANN001, ANN205
+        from app.config import Settings
+        from tests.conftest import TEST_DATABASE_URL
+
+        return Settings(_env_file=None, database_url=TEST_DATABASE_URL, audio_root=tmp_path)
+
+    @staticmethod
+    def transcribed(session, call, text: str = "Thank you.", **transcript):  # noqa: ANN001, ANN003, ANN205
+        """The call as an STT job that beat the audio pass left it: done, with text."""
+        from app.models import Transcript, WebhookDelivery
+
+        row = Transcript(
+            call_id=call.id,
+            engine=transcript.pop("engine", "openai_compatible"),
+            text_=text,
+            quality="good",
+            quality_reasons=[],
+            is_primary=True,
+            **transcript,
+        )
+        session.add(row)
+        call.transcript_status = "done"
+        call.transcript_text = text
+        call.transcript_quality = "good"
+        pending = WebhookDelivery(event="call.transcribed", subject_id=call.id, payload={"id": call.id})
+        delivered = WebhookDelivery(
+            event="call.transcribed", subject_id=call.id, payload={"id": call.id}, status="delivered"
+        )
+        stored = WebhookDelivery(event="call.stored", subject_id=call.id, payload={"id": call.id})
+        session.add_all([pending, delivered, stored])
+        session.flush()
+        return row, pending, delivered, stored
+
+    def test_a_no_speech_call_cancels_its_open_transcription(self, session, tmp_path) -> None:  # noqa: ANN001
+        from app.audioproc.jobs import process_call
+        from app.models import TranscriptionJob
+
+        settings = self.settings(tmp_path)
+        call = self.seed(session, settings, self.clip())
+        call.transcript_status = "queued"
+        job = TranscriptionJob(call_id=call.id, status="queued")
+        session.add(job)
+        session.flush()
+
+        assert process_call(session, call, settings)["content"] == "none"
+        session.flush()
+        session.expire_all()
+        assert (job.status, job.last_error) == ("cancelled", "no speech")
+        assert call.transcript_status == "skipped"
+
+    def test_an_engine_transcript_of_a_no_speech_call_is_demoted(self, session, tmp_path) -> None:  # noqa: ANN001
+        """The STT job won the race and wrote "Thank you." for a click.  The pass takes it
+        back: the call says ``skipped`` as if the claim had seen the verdict, the text
+        leaves search, and the ``call.transcribed`` still waiting to go is withdrawn."""
+        from app.audioproc.jobs import process_call
+        from app.models import WebhookDelivery
+
+        settings = self.settings(tmp_path)
+        call = self.seed(session, settings, self.clip())
+        transcript, pending, delivered, stored = self.transcribed(session, call)
+
+        assert process_call(session, call, settings)["content"] == "none"
+        session.flush()
+        session.expire_all()
+        assert (call.transcript_status, call.transcript_text, call.transcript_quality) == (
+            "skipped",
+            None,
+            None,
+        )
+        assert transcript.text_ == "Thank you."  # nothing the engine said is erased
+        assert transcript.quality == "noise"
+        assert "audio:no speech" in transcript.quality_reasons
+        remaining = {
+            (d.event, d.status) for d in session.query(WebhookDelivery).filter_by(subject_id=call.id)
+        }
+        assert remaining == {("call.transcribed", "delivered"), ("call.stored", "pending")}
+        assert session.get(WebhookDelivery, pending.id) is None
+        assert delivered.id and stored.id
+
+    def test_a_transcript_somebody_edited_is_left_alone(self, session, tmp_path) -> None:  # noqa: ANN001
+        from app.audioproc.jobs import process_call
+
+        settings = self.settings(tmp_path)
+        call = self.seed(session, settings, self.clip())
+        transcript, *_ = self.transcribed(
+            session, call, "Unit 4 clear.", edited_by_user=True, edited_text="Unit 4 clear."
+        )
+
+        assert process_call(session, call, settings)["content"] == "none"
+        session.flush()
+        session.expire_all()
+        assert (call.transcript_status, call.transcript_text) == ("done", "Unit 4 clear.")
+        assert transcript.quality == "good"
+
+    def test_a_hand_typed_caption_is_left_alone(self, session, tmp_path) -> None:  # noqa: ANN001
+        from app.audioproc.jobs import process_call
+
+        settings = self.settings(tmp_path)
+        call = self.seed(session, settings, self.clip())
+        self.transcribed(session, call, "Engine 2 en route.", engine="manual")
+
+        assert process_call(session, call, settings)["content"] == "none"
+        session.flush()
+        session.expire_all()
+        assert (call.transcript_status, call.transcript_text) == ("done", "Engine 2 en route.")
 
     def test_a_call_somebody_talked_on_keeps_its_audio(self, session, tmp_path) -> None:  # noqa: ANN001
         from app.audioproc.jobs import process_call

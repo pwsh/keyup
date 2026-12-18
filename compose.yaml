@@ -206,6 +206,9 @@ services:
         condition: service_healthy
     # Ingest, transcription, alerts and the nightly maintenance jobs in one process.
     command: ["python", "-m", "app.worker"]
+    # Docker's default is 10 s.  A stopping worker gives its jobs 5 s to finish, puts the rest
+    # back on the queue and then waits for its threads, which can take longer than that.
+    stop_grace_period: 30s
     restart: unless-stopped
 
   # nginx serving the built SPA and proxying /api (including the live WebSocket, the

@@ -273,9 +273,13 @@ def decode_audio(path: Path, timeout_s: float = 120.0, af: str | None = None) ->
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=timeout_s, check=False)  # noqa: S603
     except FileNotFoundError as exc:
-        raise TranscriptionError("ffmpeg is not installed; it is required to decode audio") from exc
+        raise TranscriptionError(
+            "ffmpeg is not installed; it is required to decode audio", outage=True
+        ) from exc
     except subprocess.TimeoutExpired as exc:
-        raise TranscriptionError(f"ffmpeg timed out after {timeout_s:.0f}s on {path.name}") from exc
+        raise TranscriptionError(
+            f"ffmpeg timed out after {timeout_s:.0f}s on {path.name}", definite=False
+        ) from exc
     if proc.returncode != 0:
         if af:  # the filter is the likely culprit — decode again clean before giving up
             note_filter_failure(af, proc.stderr.decode("utf-8", "replace").strip()[:300])
@@ -431,7 +435,10 @@ class OpenVINOLocalBackend:
         try:
             decoded = pipeline.generate(samples, **self._generation_kwargs(options))
         except Exception as exc:  # noqa: BLE001 - normalize engine errors into ours
-            raise TranscriptionError(f"{self.name}: {type(exc).__name__}: {exc}", backend=self.name) from exc
+            # An engine exception may be the device (out of memory, lost), not the audio.
+            raise TranscriptionError(
+                f"{self.name}: {type(exc).__name__}: {exc}", backend=self.name, definite=False
+            ) from exc
         processing_ms = int((time.perf_counter() - started) * 1000)
 
         segments = [

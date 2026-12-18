@@ -169,9 +169,8 @@ CALL_EXPORT_SERVICES = ("broadcastify", "openmhz")
 WEBHOOK_EVENTS = ("call.stored", "call.transcribed", "call.paged", "link.created", "link.deleted")
 
 #: One outbound delivery's fate.  ``pending`` is due or backing off; ``delivered`` got a
-#: 2xx exactly once; ``failed`` is parked after ``WEBHOOK_MAX_ATTEMPTS`` and never retried
-#: automatically again — a receiver that has refused five times is refusing for a reason a
-#: sixth try will not fix, and a queue that retries for ever is a queue that never drains.
+#: 2xx exactly once; ``failed`` is parked — refused (a 4xx) or older than
+#: ``WEBHOOK_MAX_AGE_HOURS`` — and only an operator's retry sends it again.
 WEBHOOK_DELIVERY_STATUSES = ("pending", "delivered", "failed")
 WebhookDeliveryStatusEnum = Enum(*WEBHOOK_DELIVERY_STATUSES, name="webhook_delivery_status")
 
@@ -2663,8 +2662,33 @@ class AlertRule(Base):
     )
 
 
+class AlertEvent(Base):
+    """A call event the alert rules have yet to be run against (:mod:`app.alerts`).
+
+    Written by :func:`app.db.notify` in the transaction that raises the event, deleted in the
+    one that stores what the rules decided.  The table is a queue and is normally empty.
+    ``call_id`` is deliberately not a foreign key: it would lock the call row from every
+    announcing transaction, and an event for a call that has gone is simply dropped.
+    """
+
+    __tablename__ = "alert_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    #: one of :data:`app.alerts.KINDS_BY_EVENT`'s call events
+    event: Mapped[str] = mapped_column(Text, nullable=False)
+    call_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    #: evaluations that raised; the row is dropped after a few
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    next_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+
+
 class Notification(Base):
-    """Delivery log for alert rules — what was sent where, and whether it worked."""
+    """Delivery log for alert rules — what was sent where, and whether it worked.
+
+    For a call alert the row is also the delivery itself: written before anything is sent and
+    retried in place, so one row is one message however many tries it took.
+    """
 
     __tablename__ = "notifications"
 
@@ -2677,11 +2701,16 @@ class Notification(Base):
     body: Mapped[str | None] = mapped_column(Text)
     ok: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     error: Mapped[str | None] = mapped_column(Text)
+    #: times it was handed to the channel
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    #: when to send it (again); NULL is finished — sent, given up on, or being sent right now
+    next_at: Mapped[datetime | None] = mapped_column(TZ)
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
 
     __table_args__ = (
         Index("ix_notifications_created_at", text("created_at DESC")),
         Index("ix_notifications_call_id", "call_id"),
+        Index("ix_notifications_next_at", "next_at", postgresql_where=text("next_at IS NOT NULL")),
     )
 
 
@@ -2885,7 +2914,7 @@ class HealthCondition(Base):
     """One thing the worker's health check watches, and whether it is wrong right now.
 
     :mod:`app.health` keeps one row per subject — ``ingest_lag``, ``stt_backlog``,
-    ``backup_stale``, and ``recorder_silent:<instance_id>`` per hot recorder — and this row
+    ``backup_stale``, the four ``*_failed`` checks, and ``recorder_silent:<instance_id>`` per hot recorder — and this row
     is the alert's memory: an alert is raised when ``active`` goes false → true and cleared
     when it goes back, so a worker restart neither repeats nor forgets an alert.
     ``good_since`` is when the subject was first seen healthy again while still active; it
@@ -2896,7 +2925,7 @@ class HealthCondition(Base):
 
     #: the subject: the check's name, ``:<instance_id>`` for a per-recorder check
     key: Mapped[str] = mapped_column(Text, primary_key=True)
-    #: recorder_silent | ingest_lag | stt_backlog | backup_stale
+    #: one of :data:`app.health.CHECKS`
     check: Mapped[str] = mapped_column(Text, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     raised_at: Mapped[datetime | None] = mapped_column(TZ)
@@ -3035,9 +3064,8 @@ class WebhookDelivery(Base):
     and a retry three hours later re-sends what was true when the event happened rather
     than what is true now — which is what an event log means by an event.
 
-    ``attempts``/``next_at`` are the same exponential backoff the export ledger and the
-    transcription worker use, so the curve an operator already knows is the curve they get
-    here.  There is no unique constraint: unlike ``call_exports``, two identical events
+    ``attempts`` counts the tries and ``next_at`` is when the next one is due.  Neither ends
+    a delivery: an outage backs off the endpoint, and a row is given up by age.  There is no unique constraint: unlike ``call_exports``, two identical events
     genuinely can happen (a call re-transcribed after a correction), and the receiver
     dedupes on the delivery id in the payload if it cares.
     """

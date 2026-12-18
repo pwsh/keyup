@@ -47,7 +47,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import regex
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.audioproc.pages import DEFAULT_TOLERANCE_HZ, PageMatch, PlanEntry, match_pages
@@ -60,6 +60,7 @@ __all__ = [
     "PAGE_EVENT_MAX_AGE",
     "PAGE_LINK_LOCK_CLASS",
     "PAGE_REMATCH_LOCK_CLASS",
+    "PAGE_RETRIED_MAX_AGE",
     "PageRecord",
     "RematchBusy",
     "Suggestion",
@@ -89,6 +90,12 @@ PAGE_REMATCH_LOCK_CLASS = 4248
 #: it is an archive pass — a reprocess, a backlog import — and paging somebody's phone for a
 #: dispatch from last month helps nobody.  Live calls are processed within seconds.
 PAGE_EVENT_MAX_AGE = timedelta(minutes=30)
+#: …and the limit for a call whose audio job had already been claimed once and did not
+#: finish: the worker was stopped or died with the page in flight, or the pass failed and was
+#: retried.  That call was live when its pass began; the delay is ours.  Covers one round of
+#: the stale audio reaper: 30 minutes (``app.audioproc.jobs.STALE_MINUTES``) and its
+#: five-minute tick.
+PAGE_RETRIED_MAX_AGE = timedelta(minutes=45)
 #: Wall clock one test-pattern match may take (the same budget alert regexes get).
 _REGEX_TIMEOUT_S = 0.1
 _DAYS = {"sun": 6, "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5}
@@ -239,7 +246,7 @@ class PageRecord:
     #: the event the rows joined — another call's id when a twin was found
     event_id: int | None = None
     twin_call_id: int | None = None
-    #: the event was inherited from this call's own duplicates (a reconcile swap): these
+    #: the event was inherited from another copy of this call (a reconcile swap): these
     #: are the entries that event already carried, and was announced for
     inherited_entries: set[int] | None = None
 
@@ -259,16 +266,17 @@ def _link_lock(session: Session) -> None:
 
 
 def _inherited(session: Session, call: Call) -> tuple[int, set[int], bool] | None:
-    """``(event_id, entry ids, is_test)`` of the pages this call's duplicates stored, if any.
+    """``(event_id, entry ids, is_test)`` of the pages this call's other copies stored, if any.
 
-    A duplicate is another recorder's copy of the same transmission
-    (``duplicate_of == call.id``); after a reconcile swap it is the copy that was primary
-    and already announced the page.
+    A copy is another recorder's recording of the same transmission.  After a reconcile swap
+    it is the duplicate that was primary and already announced the page; for a call demoted
+    while its own audio pass ran, it is the primary.
     """
+    primary = call.duplicate_of or call.id
     rows = session.execute(
         select(CallPage.event_id, CallPage.entry_id, CallPage.is_test)
         .join(Call, Call.id == CallPage.call_id)
-        .where(Call.duplicate_of == call.id)
+        .where(or_(Call.id == primary, Call.duplicate_of == primary), Call.id != call.id)
         .order_by(CallPage.event_id)
     ).all()
     if not rows:
@@ -426,11 +434,14 @@ def record_pages(
     return record
 
 
-def should_announce(call: Call, record: PageRecord, *, now: datetime | None = None) -> bool:
+def should_announce(
+    call: Call, record: PageRecord, *, retried: bool = False, now: datetime | None = None
+) -> bool:
     """Is this the moment to raise ``call.paged`` — a live call, paged for the first time?
 
     Not for a call that already had page rows (a reprocess), not for one the push path
-    marked ``backlog``/``bulk``, not for anything older than :data:`PAGE_EVENT_MAX_AGE`,
+    marked ``backlog``/``bulk``, not for anything older than :data:`PAGE_EVENT_MAX_AGE`
+    (:data:`PAGE_RETRIED_MAX_AGE` when this pass is the ``retried`` one of an earlier claim),
     and not for the winner of a reconcile swap unless it names an entry the displaced copy
     did not (that copy already announced the rest).
     """
@@ -441,7 +452,7 @@ def should_announce(call: Call, record: PageRecord, *, now: datetime | None = No
     if priority_class(call.ingest_priority) in ("backlog", "bulk"):
         return False
     now = now or datetime.now(UTC)
-    return now - call.started_at <= PAGE_EVENT_MAX_AGE
+    return now - call.started_at <= (PAGE_RETRIED_MAX_AGE if retried else PAGE_EVENT_MAX_AGE)
 
 
 def twins_of(session: Session, call_id: int) -> list[dict[str, Any]]:

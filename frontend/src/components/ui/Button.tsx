@@ -13,11 +13,13 @@ const button = cva(
         ghost: "border-transparent bg-transparent text-ink-2 hover:bg-surface-2 hover:text-ink",
         danger: "border-transparent bg-critical text-white hover:opacity-90",
       },
+      // Below `md` every size is a 44 px touch target; a desk's pointer keeps the
+      // compact heights.
       size: {
-        sm: "h-8 px-2.5",
-        md: "h-9 px-3",
-        icon: "h-9 w-9 p-0",
-        iconSm: "h-8 w-8 p-0",
+        sm: "h-8 px-2.5 max-md:h-11 max-md:px-3",
+        md: "h-9 px-3 max-md:h-11",
+        icon: "h-9 w-9 p-0 max-md:h-11 max-md:w-11",
+        iconSm: "h-8 w-8 p-0 max-md:h-11 max-md:w-11",
       },
       active: { true: "", false: "" },
     },

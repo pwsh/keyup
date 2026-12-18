@@ -83,7 +83,8 @@ export function LiveIndicator({
           aria-label={paused ? "Resume live updates" : "Pause live updates"}
           onClick={() => onPausedChange(!paused)}
           // 24 px square (WCAG 2.5.8): the 13 px glyph with p-1 was 21 px.
-          className="inline-flex size-6 items-center justify-center rounded text-ink-2 hover:bg-surface-2 hover:text-ink"
+          // 24 px drawn, 44 px to a thumb.
+          className="relative inline-flex size-6 items-center justify-center rounded text-ink-2 before:absolute before:-inset-2.5 before:content-[''] hover:bg-surface-2 hover:text-ink"
         >
           {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
         </button>

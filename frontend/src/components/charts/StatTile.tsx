@@ -2,6 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { HELP, type HelpId } from "../../help/help";
 import { cn } from "../../lib/cn";
+import { Skeleton } from "../ui/Skeleton";
 import { Tip } from "../ui/Tooltip";
 
 /**
@@ -32,7 +33,10 @@ export function StatTile({
   /** Said aloud and in the tooltip, so the color is never load-bearing. */
   toneReason?: string;
   footnote?: string;
-  /** The value is not known yet: the tile takes no status until it is. */
+  /**
+   * The value is not known yet: the tile takes no status until it is, and shows a
+   * placeholder in place of its value and footnote — a "0.0 h" while loading read as data.
+   */
   pending?: boolean;
   className?: string;
 }) {
@@ -59,11 +63,21 @@ export function StatTile({
             {Icon ? <Icon size={12} aria-hidden="true" /> : null}
             {label}
           </dt>
-          <dd className="mt-1 text-2xl font-semibold tabular-nums leading-none text-ink">
-            {value}
-            {unit ? <span className="ml-1 text-sm font-normal text-ink-2">{unit}</span> : null}
-          </dd>
-          {footnote ? <dd className="mt-1 text-[11px] text-muted">{footnote}</dd> : null}
+          {pending ? (
+            <dd className="mt-1">
+              <Skeleton className="h-6 w-16" />
+              <span className="sr-only">Loading</span>
+              {footnote !== undefined ? <Skeleton className="mt-1.5 h-3 w-24" /> : null}
+            </dd>
+          ) : (
+            <>
+              <dd className="mt-1 text-2xl font-semibold tabular-nums leading-none text-ink">
+                {value}
+                {unit ? <span className="ml-1 text-sm font-normal text-ink-2">{unit}</span> : null}
+              </dd>
+              {footnote ? <dd className="mt-1 text-[11px] text-muted">{footnote}</dd> : null}
+            </>
+          )}
         </dl>
         {reason ? <span className="sr-only">{reason}</span> : null}
       </div>

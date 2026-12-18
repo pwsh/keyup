@@ -210,7 +210,10 @@ def test_a_raising_complete_does_not_kill_the_worker(tmp_path):
         poll_s=0.01,
         stop_event=harness.stop_event,
     )
-    assert calls["n"] == 2 and runner.processed == 2
+    assert calls["n"] == 2
+    # …and a result that could not be stored is a failure, not a job left ``running``.
+    assert [str(exc) for _, exc in harness.failures] == ["db is down", "db is down"]
+    assert (runner.processed, runner.failed) == (0, 2)
 
 
 def test_a_raising_fail_handler_does_not_kill_the_worker(tmp_path):

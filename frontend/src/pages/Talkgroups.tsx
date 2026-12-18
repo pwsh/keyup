@@ -24,6 +24,7 @@ import {
   type TalkgroupPatch,
   type TalkgroupStat,
 } from "../api/types";
+import { CategoryChips, usePresentCategories } from "../components/calls/CategoryChips";
 import { Sparkline } from "../components/charts/Sparkline";
 import { AgencySelect } from "../components/directory/AgencySelect";
 import { BulkEditTalkgroupsDrawer } from "../components/directory/BulkEditDrawer";
@@ -272,6 +273,7 @@ export function Talkgroups() {
   }, [query, set]);
 
   const talkgroups = useTalkgroups(params);
+  const categories = usePresentCategories();
   // The pickers the filter row offers. The vocabulary is what a channel *may* be
   // filed under, not what this deployment happens to have used, so a category with
   // nothing in it is still offered — and answers honestly, with an empty table.
@@ -445,7 +447,8 @@ export function Talkgroups() {
                 // `h-9`, and in a plain concatenation those win on cascade order —
                 // the search box rendered 513px wide, which pushed the toolbar to
                 // three rows and cost the table a hundred pixels of height.
-                className={cn(inputClass, "h-8 w-48")}
+                // First and full width on a phone, where it was half a row under the switch.
+                className={cn(inputClass, "h-8 w-48 max-md:order-first max-md:h-11 max-md:w-full")}
               />
             </Tip>
             {/* Not merely disabled for a read-only viewer: a greyed-out "Import
@@ -488,6 +491,16 @@ export function Talkgroups() {
           containing block, so they are clipped with the rows they belong to and the
           table region is the only thing that scrolls. */}
       <div className="relative min-h-0 flex-1 overflow-auto scrollbar-thin px-4 pb-6 md:px-6">
+        {/* On a phone, where the table's filter row is not drawn: one tap to a category. */}
+        {!tableFits ? (
+          <CategoryChips
+            selected={state.category ? [state.category] : []}
+            defaultCategories={[]}
+            categories={categories}
+            onChange={(next) => set("category", next[0] ?? null)}
+            className="py-2"
+          />
+        ) : null}
         <FilterChips filters={activeFilters} onClearAll={clearAll} />
         {talkgroups.error ? (
           <ErrorState error={talkgroups.error} onRetry={() => void talkgroups.refetch()} />
@@ -519,7 +532,12 @@ export function Talkgroups() {
               return (
                 <li
                   key={talkgroup.id}
-                  className={cn("flex items-start gap-2 py-2.5", talkgroup.is_hidden && "opacity-60")}
+                  // `relative`: the channel link is stretched over the whole card, so a
+                  // thumb can open it anywhere; the star and pencil sit above it.
+                  className={cn(
+                    "relative flex items-start gap-2 py-2.5 hover:bg-surface-2",
+                    talkgroup.is_hidden && "opacity-60",
+                  )}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
@@ -536,7 +554,7 @@ export function Talkgroups() {
                       ) : null}
                       <Link
                         to={`/talkgroups/${talkgroup.id}`}
-                        className="block min-w-0 truncate text-sm font-medium text-ink hover:underline"
+                        className="block min-w-0 truncate text-sm font-medium text-ink after:absolute after:inset-0 hover:underline"
                       >
                         {name}
                       </Link>
@@ -547,13 +565,18 @@ export function Talkgroups() {
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-ink-2">
                       <span>{categoryLabel(talkgroup.category ?? "other")}</span>
-                      {talkgroup.service_tag ? <span>{talkgroup.service_tag}</span> : null}
+                      {/* "Transportation Transportation": the tag only when it adds something. */}
+                      {talkgroup.service_tag &&
+                      talkgroup.service_tag.toLowerCase() !==
+                        categoryLabel(talkgroup.category ?? "other").toLowerCase() ? (
+                        <span>{talkgroup.service_tag}</span>
+                      ) : null}
                       {talkgroup.agency_code ? <span>{agencyName(talkgroup.agency_code)}</span> : null}
                       <span className="tabular-nums">{formatNumber(talkgroup.call_count)} calls</span>
                     </div>
                   </div>
                   {canWrite ? (
-                    <span className="flex shrink-0 items-center">
+                    <span className="relative z-10 flex shrink-0 items-center">
                       <Button
                         tip={HELP["talkgroups.favorite"]}
                         size="iconSm"

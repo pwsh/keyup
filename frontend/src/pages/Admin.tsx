@@ -1,11 +1,12 @@
 import { Copy, Headphones, KeyRound, Play, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
   useAdminIngest,
   useCreateToken,
   useCurrentUser,
   useDeleteToken,
+  useFailedJobCount,
   useIngestFiles,
   useJobs,
   useRequeueJobs,
@@ -380,14 +381,21 @@ function IngestTab({ canWrite }: { canWrite: boolean }) {
 
 /* ------------------------------------------------------------------ jobs */
 
+/** Above this many failed jobs the Requeue button asks first. */
+const REQUEUE_CONFIRM_ABOVE = 1_000;
+
 function JobsTab({ canWrite }: { canWrite: boolean }) {
   const [statuses, setStatuses] = useState<string[]>(["queued", "running", "failed"]);
   const jobs = useJobs(statuses);
   const requeue = useRequeueJobs();
-  const failed = useMemo(
-    () => (jobs.data?.items ?? []).filter((job) => job.status === "failed"),
-    [jobs.data],
-  );
+  // The whole failed set, not the page the table loaded (at most 100 rows).
+  const failedTotal = useFailedJobCount().data ?? 0;
+  const [confirmRequeue, setConfirmRequeue] = useState(false);
+  const requeueAll = () =>
+    requeue.mutate(undefined, {
+      onSuccess: (result) => toast(`${formatNumber(result.requeued)} jobs requeued`, { tone: "success" }),
+      onError: (error) => mutationErrorToast(error, "Could not requeue"),
+    });
 
   return (
     <Card>
@@ -415,22 +423,41 @@ function JobsTab({ canWrite }: { canWrite: boolean }) {
               tip={canWrite ? HELP["admin.jobs.requeue"] : HELP["app.readOnly"]}
               size="sm"
               variant="primary"
-              disabled={!canWrite || failed.length === 0}
-              onClick={() =>
-                requeue.mutate(
-                  failed.map((job) => job.id),
-                  {
-                    onSuccess: (result) => toast(`${result.requeued} jobs requeued`, { tone: "success" }),
-                    onError: (error) => mutationErrorToast(error, "Could not requeue"),
-                  },
-                )
-              }
+              disabled={!canWrite || failedTotal === 0 || requeue.isPending}
+              onClick={() => (failedTotal > REQUEUE_CONFIRM_ABOVE ? setConfirmRequeue(true) : requeueAll())}
             >
-              <Play size={14} aria-hidden="true" /> Requeue {failed.length} failed
+              <Play size={14} aria-hidden="true" /> Requeue {formatNumber(failedTotal)} failed
             </Button>
           </>
         }
       />
+      <Dialog
+        open={confirmRequeue}
+        onOpenChange={setConfirmRequeue}
+        title={`Requeue ${formatNumber(failedTotal)} failed jobs?`}
+        description="Every failed transcription job goes back to the queue, whatever page is shown."
+        footer={
+          <>
+            <Button tip="Leave them failed" variant="ghost" onClick={() => setConfirmRequeue(false)}>
+              Cancel
+            </Button>
+            <Button
+              tip="Requeue every failed job"
+              variant="primary"
+              onClick={() => {
+                setConfirmRequeue(false);
+                requeueAll();
+              }}
+            >
+              Requeue all
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-ink-2">
+          They are requeued in batches; the queue drains them in priority order.
+        </p>
+      </Dialog>
       {jobs.isLoading ? (
         <SkeletonText lines={6} className="p-4" />
       ) : (jobs.data?.items ?? []).length === 0 ? (

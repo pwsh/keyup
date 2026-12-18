@@ -19,6 +19,8 @@ from tests.conftest import requires_db
 
 pytestmark = requires_db
 
+FAILED_CHECKS = ("stt_failed", "audio_failed", "webhook_failed", "export_failed")
+
 
 def _calls(dependant):  # noqa: ANN001, ANN202
     for sub in dependant.dependencies:
@@ -127,6 +129,18 @@ def test_status_hides_operator_fields_from_guests(client, session, read_token) -
                 value=12.0,
                 message="recorder signal has not reported for 12 min (threshold 5 min)",
             ),
+            *(
+                HealthCondition(
+                    key=check,
+                    check=check,
+                    active=True,
+                    raised_at=now,
+                    checked_at=now,
+                    value=31.0,
+                    message=f"31 {check} in the last 24 h",
+                )
+                for check in FAILED_CHECKS
+            ),
         ]
     )
     session.commit()
@@ -155,6 +169,10 @@ def test_status_hides_operator_fields_from_guests(client, session, read_token) -
         assert guest["disk"]["path"] == "audio storage"
     messages = {h["check"]: h["message"] for h in guest["health"]}
     assert messages["backup_stale"] is None
+    for condition in guest["health"]:
+        if condition["check"] in FAILED_CHECKS:
+            assert (condition["message"], condition["value"]) == (None, None)
+    assert {h["check"]: h["value"] for h in full["health"]}["stt_failed"] == 31.0
     assert messages["recorder_silent"].startswith("recorder signal")  # the public banner keeps it
 
     # What the public pages read is still there.

@@ -64,6 +64,8 @@ export function Select({
             "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-surface",
             size === "sm" ? "h-8" : "h-9",
             className,
+            // After the caller's classes: 44 px to a thumb below `md`, whatever the desk size.
+            "max-md:h-11",
           )}
         >
           <RadixSelect.Value placeholder={placeholder} />
@@ -83,7 +85,7 @@ export function Select({
               <RadixSelect.Item
                 key={opt.value}
                 value={toRadix(opt.value)}
-                className="flex cursor-pointer items-center justify-between gap-3 rounded px-2 py-1.5 text-sm text-ink outline-none data-[highlighted]:bg-surface-2"
+                className="flex cursor-pointer items-center justify-between gap-3 rounded px-2 py-1.5 text-sm text-ink outline-none data-[highlighted]:bg-surface-2 max-md:min-h-11"
               >
                 <RadixSelect.ItemText>{opt.label}</RadixSelect.ItemText>
                 <RadixSelect.ItemIndicator>

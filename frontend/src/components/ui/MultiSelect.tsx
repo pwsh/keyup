@@ -62,6 +62,7 @@ export function MultiSelect({
   emptyText = "No matches",
   className,
   maxVisible = 400,
+  onOpenChange,
 }: {
   label: string;
   tip: string;
@@ -72,6 +73,8 @@ export function MultiSelect({
   emptyText?: string;
   className?: string;
   maxVisible?: number;
+  /** Told when the list opens or closes — a caller can wait to fetch its options until asked. */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [query, setQuery] = useState("");
   const selectedSet = useMemo(() => new Set(selected), [selected]);
@@ -90,6 +93,7 @@ export function MultiSelect({
 
   return (
     <Popover
+      onOpenChange={onOpenChange}
       className={cn("w-[min(22rem,calc(100vw-2rem))]", className)}
       trigger={
         <button

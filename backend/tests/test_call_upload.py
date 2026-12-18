@@ -23,7 +23,16 @@ from app.api.call_upload import router
 from app.api.uploads import body_size_guard
 from app.config import Settings
 from app.db import get_session
-from app.models import ApiToken, Call, CallExport, IngestFile, Patch, Talkgroup, TranscriptionJob
+from app.models import (
+    ActivityEvent,
+    ApiToken,
+    Call,
+    CallExport,
+    IngestFile,
+    Patch,
+    Talkgroup,
+    TranscriptionJob,
+)
 from tests.conftest import TEST_DATABASE_URL, requires_db
 
 pytestmark = requires_db
@@ -1713,14 +1722,113 @@ def incoming(root: Path) -> list[Path]:
         str(int((datetime.now(UTC) + timedelta(days=2)).timestamp())),
     ],
 )
-def test_a_datetime_outside_2000_to_tomorrow_is_a_400(  # noqa: ANN001
+def test_a_datetime_outside_2000_to_tomorrow_refuses_a_backlog_push(  # noqa: ANN001
     client, session, token, tagged_mp3, tmp_path, stamp
 ) -> None:
-    response = post(client, tagged_mp3, dateTime=stamp)
+    """A backlog file still exists at the sender, so a wrong time is worth a refusal."""
+    response = post(client, tagged_mp3, dateTime=stamp, priority="backlog")
 
     assert response.status_code == 400
     assert response.text == "incomplete call data: dateTime out of range"
     assert session.execute(select(Call)).first() is None
+    assert incoming(tmp_path) == []
+
+
+BAD_CLOCK = str(int((datetime.now(UTC) + timedelta(days=400)).timestamp()))
+
+
+@pytest.mark.parametrize("priority", [None, "live"])
+def test_a_live_push_with_a_wrong_clock_is_stored_under_its_arrival(  # noqa: ANN001
+    client, session, token, stripped_mp3, priority, monkeypatch
+) -> None:
+    """A recorder deletes a call it is told is bad; a clock fault must not cost recordings."""
+    monkeypatch.setattr(upload_module, "_time_fallback", [0.0, 0.0])
+    before = datetime.now(UTC)
+    response = post(client, stripped_mp3, dateTime=BAD_CLOCK, recorder="trunkd", priority=priority)
+
+    assert (response.status_code, response.text) == (200, OK)
+    call = session.execute(select(Call)).scalar_one()
+    assert before - timedelta(minutes=5) < call.started_at <= datetime.now(UTC)
+    # The number the recorder sent is kept, so the row can be found and re-timed later.
+    assert call.raw_meta["dateTimeRejected"] == BAD_CLOCK
+    event = session.execute(
+        select(ActivityEvent).where(ActivityEvent.kind == "call.time_fallback")
+    ).scalar_one()
+    assert event.meta["dateTime"] == BAD_CLOCK
+
+
+def test_a_live_push_with_a_wrong_datetime_takes_the_recordings_own_time(  # noqa: ANN001
+    client, session, token, tagged_mp3
+) -> None:
+    """Milliseconds sent as seconds: the ID3 Date still says when the call happened."""
+    stamp = str(int(datetime(2026, 8, 29, 19, 17, 3, tzinfo=UTC).timestamp() * 1000))
+    assert post(client, tagged_mp3, dateTime=stamp).text == OK
+    call = session.execute(select(Call)).scalar_one()
+    assert call.started_at.date() == datetime(2026, 8, 29).date()
+
+
+def test_a_wrong_clock_in_the_filename_is_not_believed_either(  # noqa: ANN001
+    client, session, token, stripped_mp3
+) -> None:
+    """The stamp in the name came from the clock that was just refused."""
+    name = "20380101_000000_Example-System_Central_T-Control__TO_1753_FROM_9250041.mp3"
+    assert post(client, stripped_mp3, dateTime=BAD_CLOCK, audioName=name).text == OK
+    call = session.execute(select(Call)).scalar_one()
+    assert abs((datetime.now(UTC) - call.started_at).total_seconds()) < 300
+
+
+def junk(tmp_path_factory) -> Path:  # noqa: ANN001
+    path = tmp_path_factory.mktemp("junk") / "junk.mp3"
+    path.write_bytes(b"this is not audio " * 200)
+    return path
+
+
+@pytest.mark.parametrize("fault", ["timeout", "fork", "killed", "missing", "memory"])
+def test_a_probe_that_could_not_run_is_retryable_not_bad_audio(  # noqa: ANN001
+    client, session, token, tmp_path, tmp_path_factory, monkeypatch, fault
+) -> None:
+    """ffprobe failing to *run* says nothing about the recording: 5xx, so it is sent again."""
+    import subprocess
+
+    from app.ingest import parser
+
+    def run(cmd, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if fault == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 30)
+        if fault == "fork":
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+        if fault == "memory":
+            return subprocess.CompletedProcess(cmd, 1, "", "junk.mp3: Cannot allocate memory")
+        return subprocess.CompletedProcess(cmd, -9, "", "")
+
+    if fault == "missing":
+        monkeypatch.setattr(parser.shutil, "which", lambda name: None)  # noqa: ARG005
+    else:
+        monkeypatch.setattr(parser.subprocess, "run", run)
+    response = post(client, junk(tmp_path_factory), recorder="trunkd")
+
+    assert response.status_code == 500
+    assert response.text.startswith("import failed: ")
+    assert session.execute(select(Call)).first() is None
+    assert incoming(tmp_path) == []
+
+
+def test_a_file_ffprobe_calls_not_audio_is_still_a_400(client, token, tmp_path_factory) -> None:  # noqa: ANN001
+    """A verdict on the bytes: sending them again cannot change it."""
+    response = post(client, junk(tmp_path_factory), recorder="trunkd")
+    assert (response.status_code, response.text) == (400, "incomplete call data: no audio")
+
+
+@pytest.mark.parametrize("fault", [OSError(5, "Input/output error"), ValueError("a bug of ours")])
+def test_a_server_side_fault_while_parsing_is_retryable(  # noqa: ANN001
+    client, token, tagged_mp3, tmp_path, monkeypatch, fault
+) -> None:
+    def explode(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        raise fault
+
+    monkeypatch.setattr(upload_module, "probe_audio", explode)
+    response = post(client, tagged_mp3, recorder="trunkd")
+    assert response.status_code == 500
     assert incoming(tmp_path) == []
 
 
@@ -1782,8 +1890,8 @@ def test_a_failed_receive_leaves_nothing_behind(  # noqa: ANN001
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(upload_module, "stream_to_path", full_disk)
-    with pytest.raises(OSError, match="No space"):
-        post(client, tagged_mp3)
+    response = post(client, tagged_mp3)
+    assert (response.status_code, response.text) == (500, "import failed: OSError")
     assert incoming(tmp_path) == []
 
 
@@ -1858,3 +1966,191 @@ def test_two_concurrent_audio_less_pushes_get_different_paths(session, upload_se
     session.commit()
     thread.join(10)
     assert answer == [first.replace(".mp3", "_1.mp3")]
+
+
+# --------------------------------------------------------------------------------------
+# one receiver, one transmission
+# --------------------------------------------------------------------------------------
+
+
+def test_a_second_recording_from_the_same_receiver_is_its_own_call(  # noqa: ANN001
+    client, session, token, tagged_mp3, tmp_path
+) -> None:
+    """Two key-ups close together on one talkgroup, heard by one receiver on one site, are
+    two transmissions.  Before, the second was ruled a duplicate of the first and hidden."""
+    other = tmp_path / "other.mp3"
+    other.write_bytes(tagged_mp3.read_bytes() + b"\x00" * 417)  # different bytes, same shape
+    receiver = '{"instance": "rec-01", "voice_frames": 90}'
+
+    assert post(client, tagged_mp3, sourceQuality=receiver, site="Site A", audioName="a.mp3").text == OK
+    assert post(client, other, sourceQuality=receiver, site="Site A", audioName="b.mp3").text == OK
+
+    session.expire_all()
+    calls = list(session.scalars(select(Call).order_by(Call.id)))
+    assert len(calls) == 2
+    assert [c.duplicate_of for c in calls] == [None, None]
+    assert {c.transcript_status for c in calls} == {"queued"}
+
+    # The same bytes from the same receiver are a retransmit, and another receiver's copy
+    # is still a copy.
+    post(client, other, sourceQuality=receiver, site="Site A", audioName="c.mp3")
+    post(client, other, sourceQuality='{"instance": "rec-02", "voice_frames": 90}', site="Site A", audioName="d.mp3")
+    session.expire_all()
+    primaries = list(session.scalars(select(Call).where(Call.duplicate_of.is_(None))))
+    assert len(primaries) == 2
+
+
+# --------------------------------------------------------------------------------------
+# a second copy that takes the primary seat is announced, once
+# --------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def announced(session, monkeypatch):  # noqa: ANN001, ANN201
+    """Every ``call.new`` the endpoint puts on the bus, with ``call.stored`` subscribed."""
+    from app import runtime_settings
+    from app.models import Setting
+
+    session.merge(Setting(key="webhook_url", value="https://hooks.example.test/keyup"))
+    session.merge(Setting(key="webhook_events", value="call.stored"))
+    session.commit()
+    runtime_settings.invalidate()
+    sent: list[int] = []
+    real = upload_module.notify
+
+    def spy(db, event, payload):  # noqa: ANN001, ANN202
+        if event == "call.new":
+            assert payload["duplicate"] is False
+            sent.append(payload["id"])
+        return real(db, event, payload)
+
+    monkeypatch.setattr(upload_module, "notify", spy)
+    yield sent
+    runtime_settings.invalidate()
+
+
+def heard(instance: str, bad: int) -> str:
+    return f'{{"instance": "{instance}", "voice_frames": 400, "bad_frames": {bad}}}'
+
+
+def stored_events(session) -> list[int]:  # noqa: ANN001
+    from app.models import WebhookDelivery
+
+    return list(
+        session.scalars(
+            select(WebhookDelivery.subject_id)
+            .where(WebhookDelivery.event == "call.stored")
+            .order_by(WebhookDelivery.id)
+        )
+    )
+
+
+def test_a_second_copy_that_wins_the_seat_is_announced_once(  # noqa: ANN001
+    client, session, token, stripped_mp3, announced
+) -> None:
+    post(client, stripped_mp3, recorder="trunkd", sourceQuality=heard("rec-a", 200))
+    response = post(client, stripped_mp3, recorder="trunkd", sourceQuality=heard("rec-b", 0))
+    assert response.text == "duplicate call rejected"
+
+    first, second = session.scalars(select(Call).order_by(Call.id))
+    assert (first.duplicate_of, second.duplicate_of) == (second.id, None)
+    # ``call.superseded`` took the first off the live lists; this is what puts the winner on.
+    assert announced == [first.id, second.id]
+    assert stored_events(session) == [first.id, second.id]
+
+
+def test_a_second_copy_that_loses_is_not_announced(client, session, token, stripped_mp3, announced) -> None:  # noqa: ANN001
+    post(client, stripped_mp3, recorder="trunkd", sourceQuality=heard("rec-a", 0))
+    post(client, stripped_mp3, recorder="trunkd", sourceQuality=heard("rec-b", 200))
+
+    first, second = session.scalars(select(Call).order_by(Call.id))
+    assert second.duplicate_of == first.id
+    assert announced == [first.id]
+    assert stored_events(session) == [first.id]
+
+
+# --------------------------------------------------------------------------------------
+# the bytes are on the disk before the row says they are
+# --------------------------------------------------------------------------------------
+
+
+def test_the_recording_and_its_directories_are_synced_before_the_row_commits(  # noqa: ANN001, PLR0913
+    client, session, token, stripped_mp3, tmp_path, monkeypatch
+) -> None:
+    """A recorder deletes its copy on the 200, so a power cut after it must lose nothing."""
+    import os
+
+    from app.api import uploads
+
+    steps: list[str] = []
+    real_fsync, real_commit, real_rename = os.fsync, session.commit, os.rename
+
+    def fsync(fd: int) -> None:
+        path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        size = os.fstat(fd).st_size if path.is_file() else None
+        steps.append(f"fsync {path.relative_to(tmp_path)}" + (f" {size}" if size else ""))
+        real_fsync(fd)
+
+    def rename(src, dst) -> None:  # noqa: ANN001
+        steps.append("rename")
+        real_rename(src, dst)
+
+    def commit() -> None:
+        steps.append("commit")
+        real_commit()
+
+    monkeypatch.setattr(uploads.os, "fsync", fsync)
+    monkeypatch.setattr(upload_module.os, "rename", rename)
+    monkeypatch.setattr(session, "commit", commit)
+    assert post(client, stripped_mp3, recorder="trunkd").text == OK
+    monkeypatch.undo()
+
+    call = session.execute(select(Call)).scalar_one()
+    moved = steps.index("rename")
+    stored = steps.index("commit", moved)
+    # the whole body before the move…
+    assert any(s.startswith("fsync uploads/.incoming/") and s.endswith(f" {call.file_size}") for s in steps[:moved])
+    # …then the directory that names it, and every parent this push may have created
+    synced = {s.removeprefix("fsync ") for s in steps[moved:stored]}
+    parents = [str(p) for p in Path(call.file_path).parents]
+    assert synced >= set(parents)
+
+
+@pytest.mark.parametrize(("code", "status"), [(22, 200), (13, 200), (95, 200), (5, 500)])
+def test_only_an_io_error_on_a_directory_sync_fails_the_upload(  # noqa: ANN001, PLR0913
+    client, token, stripped_mp3, monkeypatch, caplog, code, status
+) -> None:
+    """Some filesystems will not sync a directory; that must not refuse every call."""
+    import os
+    import stat
+
+    from app.api import uploads
+
+    real = os.fsync
+
+    def fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(code, os.strerror(code))
+        real(fd)
+
+    monkeypatch.setattr(uploads.os, "fsync", fsync)
+    with caplog.at_level("WARNING"):
+        assert post(client, stripped_mp3, recorder="trunkd").status_code == status
+    if status == 200:
+        assert "could not sync" in caplog.text
+
+
+def test_a_disk_that_cannot_sync_is_a_retryable_failure(  # noqa: ANN001
+    client, session, token, stripped_mp3, tmp_path, monkeypatch
+) -> None:
+    from app.api import uploads
+
+    def broken(fd: int) -> None:  # noqa: ARG001
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(uploads.os, "fsync", broken)
+    response = post(client, stripped_mp3, recorder="trunkd")
+    assert response.status_code == 500
+    assert response.text == "import failed: OSError"
+    assert session.execute(select(Call)).first() is None
+    assert incoming(tmp_path) == []

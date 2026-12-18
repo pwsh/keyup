@@ -7,9 +7,10 @@ them all down cleanly on SIGTERM:
    rescan that catches whatever landed while the process was down (§5.1);
 2. **transcription** — :func:`app.stt.worker.run_stt_worker`, ``STT_WORKERS`` threads
    claiming ``transcription_jobs`` with ``FOR UPDATE SKIP LOCKED`` (§5.2);
-3. **alerts** — a ``LISTEN keyup_events`` loop that hands each ``call.new`` /
-   ``call.transcribed`` to :func:`app.alerts.evaluate`.  Listening rather than polling is
-   what makes a keyword alert land seconds after the transcript;
+3. **alerts** — :func:`app.alerts.run_due` over the ``alert_events`` queue, which holds each
+   event until the rules have been run on it.  A ``LISTEN keyup_events`` loop rings its bell,
+   which is what makes a keyword alert land seconds after the transcript; a ring that is
+   missed costs :data:`ALERT_POLL_S`, not the alert;
 4. **audio processing** — :func:`app.audioproc.jobs.run_audio_worker`, one thread
    claiming ``audio_jobs`` and writing each call's processed copy — trimmed, denoised,
    loudness-normalized, tones turned down — beside the original (§5.5).  Started
@@ -50,12 +51,12 @@ from __future__ import annotations
 
 import argparse
 import logging
-import queue
 import signal
 import threading
-from contextlib import suppress
+import time
 from datetime import UTC, datetime, timedelta
 from types import FrameType
+from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -63,6 +64,7 @@ from apscheduler.triggers.cron import CronTrigger
 from app import runtime_settings, wake
 from app.config import Settings, get_settings
 from app.db import EVENT_CHANNEL, SessionLocal
+from app.worker_presence import Presence, dead_owners
 
 log = logging.getLogger("app.worker")
 
@@ -139,11 +141,14 @@ SIGHTINGS_INTERVAL_MINUTES = 15
 #: commit or a rule change refreshes the radios it touches straight away.
 CRON_RADIO_INFERENCE = "40 4 * * *"
 
-#: How many un-evaluated events may queue up between the LISTEN thread and the evaluator.
-#: Evaluating a rule set costs a query per call and a delivery per matching rule, and a
-#: burst of ingest must never block the connection that is reading NOTIFY: when the queue
-#: is full its oldest event is dropped, which loses an alert rather than the whole feed.
-ALERT_QUEUE_MAXSIZE = 1000
+#: How often the alert queue is looked at when nothing rings: retries that have come due, and
+#: whatever was announced while the LISTEN connection was down.  Two indexed reads.
+ALERT_POLL_S = 10.0
+
+#: How long a stopping worker lets its threads finish what they are doing before it gives the
+#: jobs they hold back to the queue.  The hand-back has to happen before the container is
+#: killed: 30 s after SIGTERM with compose.yaml's ``stop_grace_period``, 10 s without it.
+SHUTDOWN_GRACE_S = 5.0
 
 
 def _dsn(settings: Settings) -> str:
@@ -160,10 +165,12 @@ class Worker:
         self.threads: list[threading.Thread] = []
         self.scheduler: BackgroundScheduler | None = None
         self.watcher = None
-        self.alerts: queue.Queue[tuple[str, int]] = queue.Queue(maxsize=ALERT_QUEUE_MAXSIZE)
-        self.alerts_dropped = 0
-        #: whether the LISTEN thread queues events for the alert evaluator (start_listener)
-        self._alerts_enabled = True
+        #: rung for every event the alert rules may fire on (start_listener)
+        self.alert_bell = wake.Doorbell()
+        #: this process' name on the jobs it holds, and the proof that it is alive
+        self.presence = Presence(_dsn(self.settings))
+        #: kept between ticks: it remembers that the webhook endpoint is down
+        self._webhooks: Any = None
         #: when the feed poller last actually polled, so the tick can honour the interval
         self._bcfy_last_poll: datetime | None = None
         #: when the sample retention last ran, so it runs daily off a quarter-hourly tick
@@ -239,18 +246,18 @@ class Worker:
         self.threads.append(thread)
 
     def start_listener(self, *, alerts: bool = True) -> None:
-        """The LISTEN connection and the evaluator that drains it — two threads, one queue.
+        """The LISTEN connection and the alert evaluator it wakes — two threads.
 
         They are separate on purpose (M2): a rule set can take an unbounded amount of time
         to evaluate — an SMTP relay that hangs, a webhook that is slow — and doing that
         work on the connection that is reading ``NOTIFY`` would let the backlog build up
-        inside PostgreSQL until it kills the connection.
+        inside PostgreSQL until it kills the connection.  The events themselves wait in the
+        ``alert_events`` table, not in this process.
 
         The same connection rings the queue workers' doorbells (:mod:`app.wake`), which is
         why an ``--stt-only`` process starts it too, with ``alerts=False``: the alert rules
         belong to the process that runs ingest, and must not be evaluated twice.
         """
-        self._alerts_enabled = alerts
         targets = [(self._listen, "events")]
         if alerts:
             targets.append((self._evaluate_queue, "alerts"))
@@ -286,25 +293,8 @@ class Worker:
         elif event == "call.updated":
             wake.STT.ring()
 
-    def _offer(self, event: str, call_id: int) -> None:
-        """Queue one event for the evaluator, dropping the oldest when it is full."""
-        try:
-            self.alerts.put_nowait((event, call_id))
-            return
-        except queue.Full:
-            pass
-        self.alerts_dropped += 1
-        with suppress(queue.Empty):
-            self.alerts.get_nowait()
-        with suppress(queue.Full):
-            self.alerts.put_nowait((event, call_id))
-        if self.alerts_dropped % 100 == 1:
-            log.warning(
-                "alerts: evaluation is behind; %d event(s) dropped so far", self.alerts_dropped
-            )
-
     def _listen(self) -> None:
-        """Follow ``keyup_events`` and queue what the alert rules care about."""
+        """Follow ``keyup_events`` and wake whoever has work to do because of it."""
         import json  # noqa: PLC0415
 
         import psycopg  # noqa: PLC0415
@@ -314,10 +304,13 @@ class Worker:
                 with psycopg.connect(_dsn(self.settings), autocommit=True) as conn:
                     conn.execute(f"LISTEN {EVENT_CHANNEL}")
                     log.info("listening on %s", EVENT_CHANNEL)
+                    # What took this connection down has usually taken that one with it.
+                    self.presence.renew()
                     # Whatever was announced while this connection was down is lost; one
                     # ring lets the idle workers look now rather than at the fallback poll.
                     wake.AUDIO.ring()
                     wake.STT.ring()
+                    self.alert_bell.ring()
                     while not self.stop.is_set():
                         for note in conn.notifies(timeout=LISTEN_TIMEOUT_S, stop_after=1):
                             try:
@@ -326,16 +319,13 @@ class Worker:
                                 continue
                             if not isinstance(payload, dict):
                                 continue
-                            event, call_id = payload.get("event"), payload.get("id")
+                            event = payload.get("event")
                             try:
                                 self._ring(event, payload)
                             except Exception:  # noqa: BLE001 - a ring is an optimisation
                                 log.exception("event listener: could not ring for %s", event)
-                            if not self._alerts_enabled:
-                                continue
-                            if event not in ALERT_EVENTS or call_id is None:
-                                continue
-                            self._offer(str(event), int(call_id))
+                            if event in ALERT_EVENTS:
+                                self.alert_bell.ring()
             except Exception:  # noqa: BLE001 - the database went away; back off and retry
                 if self.stop.is_set():
                     return
@@ -344,20 +334,19 @@ class Worker:
 
     def _evaluate_queue(self) -> None:
         """Run the alert rules for every queued event until the worker stops."""
-        from app.alerts import evaluate  # noqa: PLC0415
+        from app.alerts import run_due  # noqa: PLC0415
 
         while not self.stop.is_set():
-            try:
-                event, call_id = self.alerts.get(timeout=LISTEN_TIMEOUT_S)
-            except queue.Empty:
-                continue
+            # Snapshot first, so an event raised during the pass ends the wait (app/wake.py).
+            seen = self.alert_bell.seq
             session = SessionLocal()
             try:
-                evaluate(session, call_id, event=event, settings=self.settings)
+                run_due(session, self.settings, stop=self.stop)
             except Exception:  # noqa: BLE001 - alerts never break the loop
-                log.exception("alert evaluation failed for call %s", call_id)
+                log.exception("alert pass failed")
             finally:
                 session.close()
+            self.alert_bell.wait(seen, ALERT_POLL_S, self.stop)
 
     # ------------------------------------------------------------------ scheduled jobs
 
@@ -644,7 +633,8 @@ class Worker:
         from app.webhooks import WebhookWorker  # noqa: PLC0415 - imports httpx
 
         try:
-            counts = WebhookWorker(settings=self.settings).tick()
+            self._webhooks = self._webhooks or WebhookWorker(settings=self.settings)
+            counts = self._webhooks.tick()
         except Exception:  # noqa: BLE001 - a scheduler job must never die
             log.exception("webhook delivery pass failed")
             return
@@ -652,6 +642,47 @@ class Worker:
             log.info(
                 "webhooks: delivered %d, failed %d", counts["delivered"], counts["failed"]
             )
+
+    def recover_jobs(self) -> None:
+        """Requeue the jobs of worker processes that are gone (:mod:`app.worker_presence`).
+
+        At startup, before this process claims anything: whatever the one before it had in
+        flight when it was killed is picked up now, not when the stale reaper's ten or thirty
+        minutes are up.  Then on the reaper's tick, for a worker elsewhere that died.
+        """
+        from app.audioproc.jobs import requeue_owned as requeue_audio  # noqa: PLC0415
+        from app.stt.worker import requeue_owned as requeue_stt  # noqa: PLC0415
+
+        session = SessionLocal()
+        try:
+            self.presence.ensure()
+            owners = dead_owners(session)
+            reason = "requeued: the worker stopped while this job was running"
+            if requeue_stt(session, owners, error=reason, count_attempt=True):
+                wake.STT.ring()
+            if requeue_audio(session, owners, error=reason, count_attempt=True):
+                wake.AUDIO.ring()
+        except Exception:  # noqa: BLE001 - the stale reaper is still behind this
+            log.exception("could not recover the jobs of stopped workers")
+            session.rollback()
+        finally:
+            session.close()
+
+    def release_jobs(self) -> None:
+        """Give back every job this process still holds.  A restart is not a failed attempt."""
+        from app.audioproc.jobs import requeue_owned as requeue_audio  # noqa: PLC0415
+        from app.stt.worker import requeue_owned as requeue_stt  # noqa: PLC0415
+
+        session = SessionLocal()
+        try:
+            reason = "requeued: the worker was shut down"
+            for requeue in (requeue_audio, requeue_stt):
+                requeue(session, [self.presence.name], error=reason, count_attempt=False)
+        except Exception:  # noqa: BLE001 - the next start recovers them
+            log.exception("could not give back this worker's jobs")
+            session.rollback()
+        finally:
+            session.close()
 
     def run_requeue_stale(self) -> None:
         from app.audioproc.jobs import requeue_stale as requeue_stale_audio  # noqa: PLC0415
@@ -670,6 +701,7 @@ class Worker:
             session.rollback()
         finally:
             session.close()
+        self.recover_jobs()
 
     def run_unpark(self) -> None:
         """Give the jobs an STT outage parked back to the queue (§5.2).
@@ -1076,6 +1108,7 @@ class Worker:
     # ------------------------------------------------------------------ lifecycle
 
     def run(self, *, stt_only: bool = False, ingest_only: bool = False, workers: int | None = None) -> None:
+        self.recover_jobs()
         if not ingest_only:
             self.start_stt(workers)
         if not stt_only:
@@ -1096,12 +1129,20 @@ class Worker:
     def shutdown(self) -> None:
         log.info("worker: shutting down")
         self.stop.set()
+        grace = time.monotonic() + SHUTDOWN_GRACE_S
         if self.scheduler is not None:
             self.scheduler.shutdown(wait=False)
         if self.watcher is not None:
             self.watcher.shutdown()
+        # A job that finishes in the grace is simply done.  One that does not is given back
+        # now: this process may be killed at any moment, and a thread that does finish later
+        # finds the job no longer its own and drops the result.
+        for thread in self.threads:
+            thread.join(timeout=max(0.0, grace - time.monotonic()))
+        self.release_jobs()
         for thread in self.threads:
             thread.join(timeout=30)
+        self.presence.close()
 
 
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover - process entry point

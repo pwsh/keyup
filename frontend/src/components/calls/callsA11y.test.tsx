@@ -133,10 +133,10 @@ describe("selected rows", () => {
 });
 
 describe("24 px targets", () => {
-  it("the card's open-detail link is 24 px square", () => {
+  it("the card's open-detail link is a 44 px phone target (review 2026-12-09 #7)", () => {
     renderWithProviders(<CallCards calls={[call({ id: 9 })]} selectedId={null} onSelect={vi.fn()} />);
     const link = screen.getByRole("link", { name: /Open the detail page/ });
-    expect(link).toHaveClass("size-6", "inline-flex");
+    expect(link).toHaveClass("size-11", "inline-flex");
     expect(link.className).not.toMatch(/\bp-1\b/);
   });
 

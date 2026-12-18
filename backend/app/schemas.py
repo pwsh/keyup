@@ -2147,7 +2147,12 @@ class FuzzyOut(BaseModel):
 
 class SearchResponse(BaseModel):
     items: list[SearchHit]
-    total: int = Field(description="Calls matching `q` and the filters, ignoring pagination")
+    total: int = Field(
+        description=(
+            "Calls matching `q` and the filters, ignoring pagination. On every page, a cursor "
+            "page included (`GET /calls` leaves it null there)"
+        )
+    )
     total_capped: bool = Field(
         default=False,
         description=(
@@ -2157,6 +2162,13 @@ class SearchResponse(BaseModel):
     )
     page: int
     page_size: int
+    next_cursor: str | None = Field(
+        default=None,
+        description=(
+            "With `order=newest` or `oldest`, pass it as `cursor` to continue exactly where this "
+            "page ended. Null on the last page, and always under `order=best`: page that by `page`"
+        ),
+    )
     facets: FacetsOut | None = None
     fuzzy: FuzzyOut | None = Field(
         default=None,
@@ -3232,8 +3244,8 @@ class WebhookDeliveryOut(ORMModel):
     )
     status: Literal["pending", "delivered", "failed"] = Field(
         description=(
-            "`pending` is due or backing off, `delivered` got a 2xx, `failed` is parked "
-            "after the attempt limit and is never retried automatically again."
+            "`pending` is due or waiting for the receiver, `delivered` got a 2xx, `failed` is "
+            "parked (refused, or past the give-up age) and is never retried automatically."
         )
     )
     attempts: int = 0
@@ -3270,7 +3282,9 @@ class WebhookStatusOut(BaseModel):
     known_events: list[str] = Field(
         default_factory=list, description="Every event name that may be subscribed"
     )
-    max_attempts: int = 5
+    max_age_hours: float = Field(
+        default=24.0, description="How old an undelivered event may get before it is parked as `failed`"
+    )
     counts: dict[str, int] = Field(default_factory=dict, description="Queue tallies by status")
     deliveries: list[WebhookDeliveryOut] = Field(default_factory=list)
 
@@ -3360,6 +3374,14 @@ class ExportServiceStatus(BaseModel):
             "Rows from the last 24 hours skipped here because the call was already past "
             "Broadcastify's skew window when its turn came — no request was sent. "
             "Broadcastify Calls only; the Feed and OpenMHz have no skew rule"
+        ),
+    )
+    uncertain_24h: int = Field(
+        default=0,
+        description=(
+            "Rows from the last 24 hours whose upload was sent but never answered, and which "
+            "the service could not be asked about. They may or may not be published, and are "
+            "not sent again. No health alert counts them"
         ),
     )
     responses_24h: dict[str, int] = Field(
@@ -3638,6 +3660,21 @@ class MeResponse(BaseModel):
         default=None,
         description="The deployment's `guest_radio_visibility`: what a guest is shown, whoever asks",
     )
+    default_listen_categories: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The deployment's `default_listen_categories`: the talkgroup categories Live and "
+            "Calls show when the URL names none (`category=all` shows every one). Empty means "
+            "no default filter. The same for every caller, guests included"
+        ),
+    )
+    tz: str = Field(
+        default="UTC",
+        description=(
+            "The deployment's `TZ` (an IANA name): the clock `started_local`, bare dates and the "
+            "time-of-day filters are on, and the one the web app shows times in"
+        ),
+    )
 
 
 class DiskStatusOut(BaseModel):
@@ -3670,11 +3707,20 @@ class HealthConditionOut(BaseModel):
     """One health condition the worker currently holds raised (app/health.py)."""
 
     key: str = Field(description="The subject: the check, plus `:<instance_id>` for a recorder")
-    check: Literal["recorder_silent", "ingest_lag", "stt_backlog", "backup_stale"]
+    check: Literal[
+        "recorder_silent",
+        "ingest_lag",
+        "stt_backlog",
+        "backup_stale",
+        "stt_failed",
+        "audio_failed",
+        "webhook_failed",
+        "export_failed",
+    ]
     raised_at: datetime | None = None
     checked_at: datetime | None = None
     value: float | None = Field(
-        default=None, description="The last measurement, in minutes (hours for backups)"
+        default=None, description="The last measurement: minutes, hours for backups, a count for `*_failed`"
     )
     message: str | None = None
 

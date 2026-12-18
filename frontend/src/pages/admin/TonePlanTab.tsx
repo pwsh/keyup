@@ -366,7 +366,7 @@ function PlanCard({ isAdmin }: { isAdmin: boolean }) {
                   <tr key={entry.id} className="border-b border-line last:border-0">
                     <th scope="row" className="px-4 py-2 text-left font-medium">
                       <Link
-                        to={`/calls?paged_entry=${entry.id}&preset=7d`}
+                        to={`/calls?paged_entry=${entry.id}&preset=7d&category=all`}
                         className="text-ink hover:text-accent hover:underline"
                       >
                         {entry.label}

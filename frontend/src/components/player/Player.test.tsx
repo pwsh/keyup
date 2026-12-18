@@ -1,4 +1,4 @@
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Call } from "../../api/types";
@@ -206,14 +206,15 @@ describe("the Normalize toggle", () => {
     expect(screen.getByRole("switch", { name: /Auto-play new/ })).toBeInTheDocument();
   });
 
-  it("is on by default, and claims the element as soon as a call is loaded", async () => {
+  it("is on by default, and claims the element on the first tap", async () => {
     installWebAudio();
     await renderWithSettings();
     const toggle = await screen.findByRole("switch", { name: /Normalize/ });
     expect(toggle).toBeChecked();
     expect(usePlayerStore.getState().normalize).toBe(true);
-    // Leveling is the default, so the one-way claim happens on load rather than on a
-    // click. Exactly one context all the same: the trap is claiming *twice*, not early.
+    // Leveling is the default, so the one-way claim happens on the first tap anywhere (here,
+    // opening the settings) — never on load, where WebKit would keep the context suspended
+    // (iosNormalize.test.tsx). Exactly one context all the same: the trap is claiming twice.
     expect(contexts).toHaveLength(1);
     expect(graph().sources).toBe(1);
   });
@@ -288,8 +289,8 @@ describe("the Normalize toggle", () => {
     expect(graph().gains.gain2).toBe(1);
     // The whole point: even a full-scale sample cannot reach 1.0 at the destination.
     expect(OUTPUT_CEILING).toBeLessThan(1);
-    // The context is woken whenever leveling is switched on — on load here, and inside the
-    // click when a listener turns it back on, which is the gesture the autoplay policy wants.
+    // The context is woken inside a tap — the first one anywhere here, and the toggle's own
+    // click when a listener turns it back on — which is the gesture the autoplay policy wants.
     expect(graph().resumes).toBeGreaterThan(0);
   });
 
@@ -379,5 +380,19 @@ describe("without Web Audio", () => {
     // …and the switch still works, in the direction that needs no audio graph at all.
     await user.click(toggle);
     expect(usePlayerStore.getState().normalize).toBe(false);
+  });
+});
+
+describe("the phone's control row (review 2026-12-09 #19)", () => {
+  it("gives every control a 44 px target below md, with nothing undoing it between", async () => {
+    renderWithProviders(<Player />, "/calls");
+    const bar = await screen.findByRole("region", { name: "Audio player" });
+    const names = ["Previous call", "Next call", "Close the player", "Player settings", "Download this call"];
+    for (const name of [...names, "Copy a link to this call"]) {
+      const button = within(bar).getByRole("button", { name });
+      expect(button).toHaveClass("max-md:h-11", "max-md:w-11");
+      // `sm:h-9` beside `max-md:h-11` both apply from 640 to 767 px, and the smaller won.
+      expect(button.className).not.toMatch(/(^| )(max-)?sm:[hw]-/);
+    }
   });
 });

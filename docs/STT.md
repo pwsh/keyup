@@ -5,7 +5,8 @@ seeded on first start from `STT_BACKENDS` (a JSON list in `.env`; once the table
 database wins and the variable is not read again). The
 [router](../backend/app/stt/router.py) sends each job to the healthy backend with the lowest
 `priority` number that has a free slot (`concurrency`), and fails over to the next one when a
-backend is down or saturated. Every backend is whisper; what differs is where it runs.
+backend is down or saturated. When all of them are full, the job goes to whichever frees a slot
+first. Every backend is whisper; what differs is where it runs.
 
 | | Where it runs | What it needs | Section |
 |---|---|---|---|

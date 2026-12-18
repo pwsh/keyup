@@ -12,8 +12,10 @@ stored                       200     ``Call imported successfully.``
 dedupe                       200     ``duplicate call rejected``
 bad/unknown ``key``          401     ``invalid key``
 no audio, ``encrypted=0``    400     ``incomplete call data: no audio``
+audio that is not audio      400     ``incomplete call data: no audio``
+a fault on this side         500     ``import failed: <what>`` — send it again
 backlog push, no call time   400     ``{"error": "no_call_time", …}``
-queue full                   429     ``queue full, retry later``
+backlog queue full           429     ``queue full, retry later``
 disk below the floor         507     ``insufficient storage``
 ===========================  ======  ==========================================
 
@@ -21,12 +23,11 @@ The last two are flow control (:mod:`app.ingest.flow`), and they are the *legacy
 of it: a client that sends a ``priority`` form field has opted in to a JSON body instead —
 ``{"error": "queue_full", "class": …, "queue": {…}, "retry_after": N}`` — with the same
 status and a ``Retry-After``.  A recorder that sends no ``priority`` keeps every body above
-byte for byte and is never refused for a *backlog* reason, only when the live queue itself
-is over ``UPLOAD_MAX_QUEUE_LIVE`` or the disk is full.  ``priority`` also decides the
-``transcription_jobs.priority`` the call is enqueued at (``urgent`` → 10, ``live`` → the
-talkgroup's own, ``backlog`` → that plus 500, ``bulk`` → 900, an integer as-is) and is kept
-on the row as ``calls.ingest_priority``.  Every response past the key check carries the
-queue gauge in ``X-Keyup-Queue-*`` / ``X-Keyup-Accepting-Backlog`` headers, and
+byte for byte and, being live, is never refused for queue depth, only when the disk is full.
+``priority`` also decides the ``transcription_jobs.priority`` the call is enqueued at
+(``urgent`` → 10, ``live`` → the talkgroup's own, ``backlog`` → that plus 500, ``bulk`` →
+900, an integer as-is) and is kept on the row as ``calls.ingest_priority``.  Every response
+past the key check carries the queue gauge in ``X-Keyup-Queue-*`` / ``X-Keyup-Accepting-Backlog`` headers, and
 ``GET /upload/flow`` answers the same numbers on their own — docs/RECORDERS.md
 "Priority and flow control", docs/MIGRATION.md.
 
@@ -72,7 +73,10 @@ can simply be sent again once whatever hid its time is fixed, and filing it unde
 arrival instead is how a million backlog calls came to be stamped with their upload date
 (docs/MIGRATION.md, "Timestamps").  A *live* push has no second chance and keeps the
 arrival fallback, with a rate-limited WARNING and a ``call.time_fallback`` activity row
-saying so.  Everything else follows the file path: the MP3 is spooled to
+saying so.  A ``dateTime`` outside 2000 … tomorrow is treated the same way: a backlog push
+is refused (400), a live one is stored on the next time in that list, or its arrival, and
+keeps the rejected number in ``raw_meta.dateTimeRejected``.  Everything else follows the
+file path: the MP3 is spooled to
 ``uploads/.incoming/`` and renamed into ``AUDIO_ROOT/uploads/YYYY/MM/DD/<ab>/`` — the day
 the *call* happened, decided once the record has resolved its start (§1.1, "Storage
 layout"; :func:`file_upload`) — parsed with :func:`app.ingest.parser.build_call_record`
@@ -128,7 +132,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app import activity
-from app.api.uploads import MAX_UPLOAD_BYTES, UploadTooLarge, stream_to_path
+from app.api.uploads import MAX_UPLOAD_BYTES, UploadTooLarge, fsync_directories, stream_to_path
 from app.audio import INCOMING_DIR, audio_path, prune_empty_dirs, upload_partition
 from app.config import Settings, get_settings
 from app.db import get_session, notify
@@ -218,7 +222,7 @@ NO_TIME_BODY = "incomplete call data: no call time"
 #: ``dateTime`` outside :data:`MIN_CALL_EPOCH` … now + :data:`MAX_CALL_FUTURE_S`.  Almost
 #: always milliseconds sent where seconds were promised, which ``datetime.fromtimestamp``
 #: answers with a ``ValueError`` from deep in the request (a 500), and the ~1e11 range of
-#: which it happily reads as the year 5138.
+#: which it happily reads as the year 5138.  Only a *backlog* push is refused for it.
 BAD_TIME_BODY = "incomplete call data: dateTime out of range"
 
 #: the scope an ``api_tokens`` row needs to push calls (``admin`` implies it)
@@ -360,11 +364,16 @@ def call_epoch_in_range(seconds: float, *, now: float | None = None) -> bool:
     return MIN_CALL_EPOCH <= seconds <= ceiling
 
 
+#: Where :func:`_accept_upload` puts a live push's unusable ``dateTime``.  The name is what
+#: the call keeps in ``raw_meta``, so a mis-timed row can be found and re-timed.
+REJECTED_TIME_FIELD = "dateTimeRejected"
+
+
 def form_epoch(form: dict[str, Any]) -> int | None:
     """The form's ``dateTime`` in unix seconds, ``None`` when absent (or ``0``/unparseable).
 
-    Raises :class:`CallTimeOutOfRange` for a number that cannot be a call start — the
-    push endpoint answers that ``400`` before it reads a byte of the audio.  ``0`` and a
+    Raises :class:`CallTimeOutOfRange` for a number that cannot be a call start, which the
+    push endpoint settles before it reads a byte of the audio.  ``0`` and a
     non-number keep their old meaning, "no dateTime", so the filename and ID3 rungs still
     get their turn.
     """
@@ -767,6 +776,9 @@ def build_upload_record(  # noqa: PLR0912, PLR0915 - one merge, read top to bott
     epoch = form_epoch(form)
     start_ms = _ms_epoch(form.get("startMs"), near=epoch)
     end_ms = _ms_epoch(form.get("endMs"), near=epoch)
+    # A refused ``dateTime`` came from a clock that also stamped the filename and the ID3
+    # frame, so those are then held to the same range.
+    bad_clock = bool(form.get(REJECTED_TIME_FIELD))
     # ``endMs`` is a *cross-check only*.  It is the wall-clock end, and trunkd falls back to
     # the audio length for ``durationMs`` when that clock read non-positive — so the pair can
     # be zero apart on a call that really lasted 0.65 s.  The length therefore keeps coming
@@ -786,10 +798,12 @@ def build_upload_record(  # noqa: PLR0912, PLR0915 - one merge, read top to bott
     elif epoch:
         started_at = datetime.fromtimestamp(epoch, tz=UTC)
         time_basis = TIME_BASIS_FORM
-    elif base is not None:
+    elif base is not None and (not bad_clock or call_epoch_in_range(base.started_at.timestamp())):
         started_at = base.started_at
         time_basis = TIME_BASIS_PARSED
-    elif id3.date is not None:
+    elif id3.date is not None and (
+        not bad_clock or call_epoch_in_range(_localize(id3.date, zone).timestamp())
+    ):
         # The filename parse failed but the recording itself still says when it was
         # written: sdrtrunk's ``COMM`` ``Date`` frame, which is the instant it *closed* the
         # file, exactly as ``build_call_record`` reads it.  This rung is why the endpoint
@@ -1188,29 +1202,7 @@ def store_upload(
         call.transcript_status = "skipped"
     record_ledger(session, record.file_path, "ingested", call_id=call.id)
 
-    notify(
-        session,
-        "call.new",
-        {
-            "id": call.id,
-            "kind": call.kind,
-            "target_radio_id": call.target_radio_id,
-            "talkgroup_id": call.talkgroup_id,
-            "talkgroup_ids": list(record.talkgroup_ids),
-            "started_at": call.started_at.isoformat(),
-            "duration_s": float(call.duration_s),
-            "duplicate": False,
-            "source": "upload",
-            # The worker's LISTEN thread reads it to decide whether to wake the idle
-            # transcription threads (app/wake.py): a backlog upload does not.
-            "ingest_priority": call.ingest_priority,
-        },
-    )
-    # Same transaction as the row and the bus event: a push that fails after this point
-    # rolls the promise back with the call it was about (app/webhooks.py).
-    from app import webhooks  # noqa: PLC0415 - avoids an import cycle at module load
-
-    webhooks.enqueue_call_event(session, "call.stored", call.id)
+    announce_stored(session, call)
     had_audio = record.audio_state == "present"
     tg_label = (
         # A unit call has no talkgroup to name, so the activity log names the pair instead —
@@ -1251,6 +1243,38 @@ def store_upload(
             },
         )
     return call
+
+
+def announce_stored(session: Session, call: Call) -> None:
+    """``call.new`` on the bus and ``call.stored`` to the webhook: a new primary call.
+
+    Called once per call, in the transaction that stores it: by :func:`store_upload` for a call that is
+    a primary from the start, and by :func:`_file_and_store` for a second copy that
+    reconciliation put in the primary seat.  A copy that stays a copy is never announced.
+    """
+    notify(
+        session,
+        "call.new",
+        {
+            "id": call.id,
+            "kind": call.kind,
+            "target_radio_id": call.target_radio_id,
+            "talkgroup_id": call.talkgroup_id,
+            "talkgroup_ids": list(call.talkgroup_ids or ()),
+            "started_at": call.started_at.isoformat(),
+            "duration_s": float(call.duration_s),
+            "duplicate": False,
+            "source": "upload",
+            # The worker's LISTEN thread reads it to decide whether to wake the idle
+            # transcription threads (app/wake.py): a backlog upload does not.
+            "ingest_priority": call.ingest_priority,
+        },
+    )
+    # Same transaction as the row and the bus event: a push that fails after this point
+    # rolls the promise back with the call it was about (app/webhooks.py).
+    from app import webhooks  # noqa: PLC0415 - avoids an import cycle at module load
+
+    webhooks.enqueue_call_event(session, "call.stored", call.id)
 
 
 def replace_with_better_source(
@@ -1551,6 +1575,14 @@ def file_upload(
     os.rename(temp, final)
     discard_incoming(temp)
     try:
+        # The bytes were synced as they were received; this makes the name durable too, and
+        # it happens before the row that points at it is written.
+        fsync_directories(final.parent, audio_root)
+    except OSError:
+        # The caller still holds the temp path, so nobody else knows this file exists.
+        _drop_upload(final, settings)
+        raise
+    try:
         rel = str(final.resolve().relative_to(audio_root.resolve()))
     except ValueError:  # pragma: no cover - upload_path always builds under audio_root
         rel = str(final)
@@ -1644,8 +1676,13 @@ def no_call_time_response(head: dict[str, str], choice: PriorityChoice, audio_na
     )
 
 
-def note_time_fallback(session: Session, audio_name: str | None, choice: PriorityChoice) -> None:
+def note_time_fallback(
+    session: Session, audio_name: str | None, choice: PriorityChoice, *, rejected: str | None = None
+) -> None:
     """Say — at most once a minute — that a call was filed under its arrival time.
+
+    ``rejected`` is the ``dateTime`` the push did send, when it was outside the range a call
+    can have: the recorder's clock (or this host's) is wrong, or it sends milliseconds.
 
     Both halves matter.  The WARNING is what an operator tailing the log sees; the
     activity row is what makes "when did this start, and how many?" answerable afterwards,
@@ -1659,9 +1696,11 @@ def note_time_fallback(session: Session, audio_name: str | None, choice: Priorit
         return
     suppressed = int(_time_fallback[1]) - 1
     _time_fallback[0], _time_fallback[1] = now, 0.0
+    what = f"dateTime {rejected} is out of range" if rejected else "no call time in the push"
     log.warning(
-        "call-upload: no call time in the push, filed under its arrival instead — "
-        "audioName=%r priority=%s%s",
+        "call-upload: %s, filed under %s instead — audioName=%r priority=%s%s",
+        what,
+        "the recording's own time or its arrival" if rejected else "its arrival",
         audio_name,
         choice.name,
         f" ({suppressed} more since the last warning)" if suppressed else "",
@@ -1671,8 +1710,17 @@ def note_time_fallback(session: Session, audio_name: str | None, choice: Priorit
         source="upload",
         level="warn",
         kind="call.time_fallback",
-        message=f"no call time in the push, filed under its arrival: {audio_name or '(unnamed)'}",
-        meta={"audioName": audio_name, "priority": choice.name, "suppressed": suppressed},
+        message=(
+            f"{what}, filed under "
+            + ("the recording's own time or its arrival" if rejected else "its arrival")
+            + f": {audio_name or '(unnamed)'}"
+        ),
+        meta={
+            "audioName": audio_name,
+            "priority": choice.name,
+            "suppressed": suppressed,
+            **({"dateTime": rejected} if rejected else {}),
+        },
     )
 
 
@@ -2226,7 +2274,8 @@ def record_broadcastify_outcome(
             session,
             instance=instance,
             tgid=tgid,
-            ts=_int(form.get("dateTime")) or int(call.started_at.timestamp()),
+            ts=_int(form.get("dateTime") or form.get(REJECTED_TIME_FIELD))
+            or int(call.started_at.timestamp()),
             call_id=int(call.id),
             outcome=raw,
             response=response,
@@ -2266,8 +2315,15 @@ def _accept_upload(  # noqa: PLR0913 - one call site; it needs every one of them
     try:
         epoch = form_epoch(form)
     except CallTimeOutOfRange as exc:
-        log.warning("call-upload: refused %s — %s [%s]", audioName, exc, token.label)
-        return PlainTextResponse(BAD_TIME_BODY, status_code=400, headers=head)
+        if choice.is_backlog:
+            log.warning("call-upload: refused %s — %s [%s]", audioName, exc, token.label)
+            return PlainTextResponse(BAD_TIME_BODY, status_code=400, headers=head)
+        # A live call is never refused for its clock.  A recorder treats a 400 as "this
+        # recording is bad" and deletes it, and a retryable status would only spool calls
+        # that carry the same wrong number every time they are re-sent.  So it is stored on
+        # the next-best time, and the number it sent is kept.
+        form = {**form, "dateTime": None, REJECTED_TIME_FIELD: str(form.get("dateTime"))}
+        epoch = None
     started_hint = datetime.fromtimestamp(epoch, tz=UTC) if epoch else datetime.now(UTC)
     # The stored extension follows what the recorder says it encoded, because everything
     # downstream dispatches on it: which reader probes the duration, which Content-Type
@@ -2298,11 +2354,10 @@ def _accept_upload(  # noqa: PLR0913 - one call site; it needs every one of them
             log.warning("call-upload: audio part outran %d bytes", MAX_UPLOAD_BYTES)
             discard_incoming(target)
             return PlainTextResponse(TOO_LARGE_BODY, status_code=413, headers=head)
-        except BaseException:
-            # A full disk, a client that went away mid-body: nothing downstream will ever
-            # look at this temp file again, so it goes now rather than to the sweep.
-            discard_incoming(target)
-            raise
+        except Exception as exc:  # noqa: BLE001 - never leave the temp body behind
+            # A full or failing disk.  Nothing downstream will ever look at this temp file
+            # again, so it goes now rather than to the sweep.
+            return _upload_failed(session, target, settings, name, exc, head)
         if not written:
             discard_incoming(target)
             target = None
@@ -2337,12 +2392,15 @@ def _accept_upload(  # noqa: PLR0913 - one call site; it needs every one of them
         _drop_upload(target, settings)
         log.warning("call-upload: refused %s — %s", name, exc)
         return PlainTextResponse(BAD_TIME_BODY, status_code=400, headers=head)
-    except (ParseError, ValueError) as exc:
+    except ParseError as exc:
+        # A verdict on the bytes, and the only one here that is: sent again they would be
+        # the same bytes.  Everything else below is this side's fault and is retryable.
         _drop_upload(target, settings)
         log.warning("call-upload: unusable audio %s: %s", name, exc)
         return PlainTextResponse(NO_AUDIO_BODY, status_code=400, headers=head)
     except Exception as exc:  # noqa: BLE001 - never leave the temp body behind
-        # A MutagenError the parser does not translate, an OverflowError/OSError out of a
+        # ffprobe that timed out or could not start, a disk read error, a ValueError from a
+        # bug of ours, a MutagenError the parser does not translate, an OverflowError/OSError out of a
         # timestamp, a DB error in ``resolve_legacy_names``: all used to escape with the
         # body still in ``.incoming``.
         return _upload_failed(session, target, settings, name, exc, head)
@@ -2446,7 +2504,9 @@ def _file_and_store(  # noqa: PLR0913 - one call site; it needs every one of the
             )
             session.commit()
             return no_call_time_response(head, choice, audioName)
-        note_time_fallback(session, audioName, choice)
+        note_time_fallback(session, audioName, choice, rejected=form.get(REJECTED_TIME_FIELD))
+    elif form.get(REJECTED_TIME_FIELD):
+        note_time_fallback(session, audioName, choice, rejected=form.get(REJECTED_TIME_FIELD))
 
     # The record has resolved the call's own time, so its partition is decided now and not
     # a moment earlier.  Everything below — the ledger, the dedupe, the row — names the
@@ -2468,7 +2528,12 @@ def _file_and_store(  # noqa: PLR0913 - one call site; it needs every one of the
         # this call, M4), the same fuzzy dedupe, and the second copy is not stored at all.
         guard_lock_wait(session, settings)
         with stages.stage("lookup"):
-            decision = reconcile_lookup(session, record, settings)
+            decision = reconcile_lookup(
+                session,
+                record,
+                settings,
+                source_instance=source_instance_of(parse_source_quality(form.get("sourceQuality"))),
+            )
         if decision.reject:
             # Before answering "duplicate", ask whether this copy is *better* than the one
             # the archive has (docs/RECORDERS.md, "Best source").  When it is, the row takes
@@ -2501,6 +2566,12 @@ def _file_and_store(  # noqa: PLR0913 - one call site; it needs every one of the
                 session, record, form, settings, choice=choice, count=decision.matched_id is None
             )
             outcome = reconcile_upload(session, call, decision, settings)
+            if decision.matched_id is not None and call.duplicate_of is None:
+                # Written quietly as a second copy, and then ruled the primary one.  The
+                # ruling took the old primary off the live lists; nothing else puts this
+                # call on them, or tells a webhook consumer it exists.
+                session.flush()
+                announce_stored(session, call)
             # The recorder's own Broadcastify result, written into the ledger inside the
             # same transaction as the call: the row is what stops the exporter worker from
             # uploading the call a second time, so it must not be able to exist without

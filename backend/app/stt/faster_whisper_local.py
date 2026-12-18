@@ -126,7 +126,10 @@ class FasterWhisperLocalBackend:
             # faster-whisper is lazy: the work happens while this generator is drained.
             raw_segments = list(segments_iter)
         except Exception as exc:  # noqa: BLE001 - normalize engine errors into ours
-            raise TranscriptionError(f"{self.name}: {type(exc).__name__}: {exc}", backend=self.name) from exc
+            # An engine exception may be the device (out of memory), not the audio.
+            raise TranscriptionError(
+                f"{self.name}: {type(exc).__name__}: {exc}", backend=self.name, definite=False
+            ) from exc
         finally:
             if normalized_tmp is not None:
                 with contextlib.suppress(OSError):

@@ -89,7 +89,8 @@ same `event_id`. Whichever copy arrives second does the linking.
 - Counts on the Tone plan page count events, not copies.
 - A page alert rule fires **once per event and department**: the second copy is stepped over,
   unless it caught a department the first did not — then it alerts for that department alone. A
-  delivery that failed does not count, so the second copy is a second chance.
+  delivery that failed does not count, so the second copy is a second chance; once it gets
+  through, the first copy's retries stop.
 - The same holds for two recorders' copies of the *same* transmission: when a better copy takes the
   primary row (docs/RECONCILIATION.md), it inherits the page event of the copy it displaced and
   announces nothing that copy already did. Counts and suggestions skip the displaced copies.
@@ -110,7 +111,9 @@ A weekly pager test should not wake anybody. Two settings (Admin → Settings �
 
 Alerts → New rule → kind **page**. It fires on `call.paged`, which the audio pass raises the
 moment a *live* call's tones match a named entry (not for a reprocess, a backlog upload or
-anything older than 30 minutes). Options:
+anything older than 30 minutes; 45 when the worker stopped with the page in flight).
+A page raised while the worker restarts is sent when it is back, and a failed delivery is
+retried for about 15 minutes. Options:
 
 | Option | Default | Meaning |
 |---|---|---|

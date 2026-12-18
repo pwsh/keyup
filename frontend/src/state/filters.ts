@@ -24,6 +24,7 @@ import {
   TRANSCRIPT_STATUSES,
 } from "../api/types";
 import { clockToMinutes, isIsoDate } from "../lib/format";
+import { previousDay, siteDay, useSiteDay } from "../lib/siteTime";
 
 /**
  * Every date range a URL may name. Each page offers its own subset (`CALLS_PRESETS`,
@@ -75,6 +76,29 @@ export const DURATION_MAX = 60;
  */
 export const DEFAULT_SORT = "-started_at";
 
+/** The orders the Search page offers; the first is its default and stays out of the URL. */
+export const SEARCH_ORDERS = ["best", "newest", "oldest"] as const;
+export type SearchOrder = (typeof SEARCH_ORDERS)[number];
+
+/**
+ * The talkgroup categories Live and Calls open on: the emergency services and the channels
+ * they share. The deployment's own list is `default_listen_categories` on `/auth/me`; this
+ * is the shipped value, used until that answers so the first fetch and the live feed never
+ * ask for everything only to be narrowed a moment later.
+ */
+export const DEFAULT_LISTEN_CATEGORIES: readonly string[] = ["law", "fire", "ems", "multi", "interop"];
+
+/**
+ * `category=all` in a URL: every category, said out loud. Needed only on a page with a
+ * default listen, where an absent `category` means the default — the same trick as
+ * `audio=all` for `audio_only`.
+ */
+export const ALL_CATEGORIES = "all";
+
+/** The same categories, in any order. */
+export const sameCategories = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((value) => b.includes(value));
+
 export interface CallFilters {
   q: string;
   /**
@@ -95,6 +119,11 @@ export interface CallFilters {
   radio: number[];
   unit: string[];
   agency: string[];
+  /**
+   * Talkgroup categories. Empty is every category. On Live and Calls an absent
+   * `?category=` is the deployment's default listen ({@link defaultFilters}), so "every
+   * category" has a URL of its own there: `category=all`.
+   */
   category: string[];
   call_type: CallType | null;
   /**
@@ -147,15 +176,23 @@ export interface CallFilters {
   starred: boolean;
   include_duplicates: boolean;
   sort: string;
+  /**
+   * The order of the Search page's results. Like `fuzzy` a search option, not a filter, and
+   * not part of {@link toApiParams}: only `/search` takes it, so the page sends it there.
+   */
+  order: SearchOrder;
 }
 
-const pad = (n: number): string => String(n).padStart(2, "0");
-const toIsoDate = (date: Date): string =>
-  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-
-/** The filters of a clean URL. `preset` is the page's own default range. */
-export function defaultFilters(preset: DatePreset = DEFAULT_PRESET): CallFilters {
-  const today = toIsoDate(new Date());
+/**
+ * The filters of a clean URL. `preset` is the page's own default range, and `categories`
+ * its default listen: Live and Calls pass the deployment's `default_listen_categories`,
+ * every other page none.
+ */
+export function defaultFilters(
+  preset: DatePreset = DEFAULT_PRESET,
+  categories: readonly string[] = [],
+): CallFilters {
+  const today = siteDay();
   return {
     q: "",
     fuzzy: false,
@@ -169,7 +206,7 @@ export function defaultFilters(preset: DatePreset = DEFAULT_PRESET): CallFilters
     radio: [],
     unit: [],
     agency: [],
-    category: [],
+    category: [...categories],
     call_type: null,
     kind: null,
     emergency: false,
@@ -188,6 +225,7 @@ export function defaultFilters(preset: DatePreset = DEFAULT_PRESET): CallFilters
     starred: false,
     include_duplicates: false,
     sort: DEFAULT_SORT,
+    order: "best",
   };
 }
 
@@ -223,11 +261,18 @@ export function parseFilters(sp: URLSearchParams, defaults: CallFilters = defaul
     time_from: timeFrom !== null && timeTo !== null ? timeFrom : null,
     time_to: timeFrom !== null && timeTo !== null ? timeTo : null,
     dow: numbers(sp.getAll("dow")).filter((day) => day >= 0 && day <= 6),
-    talkgroup: numbers(sp.getAll("talkgroup")),
+    // Once each: a hand-edited or merged link can repeat one, and a repeat is two chips
+    // with one key that a single tap removes together.
+    talkgroup: [...new Set(numbers(sp.getAll("talkgroup")))],
     radio: numbers(sp.getAll("radio")),
     unit: sp.getAll("unit"),
     agency: sp.getAll("agency"),
-    category: sp.getAll("category"),
+    // Absent is the page's default listen; `all` is every category, whatever else is listed.
+    category: sp.has("category")
+      ? sp.getAll("category").includes(ALL_CATEGORIES)
+        ? []
+        : sp.getAll("category").filter((value) => value !== "")
+      : [...base.category],
     call_type: oneOf(sp.get("call_type"), CALL_TYPES),
     kind: oneOf(sp.get("kind"), CALL_KINDS),
     emergency: sp.get("emergency") === "true" || sp.get("emergency") === "1",
@@ -258,6 +303,7 @@ export function parseFilters(sp: URLSearchParams, defaults: CallFilters = defaul
     starred: sp.get("starred") === "true" || sp.get("starred") === "1",
     include_duplicates: sp.get("include_duplicates") === "true",
     sort: sp.get("sort") ?? base.sort,
+    order: oneOf(sp.get("order"), SEARCH_ORDERS) ?? base.order,
   };
 }
 
@@ -293,7 +339,12 @@ export function serializeFilters(
   appendAll("radio", filters.radio);
   appendAll("unit", filters.unit);
   appendAll("agency", filters.agency);
-  appendAll("category", filters.category);
+  // The default listen is the clean URL; clearing it is `category=all`, not an absent
+  // parameter, which would read back as the default again.
+  if (!sameCategories(filters.category, base.category)) {
+    if (filters.category.length) appendAll("category", filters.category);
+    else sp.set("category", ALL_CATEGORIES);
+  }
   if (filters.call_type) sp.set("call_type", filters.call_type);
   if (filters.kind) sp.set("kind", filters.kind);
   if (filters.emergency) sp.set("emergency", "true");
@@ -313,11 +364,16 @@ export function serializeFilters(
   if (filters.include_duplicates) sp.set("include_duplicates", "true");
   if (filters.fuzzy) sp.set("fuzzy", "true");
   setIf("sort", filters.sort, base.sort);
+  setIf("order", filters.order, base.order);
   return sp;
 }
 
 /**
- * The `date_from` / `date_to` a preset stands for, as ISO instants.
+ * The `date_from` / `date_to` a preset stands for.
+ *
+ * Today and yesterday are calendar days, so they are sent as dates and the server cuts them
+ * at the site's own midnights: a day is the same 23, 24 or 25 hours for every reader. The
+ * rolling ones are instants.
  *
  * A rolling preset — today, the last 24 h, the last 7 days — runs *until now*, so its
  * `to` is `null` and nothing is sent for it. A fixed end taken when the params were built
@@ -327,23 +383,23 @@ export function serializeFilters(
  * and the server's facet cache, which is keyed on the normalised filter — come out the
  * same for every render inside that minute instead of changing every millisecond.
  *
- * `yesterday` is a closed window of its own and keeps both ends. `30d` and `1y` roll like
+ * `yesterday` is a closed window of its own and keeps both ends; a `to` that is a date runs
+ * to the end of that day. `30d` and `1y` roll like
  * `24h` (a year is 365 days). `all` and `custom` have no preset range and return `null`:
  * `all` sends no dates at all, `custom` sends the dates the reader typed.
  */
 export function presetRange(
   preset: DatePreset,
   now = new Date(),
+  today = siteDay(now),
 ): { from: string; to: string | null } | null {
-  const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const minute = Math.floor(now.getTime() / 60_000) * 60_000;
   switch (preset) {
-    case "today": {
-      return { from: startOfDay(now).toISOString(), to: null };
-    }
+    case "today":
+      return { from: today, to: null };
     case "yesterday": {
-      const start = startOfDay(new Date(now.getTime() - 86_400_000));
-      return { from: start.toISOString(), to: new Date(start.getTime() + 86_399_999).toISOString() };
+      const day = previousDay(today);
+      return { from: day, to: day };
     }
     case "24h":
       return { from: new Date(minute - 86_400_000).toISOString(), to: null };
@@ -361,15 +417,17 @@ export function presetRange(
 /**
  * Turn the UI's filter object into the query the API takes.
  *
- * `now` anchors a rolling preset's start (see {@link presetRange}); a custom range is
+ * `now` anchors a rolling preset's start (see {@link presetRange}) and `today` is the site's
+ * date that Today and Yesterday are counted from; a custom range is
  * passed through exactly as the reader typed it.
  */
 export function toApiParams(
   filters: CallFilters,
   extra: Partial<CallFilterParams> = {},
   now = new Date(),
+  today = siteDay(now),
 ): CallFilterParams {
-  const range = presetRange(filters.preset, now);
+  const range = presetRange(filters.preset, now, today);
   const params: CallFilterParams = {
     ...(filters.q ? { q: filters.q } : {}),
     // Meaningless without `q`, so never sent alone.
@@ -425,6 +483,12 @@ export interface ApiParams {
    * Stable across renders, so an effect can depend on it without re-running.
    */
   refresh: () => boolean;
+  /**
+   * The site's date when the range is Today or Yesterday, else `""`. A page that keeps a
+   * list adds it to the list's question key: past midnight the same filters ask about
+   * another day, and the old day's calls must go rather than be added to.
+   */
+  day: string;
 }
 
 /**
@@ -434,7 +498,8 @@ export interface ApiParams {
  * still between renders. A rolling window's start is taken when the filters are chosen;
  * with no end that loses nothing new, but a page that slept for an hour would keep asking
  * for 25 hours. The pages call `refresh()` when the feed comes back from a suspension, so
- * the window they refetch is the one the reader asked for, measured from now.
+ * the window they refetch is the one the reader asked for, measured from now. Today and
+ * Yesterday move on by themselves when the site's midnight passes.
  */
 export function useApiParams(filters: CallFilters, extra: Partial<CallFilterParams> = {}): ApiParams {
   // Serialised so a caller can pass an object literal without re-deriving every render.
@@ -442,10 +507,14 @@ export function useApiParams(filters: CallFilters, extra: Partial<CallFilterPara
   // The moment the window was last re-read, and for which filters: a new filter set is a
   // new question and takes the clock afresh.
   const [anchor, setAnchor] = useState<{ filters: CallFilters; at: number } | null>(null);
+  const siteToday = useSiteDay();
+  const day = filters.preset === "today" || filters.preset === "yesterday" ? siteToday : "";
   const params = useMemo(() => {
-    const now = anchor !== null && anchor.filters === filters ? new Date(anchor.at) : new Date();
-    return toApiParams(filters, JSON.parse(extraKey) as Partial<CallFilterParams>, now);
-  }, [filters, extraKey, anchor]);
+    const anchored = day === "" && anchor !== null && anchor.filters === filters;
+    const now = anchored ? new Date(anchor.at) : new Date();
+    // The same reading of the date as `day`, or a list filed under one day asks for another.
+    return toApiParams(filters, JSON.parse(extraKey) as Partial<CallFilterParams>, now, day || undefined);
+  }, [filters, extraKey, anchor, day]);
 
   const latest = useRef({ filters, extraKey, params });
   latest.current = { filters, extraKey, params };
@@ -458,10 +527,14 @@ export function useApiParams(filters: CallFilters, extra: Partial<CallFilterPara
     return true;
   }, []);
 
-  return { params, refresh };
+  return { params, refresh, day };
 }
 
-/** How many filters are actually narrowing the view — the badge on the rail. */
+/**
+ * How many filters are actually narrowing the view — the badge on the rail. A default
+ * listen counts: it narrows, and the badge is how a reader learns that the calls on other
+ * channels are filtered out rather than missing.
+ */
 export function activeFilterCount(filters: CallFilters, defaults: CallFilters = defaultFilters()): number {
   const base = defaults;
   let count = 0;
@@ -495,8 +568,13 @@ export interface FilterController {
   filters: CallFilters;
   /** Change some filters, keeping the rest. */
   patch: (changes: Partial<CallFilters>) => void;
+  /** Back to the page's defaults — the default listen included, on Live and Calls. */
   reset: () => void;
   activeCount: number;
+  /** The view is the page's default one (a clean URL), so `reset` has nothing to do. */
+  isDefault: boolean;
+  /** The categories an absent `?category=` means on this page; empty for none. */
+  defaultCategories: readonly string[];
   /** The query string that recreates this view. */
   query: string;
 }
@@ -509,35 +587,46 @@ export interface FilterController {
  *
  * `defaultPreset` is the range a URL without `preset` means on this page: the Search page
  * passes {@link SEARCH_DEFAULT_PRESET}, every other page keeps {@link DEFAULT_PRESET}.
+ * `defaultCategories` is what a URL without `category` means: Live and Calls pass the
+ * deployment's default listen (`useCurrentUser().defaultListenCategories`); Search and
+ * everything else pass nothing, so a bare link there still means every category.
  */
-export function useCallFilters(defaultPreset: DatePreset = DEFAULT_PRESET): FilterController {
+export function useCallFilters(
+  defaultPreset: DatePreset = DEFAULT_PRESET,
+  defaultCategories: readonly string[] = [],
+): FilterController {
   const [searchParams, setSearchParams] = useSearchParams();
-  const filters = useMemo(
-    () => parseFilters(searchParams, defaultFilters(defaultPreset)),
-    [searchParams, defaultPreset],
+  // Keyed on the contents, so a caller may pass a fresh array every render.
+  const categoryKey = defaultCategories.join(",");
+  const defaults = useMemo(
+    () => defaultFilters(defaultPreset, categoryKey ? categoryKey.split(",") : []),
+    [defaultPreset, categoryKey],
   );
+  const filters = useMemo(() => parseFilters(searchParams, defaults), [searchParams, defaults]);
 
   const patch = useCallback(
     (changes: Partial<CallFilters>) => {
-      const defaults = defaultFilters(defaultPreset);
-      const next = { ...parseFilters(searchParams, defaults), ...changes };
+      // Fresh defaults: choosing Custom opens on today, which may not be the day this page did.
+      const base = defaultFilters(defaults.preset, defaults.category);
+      const next = { ...parseFilters(searchParams, base), ...changes };
       // Any new filter starts the reader at the top of the results.
       setSearchParams(serializeFilters(next, defaults), { replace: true });
     },
-    [searchParams, setSearchParams, defaultPreset],
+    [searchParams, setSearchParams, defaults],
   );
 
   const reset = useCallback(() => {
-    const defaults = defaultFilters(defaultPreset);
     setSearchParams(serializeFilters(defaults, defaults), { replace: true });
-  }, [setSearchParams, defaultPreset]);
+  }, [setSearchParams, defaults]);
 
-  const defaults = defaultFilters(defaultPreset);
+  const query = serializeFilters(filters, defaults).toString();
   return {
     filters,
     patch,
     reset,
     activeCount: activeFilterCount(filters, defaults),
-    query: serializeFilters(filters, defaults).toString(),
+    isDefault: query === "",
+    defaultCategories: defaults.category,
+    query,
   };
 }

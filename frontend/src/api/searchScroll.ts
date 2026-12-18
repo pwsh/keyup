@@ -3,10 +3,10 @@
  *
  * Kept apart from the hook so the rules are testable without a network:
  *
- * - **By `page`, never by cursor.** `/search` with a query ranks by `ts_rank_cd` whatever
- *   `sort` says, and a keyset cursor can only continue a time sort, so the API ignores one
- *   there. Offset paging is what is left; an arrival that shifts a row across a page
- *   boundary is caught by the de-duplication below.
+ * - **By cursor in time order, by `page` in rank order.** Newest and oldest first answer a
+ *   `next_cursor`, which an arrival cannot shift. A rank has no keyset to continue from, so
+ *   best match pages by offset; an arrival that shifts a row across a page boundary is
+ *   caught by the de-duplication below.
  * - **One question across pages.** `fallback=true` widens to spelling variants only
  *   when the exact query matched nothing. When page 1 widened by itself, every later page
  *   asks for `fuzzy=true` outright, so page 2 cannot come back exact (a call that matches
@@ -26,6 +26,7 @@ export const SEARCH_LIST_CAP = 1000;
 /** What a scroll page adds to the search params: nothing for the first, then a page. */
 export interface SearchPageParam {
   page?: number;
+  cursor?: string;
   /** Sent when page 1 widened by itself, so later pages search the same widened set. */
   fuzzy?: true;
 }
@@ -43,9 +44,13 @@ export function nextSearchPageParam(
 ): SearchPageParam | undefined {
   // A short page is the last one; so is the one whose end reaches the count or the cap.
   if (last.items.length < last.page_size) return undefined;
-  const reached = last.page * last.page_size;
+  // A cursor page answers `page: 1` whichever it is, so those are counted.
+  const reached = (last.next_cursor ? pages.length : last.page) * last.page_size;
   if (reached >= cap || (reached >= last.total && !last.total_capped)) return undefined;
-  return { page: last.page + 1, ...(autoWidened(pages[0]) ? { fuzzy: true as const } : {}) };
+  return {
+    ...(last.next_cursor ? { cursor: last.next_cursor } : { page: last.page + 1 }),
+    ...(autoWidened(pages[0]) ? { fuzzy: true as const } : {}),
+  };
 }
 
 export interface SearchList {

@@ -27,18 +27,20 @@ import { RangeSlider, THUMB } from "../ui/DualRange";
 import { Popover } from "../ui/Popover";
 import { Switch } from "../ui/Switch";
 import { Tip } from "../ui/Tooltip";
+import { AudioDebug, audioDebugEnabled } from "./AudioDebug";
 import {
+  audioGraphSilent,
   resumeAudioContext,
   scheduleToneDip,
   setNormalizeEnabled,
   suspendAudioContext,
   type ToneSpan,
+  wakeNormalize,
   webAudioSupported,
 } from "./normalize";
 import { formatPlayTime, playbackDuration } from "./playback";
 import {
   isAudioBlocked,
-  isAudioUnlocked,
   noteAudioAllowed,
   noteAudioBlocked,
   primeAudio,
@@ -89,6 +91,7 @@ export function Player() {
   // Asked once: whether the browser has Web Audio cannot change under our feet,
   // and the answer decides whether the Normalize switch is offered at all.
   const canNormalize = useMemo(() => webAudioSupported(), []);
+  const showAudioDebug = useMemo(() => audioDebugEnabled(), []);
   const blocked = useSyncExternalStore(subscribeAudioUnlock, isAudioBlocked, () => false);
   useShortcuts();
   useGestureUnlock(audioRef);
@@ -126,17 +129,27 @@ export function Player() {
     if (playing) {
       // A context suspended by the browser (or by us, on close) would feed a
       // claimed element into silence; waking it is free when there is no graph.
-      resumeAudioContext();
+      void resumeAudioContext();
       const promise = audio.play();
       if (promise) {
-        promise.then(noteAudioAllowed, (error: unknown) => {
-          usePlayerStore.setState({ playing: false });
-          // A phone that has not been tapped yet refuses, by name. Every other
-          // reason — a decode failure, a call whose file has gone — is the
-          // element's own problem and must not put a "tap here" prompt on screen.
-          const name = error instanceof Error ? error.name : "";
-          if (name === "NotAllowedError") noteAudioBlocked();
-        });
+        promise.then(
+          () => {
+            noteAudioAllowed();
+            // The element is playing, but if Normalize has it and the context is not
+            // running (a phone locked or backgrounded since the last tap, which WebKit will
+            // not let an effect undo) nothing reaches the speaker. Say so, and let the
+            // next tap wake it, rather than show a bar that plays in silence.
+            if (audioGraphSilent(audio)) noteAudioBlocked();
+          },
+          (error: unknown) => {
+            usePlayerStore.setState({ playing: false });
+            // A phone that has not been tapped yet refuses, by name. Every other
+            // reason — a decode failure, a call whose file has gone — is the
+            // element's own problem and must not put a "tap here" prompt on screen.
+            const name = error instanceof Error ? error.name : "";
+            if (name === "NotAllowedError") noteAudioBlocked();
+          },
+        );
       }
     } else {
       audio.pause();
@@ -155,13 +168,13 @@ export function Player() {
     audio.muted = muted;
   }, [volume, muted]);
 
-  // Keep the graph in step with the preference. Switching it on is also done in the
-  // toggle's own handler, inside the click, because that is the gesture the autoplay
-  // policy will accept an `AudioContext` from; this effect is idempotent and covers
-  // the reload-with-it-already-on case. The element no longer changes underneath it —
-  // there is one for the life of the app — so a claim made once holds for good.
+  // Keep the graph in step with the preference — but only ever *off* from here. Switching
+  // it on builds an `AudioContext`, and WebKit keeps a context made outside a user gesture
+  // suspended for good: the element then plays into silence. So on is done inside a tap
+  // only — the toggle's own handler, and the document-wide gesture listener
+  // (`useGestureUnlock`), which covers the reload-with-it-already-on case on the first tap.
   useEffect(() => {
-    setNormalizeEnabled(audioRef.current, normalize);
+    if (!normalize) setNormalizeEnabled(audioRef.current, false);
   }, [normalize]);
 
   // Park the context while the player is closed. Not on pause: see `normalize.ts`.
@@ -346,6 +359,7 @@ export function Player() {
             />
           </Tip>
           <div className="mx-auto flex max-w-[1800px] flex-col gap-1.5 px-3 pb-2 md:px-4">
+            {showAudioDebug ? <AudioDebug audio={audioRef.current} /> : null}
             {blocked ? (
               <Tip label={HELP["player.audioBlocked"]}>
                 <button
@@ -356,13 +370,16 @@ export function Player() {
                     primeAudio(audioRef.current);
                     usePlayerStore.getState().play();
                   }}
-                  className="flex items-center justify-center gap-1.5 rounded-md border border-warning bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink"
+                  className="flex items-center justify-center gap-1.5 rounded-md border border-warning bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink max-md:min-h-11"
                 >
                   <AudioLines size={13} aria-hidden="true" />
                   Tap to enable audio
                 </button>
               </Tip>
             ) : null}
+            {/* Every control here is 44 px below `md` (the Button's own rule), where thumbs
+                hit previous and next most; a desk's pointer gets 36 px. Size them with `md:`
+                only: an `sm:` height also applies from 640 to 767 px and shrinks them there. */}
             {/* One control row. On a phone: play, previous, next, the title (two lines
                 if it needs them, rather than "RC TRA…"), settings and close; everything
                 else is in the settings popover. */}
@@ -381,7 +398,7 @@ export function Player() {
                 tip={HELP["player.prev"]}
                 size="iconSm"
                 variant="ghost"
-                className="shrink-0 sm:h-9 sm:w-9"
+                className="shrink-0 md:h-9 md:w-9"
                 aria-label="Previous call"
                 disabled={index <= 0}
                 onClick={() => store.previous()}
@@ -392,7 +409,7 @@ export function Player() {
                 tip={HELP["player.next"]}
                 size="iconSm"
                 variant="ghost"
-                className="shrink-0 sm:h-9 sm:w-9"
+                className="shrink-0 md:h-9 md:w-9"
                 aria-label="Next call"
                 disabled={index < 0 || index >= queueLength - 1}
                 onClick={() => store.next()}
@@ -543,7 +560,7 @@ export function Player() {
                   tip={HELP["player.close"]}
                   size="iconSm"
                   variant="ghost"
-                  className="shrink-0 sm:h-9 sm:w-9"
+                  className="shrink-0 md:h-9 md:w-9"
                   aria-label="Close the player"
                   onClick={() => store.clear()}
                 >
@@ -567,27 +584,40 @@ export function Player() {
  * for — a call arriving on the live feed while the phone sits on the table — so the
  * gesture is taken from whatever they touched first: a row in the calls table, the Live
  * switch, a filter chip. It listens in the capture phase, on `pointerdown` and `keydown`,
- * so it runs inside the gesture and before any handler that might stop propagation, and
- * it removes itself as soon as the element is primed.
+ * so it runs inside the gesture and before any handler that might stop propagation.
+ *
+ * It stays attached for the life of the app because of Normalize: the leveling graph's
+ * `AudioContext` can only be built and woken inside a tap on WebKit, and it falls back to
+ * `interrupted` every time the phone locks (see `wakeNormalize` in `normalize.ts`).
  */
 function useGestureUnlock(audioRef: React.RefObject<HTMLAudioElement | null>) {
   useEffect(() => {
-    if (isAudioUnlocked()) return;
     const onGesture = () => {
-      primeAudio(audioRef.current);
-      if (isAudioUnlocked()) detach();
+      const audio = audioRef.current;
+      primeAudio(audio);
+      // Every tap, not just the first: WebKit moves the context to `interrupted` whenever
+      // the phone locks or another app takes the audio, and only a tap may wake it.
+      // With Normalize off the element is only claimed if it was on earlier in this page's
+      // life — off is a bypass through the same context, so that context still needs waking.
+      // Without a graph this is a no-op, and nothing is claimed that was not asked for.
+      const woken = usePlayerStore.getState().normalize ? wakeNormalize(audio) : resumeAudioContext();
+      void woken.then(() => {
+        // The prompt was up because the graph was silent; a woken graph takes it down.
+        if (isAudioBlocked() && usePlayerStore.getState().playing && !audioGraphSilent(audio)) {
+          noteAudioAllowed();
+        }
+      });
     };
-    const detach = () => {
+    document.addEventListener("pointerdown", onGesture, true);
+    // iOS Safari fires `touchend` for a tap; `pointerdown` covers everything modern.
+    // Both are cheap once the element is primed and the context is running.
+    document.addEventListener("touchend", onGesture, true);
+    document.addEventListener("keydown", onGesture, true);
+    return () => {
       document.removeEventListener("pointerdown", onGesture, true);
       document.removeEventListener("touchend", onGesture, true);
       document.removeEventListener("keydown", onGesture, true);
     };
-    document.addEventListener("pointerdown", onGesture, true);
-    // iOS Safari fires `touchend` for a tap; `pointerdown` covers everything modern,
-    // and the pair costs nothing because the first one to land detaches both.
-    document.addEventListener("touchend", onGesture, true);
-    document.addEventListener("keydown", onGesture, true);
-    return detach;
   }, [audioRef]);
 }
 

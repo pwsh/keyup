@@ -57,6 +57,10 @@ const ICONS: Record<TalkgroupCategory, ComponentType<{ size?: number }>> = {
   other: Tag,
 };
 
+/** The glyph for a category, the neutral tag for one this app does not know. */
+export const categoryGlyph = (category: string | null): ComponentType<{ size?: number }> =>
+  category !== null && category in ICONS ? ICONS[category as TalkgroupCategory] : Tag;
+
 /**
  * What kind of channel this is, as one small colored glyph.
  *

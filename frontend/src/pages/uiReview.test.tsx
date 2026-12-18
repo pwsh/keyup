@@ -218,13 +218,14 @@ describe("#9/#32 the Live page", () => {
     await waitFor(() => expect(screen.queryByText("Listening…")).not.toBeInTheDocument());
   });
 
+  // The busiest channels are ranked by counts of their own (liveBusiest.test.tsx).
   it("seeds Who's active from the last ten minutes", async () => {
     const get = spyGets();
     const before = Date.now();
     renderWithProviders(<Live />, "/live");
     await waitFor(() => {
       const seed = get.mock.calls.find(
-        ([path, params]) => path === "/calls" && (params as Record<string, unknown>)?.page_size === 500,
+        ([path, params]) => path === "/calls" && (params as Record<string, unknown>)?.page_size === 200,
       );
       expect(seed).toBeDefined();
       const from = Date.parse(String((seed?.[1] as Record<string, unknown> | undefined)?.date_from));
@@ -264,7 +265,8 @@ describe("#3 the header pill reports the real stream", () => {
     );
     const banner = screen.getByRole("banner");
     // The test build runs on the mock feed, whose state is "Simulated".
-    expect(await within(banner).findByText("Simulated")).toBeInTheDocument();
+    // `waitFor`: the page is drawn again once `/auth/me` names the site's zone.
+    await waitFor(() => expect(within(banner).getByText("Simulated")).toBeInTheDocument());
     expect(within(banner).queryByText("Offline")).not.toBeInTheDocument();
   });
 });

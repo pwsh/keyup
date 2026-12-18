@@ -88,9 +88,9 @@ describe("SettingsTab", () => {
     await userEvent.type(gap, "45");
     expect(await screen.findByText("1 unsaved change")).toBeInTheDocument();
 
-    const attempts = screen.getByLabelText("Max delivery attempts");
-    await userEvent.clear(attempts);
-    await userEvent.type(attempts, "9");
+    const giveUp = screen.getByLabelText("Give up after (hours)");
+    await userEvent.clear(giveUp);
+    await userEvent.type(giveUp, "9");
     expect(await screen.findByText("2 unsaved changes")).toBeInTheDocument();
 
     // And the index marks which groups are holding an edit.

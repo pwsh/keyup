@@ -44,8 +44,17 @@ describe("the talkgroup filter speaks on-air tgids", () => {
     // The route carries the row id; what goes out on the wire must not.
     renderWithProviders(<TalkgroupDetail />, `/talkgroups/${CHANNEL.id}`, "/talkgroups/:id");
 
-    const link = await screen.findByRole("link", { name: "Filter the calls page" });
-    expect(link).toHaveAttribute("href", `/calls?talkgroup=${CHANNEL.tgid}`);
+    // Named for what the reader gets (review 2026-12-09 #20), not "Filter the calls page".
+    const link = await screen.findByRole("link", { name: "Show calls on this channel" });
+    // Every category: the channel was picked, whatever the default listen would hide.
+    expect(link).toHaveAttribute("href", `/calls?talkgroup=${CHANNEL.tgid}&category=all`);
+    expect(screen.getByRole("link", { name: "Listen live" })).toHaveAttribute(
+      "href",
+      `/live?talkgroup=${CHANNEL.tgid}&category=all`,
+    );
+    // The recent calls are the shared call card, transcript and play mark included.
+    const recent = await screen.findByRole("list", { name: "Recent calls" });
+    await waitFor(() => expect(recent.querySelector("[data-play-state]")).not.toBeNull());
 
     // And the list it renders is the channel's traffic, which it only gets by asking with
     // the tgid: the mock corpus matches `talkgroup=` against `talkgroup_ids` exactly as

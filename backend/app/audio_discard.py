@@ -24,6 +24,11 @@ rows once every reader is finished:
 * **the exports** — no ``call_exports`` row for the call is still ``pending``.  An upload
   that is queued, backing off or mid-flight needs the bytes; one that is ``uploaded``,
   ``skipped`` or ``failed`` is done with them;
+* **the audio pass** — no ``audio_jobs`` row for the call is still ``queued`` or
+  ``running``.  Tone detection, the call's pages and ``call.paged`` all come out of that
+  pass, and a Record-off, Transcribe-off channel reaches a terminal transcript status at
+  ingest: with the audio queue further behind than the grace, the file used to go before
+  anybody had listened for tones in it;
 * **the star** — a starred call keeps its audio whatever its talkgroup's Record toggle or
   its content says, as it does under retention.  The rows are read
   ``FOR UPDATE SKIP LOCKED``, so a star written while this pass runs either lands first and
@@ -37,10 +42,10 @@ place in every count.  ``audio_state`` becomes ``discarded`` — beside ``purged
 than reusing it, because "expired after its retention window" and "was never meant to be
 kept" are different answers to "where did the audio go".
 
-One more thing has to be taken away with the file: a **queued audio-processing job** would
-otherwise run afterwards and write a processed copy of a recording that no longer exists —
-or, worse, of one that still does at the moment it is claimed.  So the pass cancels those
-the same way reconciliation cancels the loser's (``app.ingest.reconcile._cancel_audio_jobs``):
+One more thing has to be taken away with the file: an **audio-processing job queued after
+the rows were selected** (a reprocess, say) would otherwise run afterwards and write a
+processed copy of a recording that no longer exists.  So the pass cancels those the same
+way reconciliation cancels the loser's (``app.ingest.reconcile._cancel_audio_jobs``):
 ``queued`` rows only, since a ``running`` job is mid-ffmpeg and the file it writes is
 cleaned up by the next pass rather than pulled out from under it.
 """
@@ -117,6 +122,11 @@ def eligible_query(now: datetime, *, limit: int = BATCH_SIZE):  # noqa: ANN201 -
         .where(CallExport.call_id == Call.id, CallExport.status == "pending")
         .exists()
     )
+    open_audio_job = (
+        select(AudioJob.id)
+        .where(AudioJob.call_id == Call.id, AudioJob.status.in_(("queued", "running")))
+        .exists()
+    )
     return (
         select(Call)
         .where(
@@ -126,6 +136,7 @@ def eligible_query(now: datetime, *, limit: int = BATCH_SIZE):  # noqa: ANN201 -
             Call.ingested_at < now - timedelta(seconds=GRACE_SECONDS),
             Call.transcript_status.in_(TERMINAL_TRANSCRIPT_STATUSES),
             ~pending_export,
+            ~open_audio_job,
         )
         .order_by(Call.ingested_at)
         .limit(limit)

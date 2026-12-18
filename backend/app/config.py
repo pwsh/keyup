@@ -8,12 +8,13 @@ mirrors this file — keep the two in sync.
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class SttBackend(BaseModel):
@@ -81,6 +82,43 @@ DEFAULT_STT_BACKENDS = [
     )
 ]
 
+
+#: The talkgroup categories Live and Calls show when the URL names none
+#: (``default_listen_categories``): the emergency services and the channels they share.
+#: Everything else (public works, transit, an uncategorised channel) is one
+#: ``category=all`` away.
+DEFAULT_LISTEN_CATEGORIES = ("law", "fire", "ems", "multi", "interop")
+
+#: What one category in that list may look like: a plain lowercase word, as
+#: ``talkgroups.category`` holds them.
+CATEGORY_TOKEN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+
+
+def parse_listen_categories(value: str | list | tuple | set | frozenset) -> list[str]:
+    """``default_listen_categories`` from a list or a comma-separated string.
+
+    Lowercased and de-duplicated in order.  ``all`` is every category, the empty list,
+    and an empty list stays one (it is how ``all`` is stored); a blank string is the
+    shipped default.  A token that is not a plain category word (letters,
+    digits, ``_``, ``-``) raises :class:`ValueError`, which
+    :func:`app.api.admin.put_admin_settings` turns into a 422 *before* the row is written:
+    a value pydantic rejected later would throw away the whole override set.
+    """
+    if isinstance(value, str):
+        tokens = [part.strip().lower() for part in value.replace(";", ",").split(",") if part.strip()]
+        if not tokens:
+            return list(DEFAULT_LISTEN_CATEGORIES)
+    else:
+        tokens = [str(part).strip().lower() for part in value if str(part).strip()]
+    if "all" in tokens:
+        return []
+    out: list[str] = []
+    for token in tokens:
+        if not CATEGORY_TOKEN.fullmatch(token):
+            raise ValueError(f"not a category: {token!r}")
+        if token not in out:
+            out.append(token)
+    return out
 
 def _tls_enabled_from_environment() -> bool:
     """The default for ``tls_enabled`` when nothing has set it.
@@ -420,8 +458,6 @@ class Settings(BaseSettings):
     # The push path shares one transcription queue between trunkd's live calls and a bulk
     # migration of the sdrtrunk archive.  These bound the queue and tell a client to slow
     # down instead of letting it build an unbounded backlog (app/ingest/flow.py).
-    #: open (queued or running) live-band jobs above which even a live push is refused 429
-    upload_max_queue_live: int = 5000
     #: open backlog-band jobs above which a backlog/bulk push is refused 429
     upload_max_queue_backlog: int = 300
     #: refuse backlog when the whole queue needs longer than this to drain
@@ -509,6 +545,11 @@ class Settings(BaseSettings):
     health_stt_backlog_minutes: int = 30
     #: The newest database backup manifest in ``BACKUP_DIR`` is older than this many hours.
     health_backup_max_age_hours: int = 30
+    #: This many transcription jobs, audio passes, webhook deliveries or exports (each counted
+    #: on its own) failed for good within the window below.  Recent failures only: rows parked
+    #: long ago must not keep an alarm raised.
+    health_failed_jobs: int = 10
+    health_failed_window_hours: int = 24
     #: Where ``deploy/backup/keyup-db-backup.sh`` writes, as the worker sees it (compose
     #: mounts the host's /srv/keyup/backups/db read-only).  Not a directory here → the
     #: backup check is skipped, which is every deployment that does not mount it.
@@ -783,8 +824,10 @@ class Settings(BaseSettings):
     #: ``linked`` (only calls that already carry an external link) or ``live+linked``.
     #: Link events are never scoped by it: a link is a human act on one particular call.
     webhook_call_scope: str = "all"
-    #: Attempts against one delivery before it is parked as ``failed`` and left alone.
-    webhook_max_attempts: int = 5
+    #: How old a delivery may get before it is parked as ``failed`` and left alone.  An age
+    #: rather than a count of attempts: an outage is the endpoint's, and its length is what
+    #: decides whether an event is still worth having.
+    webhook_max_age_hours: float = 24.0
     #: How often the worker looks for due deliveries, seconds.
     webhook_poll_seconds: float = 5.0
     #: How many deliveries one tick sends.  They go **one at a time** (docs): a consumer's
@@ -903,6 +946,14 @@ class Settings(BaseSettings):
             return value
         return "talker,manual" if "manual" in parts else "talker"
 
+    @field_validator("default_listen_categories", mode="before")
+    @classmethod
+    def _default_listen_categories(cls, value: object) -> object:
+        """A list or a comma-separated string, canonicalised (:func:`parse_listen_categories`)."""
+        if isinstance(value, (str, list, tuple, set, frozenset)):
+            return parse_listen_categories(value)
+        return value
+
     @field_validator("tls_acme_ca", mode="before")
     @classmethod
     def _acme_ca_enum(cls, value: object) -> str:
@@ -946,6 +997,16 @@ class Settings(BaseSettings):
     #: operator typed in.  ``import``, ``playlist`` and ``recorder`` are never guest-visible
     #: and are dropped if listed.  Also a runtime setting (group "Access"); this is its seed.
     guest_alias_sources: Literal["talker", "talker,manual"] = "talker"
+    #: The talkgroup categories Live and Calls open on (``talkgroups.category``, lowercase):
+    #: a URL with no ``category`` parameter means these on those two pages, and
+    #: ``category=all`` means every category.  Read by the browser from ``GET /auth/me``,
+    #: not by a query, so it narrows nothing the API answers.  ``all`` (stored as an empty
+    #: list) turns the default filter off.  Comma-separated in the environment
+    #: (``DEFAULT_LISTEN_CATEGORIES=law,fire``).  Also a runtime setting (group
+    #: "Listening"); this is its seed.
+    default_listen_categories: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(DEFAULT_LISTEN_CATEGORIES)
+    )
     auth_cookie_secure: str = "auto"
     #: how many reverse proxies sit in front of this process.  0 (the default) ignores
     #: ``X-Forwarded-For``/``X-Real-IP`` entirely and treats the peer as the client; 1 trusts

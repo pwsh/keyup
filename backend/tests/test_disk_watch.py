@@ -196,6 +196,66 @@ def test_a_crossing_is_delivered_on_disk_low_rules(session, tmp_path) -> None:  
 
 
 @requires_db
+def test_a_disk_alert_nobody_heard_is_sent_again_while_it_is_low(session, tmp_path) -> None:  # noqa: ANN001
+    from app.disk_watch import check
+    from app.models import AlertRule, Notification
+
+    session.add(
+        AlertRule(
+            name="disk",
+            kind="disk_low",
+            channels=["webhook"],
+            channel_config={"webhook": {"url": "http://hooks.test/disk"}},
+        )
+    )
+    session.commit()
+    answers = [503, 503, 204]
+    sent: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+        sent.append(minute)
+        return httpx.Response(answers[len(sent) - 1])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    settings = make_settings(tmp_path)
+    now = datetime.now(UTC)
+    for minute in range(0, 50, 5):
+        check(session, settings, usage=FakeDisk(20), client=client, now=now + timedelta(minutes=minute))
+
+    assert sent == [0, 15, 30], "not on every pass"
+    (row,) = session.scalars(select(Notification)).all()
+    assert (row.ok, row.error) == (True, None)
+
+
+@requires_db
+def test_a_failed_disk_alert_is_dropped_once_there_is_room(session, tmp_path) -> None:  # noqa: ANN001
+    from app.disk_watch import check
+    from app.models import AlertRule
+
+    session.add(
+        AlertRule(
+            name="disk",
+            kind="disk_low",
+            channels=["webhook"],
+            channel_config={"webhook": {"url": "http://hooks.test/disk"}},
+        )
+    )
+    session.commit()
+    sent: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+        sent.append(1)
+        return httpx.Response(503)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    settings = make_settings(tmp_path)
+    check(session, settings, usage=FakeDisk(20), client=client)
+    later = datetime.now(UTC) + timedelta(minutes=20)
+    check(session, settings, usage=FakeDisk(900), client=client, now=later)
+    assert len(sent) == 1
+
+
+@requires_db
 def test_a_filesystem_is_sampled_once_however_many_paths_share_it(session, tmp_path) -> None:  # noqa: ANN001
     from app.disk_watch import check
 

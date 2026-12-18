@@ -39,6 +39,7 @@ export const GROUP_ORDER: string[] = [
   "Upload",
   "Retention",
   "Health",
+  "Listening",
   "Access",
   "API",
   "Webhooks",
@@ -58,6 +59,7 @@ export const GROUP_BLURB: Record<string, string> = {
     "How long calls, audio and radio-presence events are kept before the nightly purge, and when a filling disk raises an alert.",
   Health:
     "When the worker raises a health alert: a recorder gone quiet, calls or transcripts stalled, a backup overdue.",
+  Listening: "What Live and Calls show a reader who has not picked any channels.",
   Access: "Who has to sign in before the archive will answer.",
   API: "Ceilings on what one export request may return or assemble.",
   Webhooks: "Where keyup posts an event when something a consumer can act on happens.",
@@ -117,7 +119,7 @@ export const SUBSECTIONS: Record<string, { title: string; keys: string[] }[]> = 
   ],
   Upload: [
     { title: "Backlog switch", keys: ["upload_pause_backlog"] },
-    { title: "Queue ceilings", keys: ["upload_max_queue_live", "upload_max_queue_backlog"] },
+    { title: "Queue ceiling", keys: ["upload_max_queue_backlog"] },
     {
       title: "Backlog pacing",
       keys: ["upload_backlog_max_eta_seconds", "upload_backlog_max_concurrency"],
@@ -149,7 +151,9 @@ export const SUBSECTIONS: Record<string, { title: string; keys: string[] }[]> = 
     { title: "Recording", keys: ["health_recorder_silent_minutes", "health_ingest_lag_minutes"] },
     { title: "Transcripts", keys: ["health_stt_backlog_minutes"] },
     { title: "Backups", keys: ["health_backup_max_age_hours"] },
+    { title: "Failed work", keys: ["health_failed_jobs", "health_failed_window_hours"] },
   ],
+  Listening: [{ title: "Default listen", keys: ["default_listen_categories"] }],
   Access: [
     { title: "Who may read", keys: ["auth_require_read"] },
     // What a guest is shown of the radios, and which stored aliases among them (P6, P1).
@@ -165,7 +169,7 @@ export const SUBSECTIONS: Record<string, { title: string; keys: string[] }[]> = 
   Webhooks: [
     { title: "Endpoint", keys: ["webhook_url", "webhook_events", "webhook_call_scope"] },
     { title: "Signing", keys: ["webhook_secret"] },
-    { title: "Delivery", keys: ["webhook_max_attempts"] },
+    { title: "Delivery", keys: ["webhook_max_age_hours"] },
   ],
 };
 

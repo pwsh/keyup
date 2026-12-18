@@ -312,9 +312,19 @@ def call_filters(  # noqa: PLR0913 - this *is* the public query contract
         time | None,
         Query(description="Start time of day (HH:MM) on the local clock; wraps midnight when after time_to"),
     ] = None,
-    time_to: Annotated[time | None, Query(description="End time of day (HH:MM) on the local clock")] = None,
+    time_to: Annotated[
+        time | None,
+        Query(description="End time of day (HH:MM) on the local clock; 23:59 runs to midnight"),
+    ] = None,
     dow: Annotated[
-        list[int] | None, Query(description="Day of week on the local clock, 0 = Sunday; repeat for OR")
+        list[int] | None,
+        Query(
+            description=(
+                "Day of week on the local clock, 0 = Sunday; repeat for OR. With a time window "
+                "that wraps midnight it is the day the window starts: `dow=5` with 22:00 to "
+                "02:00 is Friday night, the first hours of Saturday included."
+            )
+        ),
     ] = None,
     system: Annotated[list[str] | None, Query(description="System id or name; repeat for OR")] = None,
     site: Annotated[list[str] | None, Query(description="Site id or name; repeat for OR")] = None,
@@ -921,6 +931,28 @@ def _int_or_name(values: tuple[str, ...]) -> tuple[list[int], list[str]]:
     return ids, names
 
 
+def _window_end(f: CallFilters) -> time | None:
+    """``time_to``, with 23:59 as the end of the day: there is no 24:00 to ask for, and taken
+    literally it lost the day's last minute."""
+    return time.max if f.time_to == time(23, 59) else f.time_to
+
+
+def local_dow(f: CallFilters) -> ColumnElement[Any]:
+    """A call's day of the week (0 = Sunday) as ``f`` counts days, for the filter and the facet.
+
+    It is the local day the call started on, except in the small hours of a time window that
+    wraps midnight, which belong to the evening the window starts.
+    """
+    time_to = _window_end(f)
+    clock: ColumnElement[Any] = Call.started_local  # type: ignore[assignment]
+    if f.time_from is not None and time_to is not None and f.time_from > time_to:
+        clock = case(
+            (cast(Call.started_local, Time) <= time_to, Call.started_local - timedelta(days=1)),
+            else_=Call.started_local,
+        )
+    return func.extract("dow", clock)
+
+
 def call_conditions(f: CallFilters) -> list[ColumnElement[bool]]:
     """Translate a parsed filter set into predicates over ``calls`` and its joins.
 
@@ -944,18 +976,19 @@ def call_conditions(f: CallFilters) -> list[ColumnElement[bool]]:
 
     # time-of-day filters work on the naive local clock, which is what a human means
     local_time = cast(Call.started_local, Time)
-    if f.time_from is not None and f.time_to is not None:
-        if f.time_from <= f.time_to:
-            conds.append(and_(local_time >= f.time_from, local_time <= f.time_to))
+    time_to = _window_end(f)
+    if f.time_from is not None and time_to is not None:
+        if f.time_from <= time_to:
+            conds.append(and_(local_time >= f.time_from, local_time <= time_to))
         else:  # a window that wraps midnight, e.g. 22:00 → 02:00
-            conds.append(or_(local_time >= f.time_from, local_time <= f.time_to))
+            conds.append(or_(local_time >= f.time_from, local_time <= time_to))
     elif f.time_from is not None:
         conds.append(local_time >= f.time_from)
-    elif f.time_to is not None:
-        conds.append(local_time <= f.time_to)
+    elif time_to is not None:
+        conds.append(local_time <= time_to)
 
     if f.dow:
-        conds.append(func.extract("dow", Call.started_local).in_([int(d) for d in f.dow]))
+        conds.append(local_dow(f).in_([int(d) for d in f.dow]))
 
     if f.system:
         ids, names = _int_or_name(f.system)
@@ -1348,7 +1381,10 @@ def decode_cursor(cursor: str) -> tuple[datetime, int]:
     padded = cursor + "=" * (-len(cursor) % 4)
     try:
         started_raw, _, id_raw = base64.urlsafe_b64decode(padded).decode().rpartition(",")
-        return datetime.fromisoformat(started_raw), int(id_raw)
+        started_at, call_id = datetime.fromisoformat(started_raw), int(id_raw)
+        if not INT64[0] <= call_id <= INT64[1]:  # the column is bigint; binding it would be a 500
+            raise ValueError("id out of range")
+        return started_at, call_id
     except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
         raise HTTPException(status_code=422, detail="cursor: not a cursor from this API") from exc
 
@@ -1432,6 +1468,7 @@ __all__ = [
     "encode_cursor",
     "filters_from_mapping",
     "local_day_bounds",
+    "local_dow",
     "order_by",
     "page_params",
     "resolve_filter_sets",

@@ -44,6 +44,10 @@ _UNREACHABLE: tuple[type[Exception], ...] = (
     httpx.UnsupportedProtocol,
 )
 
+#: 4xx answers that are about the client or the server's state, never the audio: a wrong
+#: key, a proxy refusing us, a server-side request timeout, a rate limit.
+OUTAGE_STATUS_4XX = frozenset({401, 403, 407, 408, 429})
+
 
 def _guess_mime(path: Path) -> str:
     return mimetypes.guess_type(path.name)[0] or _DEFAULT_MIME
@@ -208,10 +212,13 @@ class OpenAICompatibleBackend:
                         )
                         log.warning("stt %s: HTTP %s (attempt %d)", self.name, resp.status_code, attempt + 1)
                     elif resp.status_code >= 400:
-                        # 4xx other than 404 is a bad request: retrying cannot help.
+                        # 4xx other than 404 is a bad request: retrying cannot help.  The
+                        # access and rate-limit codes are about us, not the audio, and are
+                        # outage-class (BackendError.outage).
                         raise TranscriptionError(
                             f"HTTP {resp.status_code} from {self.name}: {self._detail(resp)}",
                             backend=self.name,
+                            outage=resp.status_code in OUTAGE_STATUS_4XX,
                         )
                     else:
                         elapsed_ms = int((time.perf_counter() - started) * 1000)

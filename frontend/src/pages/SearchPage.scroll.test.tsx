@@ -52,6 +52,7 @@ function answer(corpus: Corpus) {
       total_capped: corpus.totalCapped ?? false,
       page: pageNo,
       page_size: size,
+      next_cursor: null,
       facets: null,
       fuzzy: corpus.fuzzy?.(p) ?? null,
     };

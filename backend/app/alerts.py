@@ -1,7 +1,6 @@
 """Alert rules and their delivery channels (ARCHITECTURE §3.4, §7).
 
-``evaluate(session, call_id, event=…)`` is called by the worker's LISTEN loop for every
-live-bus event:
+``evaluate(session, call_id, event=…)`` runs the rules for one call event:
 
 * ``call.new`` runs the ``talkgroup``, ``radio`` and ``emergency`` rules — they only need
   the metadata, so the alert fires within a second of the recording landing;
@@ -15,6 +14,17 @@ A rule that matches and is out of its cooldown is delivered to each of its ``cha
 and logged in ``notifications`` — one row per channel, carrying ``ok``/``error``, so a
 webhook that has been 500ing for a week is visible in the admin UI instead of silent.
 
+**Nothing here depends on somebody listening at the right moment.**  :func:`app.db.notify`
+queues the event in ``alert_events`` with the work that raised it (:func:`queue_event`), and
+the worker empties that queue through :func:`run_due` — woken by the bus, and every few
+seconds without it.  What the rules decide is stored as ``notifications`` rows before anything
+is sent, and a delivery that fails is tried again on :data:`RETRY_DELAYS`.  A rule alerts at
+most once for a transmission: the stored row is the claim, and a send the process did not live
+to see the end of is not repeated, because it may have arrived.
+
+Alerts are about what is happening now: a backlog or bulk upload, another recorder's copy of a
+call (``duplicate_of``) and anything older than :data:`ALERT_MAX_AGE` fire nothing.
+
 Nothing in here raises into the worker: a broken rule, an unreachable webhook and an
 invalid regex are all recorded and stepped over.
 """
@@ -26,6 +36,7 @@ import json
 import logging
 import re
 import smtplib
+import threading
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
@@ -34,19 +45,31 @@ from urllib.parse import urlsplit
 
 import httpx
 import regex
-from sqlalchemy import select
+from sqlalchemy import and_, delete, or_, select, text, tuple_, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.models import AlertRule, Call, CallPage, Notification, Radio, Talkgroup, TonePlanEntry
+from app.models import (
+    AlertEvent,
+    AlertRule,
+    Call,
+    CallPage,
+    Notification,
+    Radio,
+    Talkgroup,
+    TonePlanEntry,
+)
 from app.runtime_settings import effective_settings
 
 log = logging.getLogger("app.alerts")
 
 __all__ = [
+    "ALERT_MAX_AGE",
+    "INTERRUPTED",
     "MAX_PATTERN_LENGTH",
     "REDACTED",
     "REGEX_TIMEOUT_S",
+    "RETRY_DELAYS",
     "SELF_RAISED_EVENTS",
     "SKIPPED_SEVERITY",
     "CallSummary",
@@ -55,7 +78,9 @@ __all__ = [
     "emergency_scope",
     "evaluate",
     "page_hits",
+    "queue_event",
     "redact_channel_config",
+    "run_due",
     "scrub_secrets",
     "summarize",
     "unredact",
@@ -91,6 +116,24 @@ KINDS_BY_EVENT: dict[str, tuple[str, ...]] = {
 SELF_RAISED_EVENTS = frozenset({"site.message", "system.disk_low", "system.health"})
 
 CHANNELS = ("webhook", "discord", "ntfy", "email")
+
+#: A call older than this alerts nobody: a backlog drained from a recorder's spool, a forced
+#: re-transcribe of last week's call, a transcript that came out of a deep queue.  The same
+#: half hour a page is announced within (:data:`app.services.pages.PAGE_EVENT_MAX_AGE`).  For
+#: ``call.paged`` it counts from the announcement, which has judged the call's own age.
+ALERT_MAX_AGE = timedelta(minutes=30)
+
+#: When a failed delivery is tried again: five tries in about a quarter of an hour, which
+#: rides out a restart of the receiver and stops well before the alert is history.
+RETRY_DELAYS = tuple(timedelta(seconds=s) for s in (15, 60, 180, 600))
+
+#: How often, and how far apart, an event whose evaluation raised is tried again.
+EVENT_ATTEMPTS = 5
+EVENT_RETRY = timedelta(seconds=30)
+
+#: ``notifications.error`` while a delivery is on the wire, replaced by its outcome.  A row
+#: still saying it belongs to a process that was killed mid-send.
+INTERRUPTED = "the worker stopped during this delivery; it may have arrived, so it was not sent again"
 
 
 def _header_safe(value: str) -> str:
@@ -558,25 +601,41 @@ def matches(rule: AlertRule, call: Call, summary: CallSummary) -> bool:
     return False  # pragma: no cover - the enum has no other member
 
 
+def _copies_of(call: Call) -> Any:
+    """The ids of every copy of this transmission: the primary and its duplicates."""
+    primary = call.duplicate_of or call.id
+    return select(Call.id).where(or_(Call.id == primary, Call.duplicate_of == primary))
+
+
 def _entries_already_alerted(
-    session: Session, rule: AlertRule, call_id: int, summary: CallSummary
+    session: Session, rule: AlertRule, call: Call, summary: CallSummary, channel: str | None = None
 ) -> set[int]:
     """The entries this rule was already **delivered** for on another call of this page event.
 
     Per entry rather than per event: when one copy of a page was heard with Riverbend and
     the other channel's copy caught Station 7 as well, Station 7 is news.  A delivery that
-    failed does not count — the other copy is a second chance to get the page out.
+    failed does not count — the other copy is a second chance to get the page out — but one
+    cut short does, because it may have arrived.  ``channel`` narrows it to that channel,
+    which is the question when one channel of an alert is being retried.
     """
     events = {p["event_id"] for p in summary.pages if p.get("event_id") is not None}
     if not events:
         return set()
-    twins = select(CallPage.call_id).where(CallPage.event_id.in_(events), CallPage.call_id != call_id)
+    twins = select(CallPage.call_id).where(
+        or_(CallPage.event_id.in_(events), CallPage.call_id.in_(_copies_of(call))),
+        CallPage.call_id != call.id,
+    )
     delivered = select(Notification.call_id).where(
         Notification.rule_id == rule.id,
         Notification.call_id.in_(twins),
-        Notification.ok.is_(True),
+        or_(
+            Notification.ok.is_(True),
+            and_(Notification.next_at.is_(None), Notification.error == INTERRUPTED),
+        ),
         Notification.severity != SKIPPED_SEVERITY,
     )
+    if channel is not None:
+        delivered = delivered.where(Notification.channel == channel)
     rows = session.execute(
         select(CallPage.entry_id, TonePlanEntry.role)
         .join(TonePlanEntry, TonePlanEntry.id == CallPage.entry_id)
@@ -587,6 +646,30 @@ def _entries_already_alerted(
         for entry_id, role in rows
         if _page_wanted(rule, {"entry_id": entry_id, "role": role})
     }
+
+
+def _fresh_labels(
+    session: Session, rule: AlertRule, call: Call, summary: CallSummary, channel: str | None = None
+) -> list[str]:
+    """What a ``page`` rule's alert names: the departments no other copy has alerted for."""
+    already = _entries_already_alerted(session, rule, call, summary, channel)
+    hits = [p for p in page_hits(rule, call, summary) if p["entry_id"] not in already]
+    return list(dict.fromkeys(p["label"] for p in hits))
+
+
+def _has_alerted(session: Session, rule: AlertRule, call: Call) -> bool:
+    """Has this rule an alert, sent or still being tried, for this transmission already?
+
+    For a ``page`` rule only this very call counts: what another copy's alert covered is
+    settled entry by entry (:func:`_entries_already_alerted`).
+    """
+    calls = Notification.call_id == call.id
+    if rule.kind != "page":
+        calls = Notification.call_id.in_(_copies_of(call))
+    found = select(Notification.id).where(
+        Notification.rule_id == rule.id, calls, Notification.severity != SKIPPED_SEVERITY
+    )
+    return session.scalar(found.limit(1)) is not None
 
 
 def _in_cooldown(rule: AlertRule, now: datetime) -> bool:
@@ -690,6 +773,136 @@ def deliver(
 # --------------------------------------------------------------------------------------
 
 
+def queue_event(session: Session, event: str, payload: dict[str, Any]) -> None:
+    """Queue a bus event for the alert rules, in the transaction that raises it.
+
+    Only when an enabled rule could fire on it: an archive with no rules pays one look at a
+    table of a few rows.  A duplicate's and a backlog upload's ``call.new`` say so in the
+    payload and are not queued; :func:`evaluate` checks the call itself again.
+    """
+    from app.ingest.flow import priority_class  # noqa: PLC0415 - imports the models
+
+    kinds = KINDS_BY_EVENT.get(event)
+    if not kinds or event in SELF_RAISED_EVENTS or payload.get("id") is None:
+        return
+    if payload.get("duplicate") or priority_class(payload.get("ingest_priority")) in ("backlog", "bulk"):
+        return
+    session.execute(
+        text(
+            "INSERT INTO alert_events (event, call_id) SELECT :event, :call_id WHERE EXISTS"
+            " (SELECT 1 FROM alert_rules WHERE enabled AND kind::text = ANY(:kinds))"
+        ),
+        {"event": event, "call_id": int(payload["id"]), "kinds": list(kinds)},
+    )
+
+
+def run_due(
+    session: Session,
+    settings: Settings | None = None,
+    *,
+    stop: threading.Event | None = None,
+    client: httpx.Client | None = None,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Evaluate every queued event and make every delivery that is due.
+
+    New events first, then first tries before retries, and a page before anything else; a
+    rule's channel that has failed in this pass goes behind all of it.  So a dead channel
+    holds up a fresh page for the one attempt it may be in the middle of.  Each step is a
+    transaction of its own, so a process that dies loses at most the one it was in.  Returns
+    ``{"events": …, "sent": …, "failed": …}``.
+    """
+    counts = {"events": 0, "sent": 0, "failed": 0}
+    failing: set[tuple[int, str]] = set()
+    _drop_stale_events(session, now or datetime.now(UTC))
+    owned = client is None
+    http = client
+    try:
+        while stop is None or not stop.is_set():
+            at = now or datetime.now(UTC)
+            session.expire_all()  # another process may have moved anything since the last turn
+            if _evaluate_next(session, settings, at):
+                counts["events"] += 1
+                continue
+            due = _next_delivery(session, at, failing)
+            if due is None:
+                session.rollback()
+                break
+            runtime = effective_settings(session, base=settings)
+            http = http or httpx.Client(timeout=runtime.alert_timeout_s)
+            target, tries = (due.rule_id, due.channel), due.attempts
+            if _send(session, due.id, runtime, http, at):
+                counts["sent"] += 1
+            else:
+                counts["failed"] += 1
+                if due.attempts > tries:  # a try that failed, not a delivery that was dropped
+                    failing.add(target)
+    finally:
+        if owned and http is not None:
+            http.close()
+    return counts
+
+
+def _drop_stale_events(session: Session, now: datetime) -> None:
+    """Delete the events no rule may fire on any more, unread: a long outage leaves thousands."""
+    gone = session.execute(delete(AlertEvent).where(AlertEvent.created_at < now - ALERT_MAX_AGE)).rowcount
+    session.commit()
+    if gone:
+        log.warning("alerts: dropped %d event(s) too old to alert on", gone)
+
+
+def _next_delivery(session: Session, now: datetime, failing: set[tuple[int, str]]) -> Notification | None:
+    """The due delivery to make next, locked (the order: :func:`run_due`)."""
+    page = select(AlertRule.id).where(AlertRule.id == Notification.rule_id, AlertRule.kind == "page").exists()
+    order: list[Any] = [
+        (Notification.attempts > 0).asc(),
+        page.desc(),
+        Notification.attempts,
+        Notification.next_at,
+        Notification.id,
+    ]
+    if failing:
+        order.insert(0, tuple_(Notification.rule_id, Notification.channel).in_(sorted(failing)).asc())
+    due = select(Notification).where(Notification.next_at <= now).order_by(*order).limit(1)
+    return session.scalar(due.with_for_update(skip_locked=True))
+
+
+def _evaluate_next(session: Session, settings: Settings | None, now: datetime) -> bool:
+    """Run the rules for the next queued event: a page, else the oldest.  ``False`` for none."""
+    event = session.scalar(
+        select(AlertEvent)
+        .where(AlertEvent.next_at <= now)
+        .order_by((AlertEvent.event == "call.paged").desc(), AlertEvent.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if event is None:
+        session.rollback()
+        return False
+    event_id, attempts = event.id, event.attempts + 1
+    try:
+        _evaluate(
+            session, event.call_id, event.event, effective_settings(session, base=settings), now,
+            raised_at=event.created_at,
+        )  # fmt: skip
+        # In the transaction that stores the deliveries: done once, or not done.
+        session.execute(delete(AlertEvent).where(AlertEvent.id == event_id))
+        session.commit()
+    except Exception:  # noqa: BLE001 - alerts never break the loop
+        session.rollback()
+        log.exception("alerts: evaluation of %s for call %s failed", event.event, event.call_id)
+        if attempts >= EVENT_ATTEMPTS:
+            session.execute(delete(AlertEvent).where(AlertEvent.id == event_id))
+        else:
+            session.execute(
+                update(AlertEvent)
+                .where(AlertEvent.id == event_id)
+                .values(attempts=attempts, next_at=now + EVENT_RETRY)
+            )
+        session.commit()
+    return True
+
+
 def evaluate(
     session: Session,
     call_id: int,
@@ -699,12 +912,49 @@ def evaluate(
     client: httpx.Client | None = None,
     now: datetime | None = None,
 ) -> list[Notification]:
-    """Run every rule this event can fire against one call; returns the log rows written."""
+    """Run every rule this event can fire against one call and deliver what they say.
+
+    Returns the log rows written.  A delivery that failed is left for :func:`run_due`.
+    """
     # The channel fallbacks (the Discord webhook, the ntfy server, the SMTP relay) are
     # deployment settings a rule may leave unset, so they are read through the settings
     # table rather than from the environment the worker started with.
     settings = effective_settings(session, base=settings)
     now = now or datetime.now(UTC)
+    owned = client is None
+    http = client or httpx.Client(timeout=settings.alert_timeout_s)
+    try:
+        written = _evaluate(session, call_id, event, settings, now)
+        session.commit()
+        for notification in written:
+            if notification.next_at is not None:
+                _send(session, notification.id, settings, http, now)
+    except Exception:
+        session.rollback()
+        log.exception("alerts: evaluation of call %s failed", call_id)
+        return []
+    finally:
+        if owned:
+            http.close()
+    return written
+
+
+def _evaluate(
+    session: Session,
+    call_id: int,
+    event: str,
+    settings: Settings,
+    now: datetime,
+    *,
+    raised_at: datetime | None = None,
+) -> list[Notification]:
+    """Decide which rules fire and store one due ``notifications`` row per channel.
+
+    Sends nothing and does not commit: the decision, the cooldown it starts and the rows that
+    carry it out belong to one transaction, so a rule is never decided on twice.
+    """
+    from app.ingest.flow import priority_class  # noqa: PLC0415 - imports the models
+
     kinds = KINDS_BY_EVENT.get(event)
     if not kinds or event in SELF_RAISED_EVENTS:
         return []
@@ -722,24 +972,37 @@ def evaluate(
         return []
 
     call = session.get(Call, call_id)
-    summary = summarize(session, call_id, settings) if call is not None else None
-    if call is None or summary is None:
+    if call is None:
         log.debug("alerts: call %s is gone, nothing to evaluate", call_id)
         return []
+    if priority_class(call.ingest_priority) in ("backlog", "bulk"):
+        return []
+    paged = event == "call.paged"
+    # The primary raises its own ``call.new`` and ``call.transcribed``.  A page is different:
+    # the primary's audio pass takes what this copy announced as said, so it is said here.
+    if call.duplicate_of is not None and not paged:
+        return []
+    since = raised_at if paged else call.started_at
+    if since is not None and now - since > ALERT_MAX_AGE:
+        log.info("alerts: %s for call %s is too old to alert on", event, call_id)
+        return []
+    # Last, because it costs several queries: after a long outage the checks above throw most
+    # of the queue away, with a fresh page waiting behind it.
+    summary = summarize(session, call_id, settings)
+    if summary is None:  # pragma: no cover - deleted since the line above
+        return []
 
-    owned = client is None
-    http = client or httpx.Client(timeout=settings.alert_timeout_s)
     written: list[Notification] = []
-    try:
-        for rule in rules:
-            try:
-                if not matches(rule, call, summary):
-                    continue
-            except TimeoutError:
-                # The rule's regex ran out of its budget on this transcript.  Skipping it
-                # silently would make an alert that never fires indistinguishable from one
-                # nobody triggered, so the skip is a row in the delivery log like any other.
-                skipped = Notification(
+    for rule in rules:
+        try:
+            if not matches(rule, call, summary):
+                continue
+        except TimeoutError:
+            # The rule's regex ran out of its budget on this transcript.  Skipping it
+            # silently would make an alert that never fires indistinguishable from one
+            # nobody triggered, so the skip is a row in the delivery log like any other.
+            written.append(
+                Notification(
                     rule_id=rule.id,
                     call_id=call.id,
                     channel=next(iter(rule.channels or ()), "none"),
@@ -749,59 +1012,125 @@ def evaluate(
                     ok=False,
                     error=f"rule skipped: its regex did not finish within {REGEX_TIMEOUT_S:.2f}s",
                 )
-                session.add(skipped)
-                written.append(skipped)
+            )
+            continue
+        except Exception:  # noqa: BLE001 - a broken rule must not stop the others
+            log.exception("alerts: rule %s failed to match", rule.id)
+            continue
+        if _has_alerted(session, rule, call):
+            log.debug("alerts: rule %s already alerted for call %s", rule.id, call.id)
+            continue
+        outgoing = summary
+        if rule.kind == "page":
+            # Only what this copy adds to the event: a twin's alert names the
+            # departments its sibling had not.
+            labels = _fresh_labels(session, rule, call, summary)
+            if not labels:
+                # The same page heard on the other channel already went out for this
+                # rule; stepped over without a row, exactly as a rule in cooldown is.
+                log.debug("alerts: rule %s already fired for call %s's page event", rule.id, call.id)
                 continue
-            except Exception:  # noqa: BLE001 - a broken rule must not stop the others
-                log.exception("alerts: rule %s failed to match", rule.id)
-                continue
-            fresh: list[dict[str, Any]] = []
-            if rule.kind == "page":
-                already = _entries_already_alerted(session, rule, call.id, summary)
-                fresh = [p for p in page_hits(rule, call, summary) if p["entry_id"] not in already]
-                if not fresh:
-                    # The same page heard on the other channel already went out for this
-                    # rule; stepped over without a row, exactly as a rule in cooldown is.
-                    log.debug("alerts: rule %s already fired for call %s's page event", rule.id, call.id)
-                    continue
-            if _in_cooldown(rule, now):
-                log.debug("alerts: rule %s is in cooldown", rule.id)
-                continue
+            outgoing = replace(summary, page_labels=labels)
+        if _in_cooldown(rule, now):
+            log.debug("alerts: rule %s is in cooldown", rule.id)
+            continue
 
-            outgoing = summary
-            if rule.kind == "page":
-                # Only what this copy adds to the event: a twin's alert names the
-                # departments its sibling had not.
-                labels = list(dict.fromkeys(p["label"] for p in fresh))
-                outgoing = replace(summary, page_labels=labels)
-            rule.last_fired_at = now
-            for channel in rule.channels or ():
-                notification = Notification(
+        rule.last_fired_at = now
+        for channel in rule.channels or ():
+            written.append(
+                Notification(
                     rule_id=rule.id,
                     call_id=call.id,
                     channel=channel,
                     severity="info",
                     subject=outgoing.title,
                     body=outgoing.message[:4000],
-                    ok=True,
+                    ok=False,
+                    error="not sent yet",
+                    attempts=0,
+                    next_at=now,
                 )
-                try:
-                    deliver(rule, channel, outgoing, settings, http)
-                except Exception as exc:  # noqa: BLE001 - delivery failures are data
-                    notification.ok = False
-                    # The message quotes the URL it could not reach, and for a Discord or
-                    # ntfy endpoint that URL *is* the credential; the log is readable by
-                    # anybody who can read the archive.
-                    notification.error = scrub_secrets(f"{type(exc).__name__}: {exc}")[:2000]
-                    log.warning("alerts: rule %s channel %s failed: %s", rule.id, channel, exc)
-                session.add(notification)
-                written.append(notification)
-        session.commit()
-    except Exception:
-        session.rollback()
-        log.exception("alerts: evaluation of call %s failed", call_id)
-        return []
-    finally:
-        if owned:
-            http.close()
+            )
+    session.add_all(written)
+    session.flush()
     return written
+
+
+def _outgoing(
+    session: Session, rule: AlertRule | None, notification: Notification, settings: Settings, now: datetime
+) -> CallSummary | str:
+    """The message for a due delivery, or why it should no longer be sent."""
+    if rule is None or not rule.enabled or notification.channel not in (rule.channels or ()):
+        return "not sent: the rule was deleted, disabled or no longer uses this channel"
+    if now - notification.created_at > ALERT_MAX_AGE:
+        return f"gave up: not delivered within {int(ALERT_MAX_AGE.total_seconds() // 60)} minutes"
+    call = session.get(Call, notification.call_id) if notification.call_id is not None else None
+    summary = summarize(session, call.id, settings) if call is not None else None
+    if call is None or summary is None:
+        return "not sent: the call was deleted"
+    if rule.kind == "page":
+        # Asked again at every try: while this copy's delivery was failing, the twin's may
+        # have gone through, or the transcript may have said it was a test.
+        labels = _fresh_labels(session, rule, call, summary, notification.channel)
+        if not labels:
+            return "not sent: another copy of this page was delivered, or it was marked a test"
+        summary = replace(summary, page_labels=labels)
+    if call.duplicate_of is not None:
+        # This copy is hidden now; the link goes to the one people can open.
+        base = settings.public_base_url.rstrip("/")
+        primary = call.duplicate_of
+        summary = replace(
+            summary,
+            call_id=primary,
+            url=f"{base}/calls/{primary}",
+            audio_url=f"{base}/api/calls/{primary}/audio",
+        )
+    return summary
+
+
+def _send(
+    session: Session, notification_id: int, settings: Settings, http: httpx.Client, now: datetime
+) -> bool:
+    """Make one delivery attempt; commits.  ``True`` when it was accepted.
+
+    The attempt is committed *before* the message leaves, with :data:`INTERRUPTED` as its
+    outcome, so a process killed between the two cannot send it a second time.
+    """
+    notification = session.scalar(
+        select(Notification)
+        .where(Notification.id == notification_id, Notification.next_at.is_not(None))
+        .with_for_update(skip_locked=True)
+    )
+    if notification is None:
+        session.rollback()
+        return False
+    rule = session.get(AlertRule, notification.rule_id) if notification.rule_id is not None else None
+    outgoing = _outgoing(session, rule, notification, settings, now)
+    notification.next_at = None
+    if isinstance(outgoing, str):
+        if outgoing.startswith("not sent"):
+            notification.severity = SKIPPED_SEVERITY
+        notification.error = outgoing
+        session.commit()
+        return False
+    notification.attempts += 1
+    notification.subject = outgoing.title
+    notification.body = outgoing.message[:4000]
+    notification.error = INTERRUPTED
+    session.commit()
+    try:
+        deliver(rule, notification.channel, outgoing, settings, http)
+    except Exception as exc:  # noqa: BLE001 - delivery failures are data
+        # The message quotes the URL it could not reach, and for a Discord or
+        # ntfy endpoint that URL *is* the credential; the log is readable by
+        # anybody who can read the archive.
+        notification.error = scrub_secrets(f"{type(exc).__name__}: {exc}")[:2000]
+        # A ValueError is a channel with no address; trying again will not give it one.
+        if notification.attempts <= len(RETRY_DELAYS) and not isinstance(exc, ValueError):
+            notification.next_at = now + RETRY_DELAYS[notification.attempts - 1]
+        log.warning("alerts: rule %s channel %s failed: %s", rule.id, notification.channel, exc)
+    else:
+        notification.ok = True
+        notification.error = None
+    session.commit()
+    return notification.ok

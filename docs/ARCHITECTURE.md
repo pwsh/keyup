@@ -62,7 +62,10 @@ it, and the file is then `os.rename`d into its partition: same filesystem, atomi
 real name — an sdrtrunk push carries its timestamp, system, site and talkgroup only in `audioName` — and the target
 name is reserved `O_EXCL` before the rename, so two pushes racing on one name cannot destroy each other's recording.
 Nothing else in the tree is ever named `.incoming`, and the ingest walk never descends into a hidden directory.
-Every error path removes the request's own temp body, and the worker sweeps `.incoming` hourly for entries untouched
+The body is fsynced as it is received, and the partition directory and its parents after the rename, **before** the row
+commits: a recorder deletes its copy on the 200, so a power cut after it must not cost the recording.
+A crash between the rename and the commit leaves a file with no row; `keyup orphan-audio` reports those and deletes
+nothing. Every error path removes the request's own temp body, and the worker sweeps `.incoming` hourly for entries untouched
 for six hours (a process killed mid-request). The ingest walk also skips Keyup's own `<stem>.proc.mp3` copies and their
 `.proc-*.mp3` temps, which audio processing writes beside the original in any tree it touches.
 
@@ -379,7 +382,9 @@ exchange" rather than one 3-second key-up.
   mutations require a session or Bearer token.
 - **saved_searches** (per user, shareable), **favorites** (user↔talkgroup, with mute flag), **alert_rules**
   (`kind: 'talkgroup'|'radio'|'keyword'|'regex'`, filters, `channels: webhook/discord/ntfy/email`, cooldown),
-  **notifications** (delivery log).
+  **notifications** (delivery log; for a call alert the row *is* the delivery: `attempts`, and `next_at` while a
+  try is still due), **alert_events** (`event, call_id, attempts, next_at`) — the queue the call alert rules are
+  driven from, normally empty. See *Alerts* below.
 - **tone_plan_entries** (docs/TONE_PAGES.md) — `label, kind ('two_tone'|'warble'|'single'), a_hz, b_hz,
   tolerance_hz (15), system_id?, talkgroup_id?, role ('department'|'general'), enabled, notes, source
   ('manual'|'suggested')`. **call_pages** — one row per page heard in a call: `call_id, entry_id? (NULL = a pair
@@ -387,6 +392,20 @@ exchange" rather than one 3-second key-up.
   `event_id` is shared by the copies of one page heard on two channels (the first-stored call's id); written by
   the audio pass in the §5.5 transaction and by `keyup pages rematch`. `alert_rules.kind` gains `page`, fired on
   the `call.paged` bus event.
+
+**Alerts** (`app/alerts.py`). `app.db.notify` queues each `call.new`, `call.transcribed` and `call.paged` in
+`alert_events`, in the transaction that raises it, when an enabled rule could fire on it. The worker's evaluator
+empties the queue; the LISTEN connection only wakes it, and it looks every 10 s without being woken, so an event
+raised during a restart or a reconnect is late, not lost. Evaluating an event writes one `notifications` row per rule
+and channel and deletes the event in one transaction; the deliveries are then made from those rows. A failed one is
+retried after 15 s, 1, 3 and 10 minutes (a channel with no address is not). Pages go first, first tries go before
+retries, and a rule's channel that has just failed goes last, so a dead channel holds up a fresh page for at most the
+attempt it is in the middle of. A rule alerts once per transmission: an
+existing row for the call, or for another recorder's copy of it, means it has. Each try is committed before the
+message leaves, so a worker killed mid-send does not send it again; the row says the delivery was interrupted. (A
+receiver that accepted a message and then timed out does get the retry.) Nothing fires for a backlog or bulk upload,
+for a duplicate, or for a call more than 30 minutes old; a page is judged by when it was announced, and a page whose
+call has since become a duplicate is still sent, with a link to the primary.
 
 ### 3.5 Site channel audit (docs/CHANNEL_AUDIT.md)
 
@@ -456,8 +475,9 @@ Conventions: JSON (orjson), `{"detail": "..."}` errors, `page`/`page_size` (≤ 
 filters repeated (`talkgroup=1101&talkgroup=1102`), `X-Total-Count` header, ETag on audio.
 
 ### 4.1 Calls
-- `GET /calls` — filters: `q` (FTS with websearch syntax), `date_from`, `date_to`, `time_from`, `time_to` (time-of-day),
-  `dow[]`, `system`, `site`, `talkgroup[]` (matches `talkgroup_ids`), `radio[]`, `unit[]`, `agency[]`, `category[]`,
+- `GET /calls` — filters: `q` (FTS with websearch syntax), `date_from`, `date_to`, `time_from`, `time_to` (time-of-day;
+  a start after the end wraps midnight, and 23:59 runs to it), `dow[]` (with a window that wraps, the day it starts),
+  `system`, `site`, `talkgroup[]` (matches `talkgroup_ids`), `radio[]`, `unit[]`, `agency[]`, `category[]`,
   `call_type`, `emergency`, `encrypted`, `has_audio` (true → `audio_state='present'`; false → the
   metadata-only rows an encrypted or purged call leaves; omit for both), `audio_type[]`, `min_duration`, `max_duration`,
   `transcript_status[]`, `quality[]` (repeat for OR — `quality=good&quality=suspect` is the "hide noise" view), `tag[]`, `starred`, `patch`,
@@ -476,6 +496,19 @@ filters repeated (`talkgroup=1101&talkgroup=1102`), `X-Total-Count` header, ETag
   (notes, tags, starred, transcript text correction), `DELETE /calls/{id}` (admin).
 - `GET /calls/export?format=csv|json|ndjson` — streamed, **uncapped**; `POST /exports` — async job that zips audio +
   metadata for a filter, `GET /exports/{id}` status/download.
+- `GET /calls/transcript?format=txt|html` — a readable transcript of the filtered calls (`app/transcript_export.py`):
+  oldest first whatever `sort` says, every talkgroup interleaved, one line per call
+  (`HH:MM:SS  talkgroup  radio  (6.2 s)  text`, dated when the window crosses midnight). A call without text keeps
+  its line with the reason in words (`encrypted`, `no speech`, `not transcribed yet`, `not transcribed`,
+  `transcription failed`, `no audio`). `html` is a printable page, each line linking to its call. Same visibility
+  and `EXPORT_MAX_ROWS` cap as the CSV (a capped transcript says so). The header is one aggregate query; an
+  open window is pinned to the request time so header and lines read the same set; `html` carries
+  `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`. The bundle carries the same `transcript.txt` and `transcript.html` beside
+  `calls.csv` and `transcripts.json`, and names its audio in incident order:
+  `audio/0001_140217_FIRE-DISPATCH_<id>.mp3` (sequence, at least four digits and wider past 9,999; local start;
+  talkgroup slug; call id).
+- `GET /calls/facets?dimensions=…` computes only the named dimensions (`total`, `talkgroup`, `radio`, `agency`,
+  `category`, `hour`, `dow`, `transcript_status`, `quality`, `tag`; default all).
 - `ids=` is part of the shared filter vocabulary, so every one of the above (and `/calls`, `/search`,
   `/calls/playlist.m3u`) accepts a hand-picked set of call ids. It **narrows** the other filters rather than replacing
   them — "these, out of those" — and is capped at 1000 per request (422 over, never a silent truncation).
@@ -484,7 +517,7 @@ filters repeated (`talkgroup=1101&talkgroup=1102`), `X-Total-Count` header, ETag
   `upload` scope passed as the `key` field. Optional `priority` (form, or `X-Keyup-Priority`; the form wins):
   `urgent` → 10, `live` (default) → the talkgroup's priority, `backlog` → 500 + it, `bulk` → 900, or an integer
   1–999, stored on the call as `ingest_priority`. **Admission control** decides before the audio is read: below
-  `UPLOAD_MIN_DISK_FREE_BYTES` every class gets `507`; the live band is refused only over `UPLOAD_MAX_QUEUE_LIVE`;
+  `UPLOAD_MIN_DISK_FREE_BYTES` every class gets `507`; the live band is never refused for queue depth;
   the backlog band (priority ≥ 500) is refused when paused, over `UPLOAD_MAX_QUEUE_BACKLOG`, over
   `UPLOAD_BACKLOG_MAX_ETA_SECONDS` of drain, or over `UPLOAD_BACKLOG_MAX_CONCURRENCY` in flight — `429` with
   `Retry-After` (5–600 s) and a JSON body for a client that sent `priority`, the legacy plain text for one that did
@@ -534,7 +567,9 @@ while talkgroups and radios are what the recorder discovers; nothing here is eve
   assignments by the endpoint in one query per page — the calls list is untouched and still reads `radios.unit_id`.
 
 ### 4.3 Search
-- `GET /search?q=` — FTS across transcripts/notes/aliases with `ts_headline` highlights and ranking; `GET
+- `GET /search?q=` — FTS across transcripts/notes/aliases with `ts_headline` highlights and ranking;
+  `order=newest|oldest` puts the same hits in time order and pages by `cursor` (default `best`),
+  `total` on every page, and a 422 when a page takes over 12 s; `GET
   /search/suggest?q=` — prefix suggestions from talkgroup aliases, roster units and personnel, radio unit ids and
   aliases, and user tags; each carries its `kind`.
 - **Spelling variants**. `fuzzy=true` — a filter like any other, so `/calls`, `/calls/facets`, `/search`
@@ -570,13 +605,14 @@ while talkgroups and radios are what the recorder discovers; nothing here is eve
 
 **Outbound webhooks** ([WEBHOOKS.md](WEBHOOKS.md)) — the push half of the same
 integration, for a consumer that would otherwise poll. Off unless configured: `webhook_url`, `webhook_events`,
-`webhook_secret` (write-only), `webhook_max_attempts` (5) and `webhook_timeout_s`, as runtime settings or `WEBHOOK_*`
+`webhook_secret` (write-only), `webhook_max_age_hours` (24) and `webhook_timeout_s`, as runtime settings or `WEBHOOK_*`
 in the environment; a blank URL or an empty event list queues nothing. Four events — `call.stored` (audio in the
 archive and playable, before transcription), `call.transcribed`, `link.created`, `link.deleted` — delivered as a JSON
 `POST` one at a time, in order, with `X-Keyup-Event`, `X-Keyup-Delivery` and `X-Keyup-Signature`
 (`sha256=<hex>`, HMAC-SHA256 of the exact request bytes under `webhook_secret`; absent when no secret is set). A
-non-2xx is retried with a widening backoff (30 s × 2ⁿ, capped at an hour) until `webhook_max_attempts`, then parked
-as `failed`; a 4xx that is not 408 or 429 is parked at once. `GET /admin/webhooks` shows the queue and last
+transport error, 502/503/504, 408, 429, or a plain 5xx on three rows running, backs off the **endpoint** (30 s doubling to 5 min) rather than spending each row, and
+a row is parked as `failed` by age (`webhook_max_age_hours`); any other 4xx parks it at once, and so do 8 plain 5xx while others are accepted. A row waits while an
+older one for the same call is pending. `GET /admin/webhooks` shows the queue and last
 deliveries, `POST /admin/webhooks/deliveries/{id}/retry` re-queues a parked one.
 
 ### 4.7 Operations
@@ -745,6 +781,21 @@ calls of a pair up front), `enqueue_transcription`, and the admin force-re-trans
 asserts it both by reading the statements each path emits, per transaction, and by running the two paths against
 the same calls in two threads.
 
+**Claiming under a deep queue.** Only the claim statement itself is serialized between a process' threads (it and
+the backlog-share count must be one step). The call row is then locked with a 2 s `lock_timeout`: a claim that meets a
+row somebody is holding puts its job back for 5 s, without an attempt, and takes the next one; any other fault in a claim counts one. A job the claim
+finishes itself (no speech, no audio) is followed by another claim at once rather than by the idle wait. In the
+router, a thread that finds every backend full waits for *whichever* frees a slot first; one that gets none in 300 s
+puts the job back without spending an attempt.
+
+**A worker that stops.** Each worker process writes a name of its own to `locked_by` and holds a PostgreSQL advisory
+lock on it (`app/worker_presence.py`). On SIGTERM it gives its threads 5 s, then puts what they still hold back on
+both queues, without counting an attempt. One that was killed is found by the next start, before anything is claimed,
+and every five minutes after that: a `running` job whose owner's lock is free is requeued at once, and a second worker
+that is alive keeps its jobs. The stale reapers (10 minutes for transcription, 30 for audio) remain behind this for
+rows with no such name. A recovered or reaped job counts an attempt and parks at `max_attempts`, and so does one whose
+result could not be stored, so a recording that brings the worker down cannot go round for ever.
+
 **Lock strength: `FOR NO KEY UPDATE`, not `FOR UPDATE`.** The stronger mode cost 17 deadlocks a day on a second,
 unrelated pair. The export worker (`app.exporters.worker.ExportWorker._handle`) claims a `call_exports` row with
 `FOR UPDATE SKIP LOCKED` and holds it across the encode and the whole HTTP upload — seconds — then records the
@@ -877,12 +928,22 @@ when it does not. The operator's `POST /api/admin/jobs/requeue` runs the *same* 
 misread as an outage never runs out of them: one 43 s BOLO in a busy archive, a recording that sends large-v3 into a
 repetition loop when the domain prompt is attached, timed out on all three GPU-server backends while they transcribed
 everything else, parked as `backend_unavailable`, was requeued, and went round for two hours. So the router now
-tells the two apart. Each backend error says whether it `reached` the server (a read timeout or an HTTP status did;
-a refused, unresolvable or pooled-out connection did not), and when **every** backend that tried reached its server
-**and** at least one of them transcribed something else within the last ten minutes (`SUCCESS_EVIDENCE_S`), the
-router raises `RequestFailedEverywhereError` — deliberately *not* a `NoBackendAvailableError` — which the worker
-counts like any content failure and parks with `parked_reason` NULL. Anything less (one unreachable backend, or
-timeouts with no recent success anywhere, which is what a wedged server looks like) is still an outage. The retry
+tells the two apart. Each backend error says whether it is **outage-class** (`BackendError.outage`): HTTP 5xx, a
+give-up after retries, a refused, dropped or unresolvable connection, a missing model, and the 401/403/407/408/429
+answers are about the server, never the file. A failure that is not outage-class counts as a **witness** against the
+recording when its backend is *serving others*: at least three successes in the last ten minutes
+(`SUCCESS_EVIDENCE_S`, `MIN_RECENT_SUCCESSES`) and at least 80 % successes among its latest outcomes, this request's
+own failure left out (`MIN_SUCCESS_RATIO`). With **two** distinct witnesses (`MIN_WITNESSES`) the router raises
+`RequestFailedEverywhereError` — deliberately *not* a `NoBackendAvailableError` — which the worker counts like any
+content failure and parks with `parked_reason` NULL. With only one usable backend there is no second opinion, so its
+failure counts alone, but only a *definite* rejection (a 4xx bad request, a decode error), never a timeout. Anything
+less is an outage. The old test, "every backend reached its server and one succeeded in the last ten minutes", read
+a server answering HTTP 500 to most requests as healthy on every stray 200: on 2026-12-04 it failed 297 jobs for
+good in half an hour (`keyup requeue-outage-failures` gives such rows back, and those parked at the requeue cap
+by an outage too). The unpark pass also **spaces its requeues** 2, 10 and 30 minutes after each park
+(`UNPARK_DELAYS`): it runs whenever a backend answers its health probe, and a server that answers HTTP 500 to every
+transcription still lists its models, so requeued at once a job spent its three requeues in about fifteen minutes of
+such a partial outage. The retry
 after such a failure goes **without the domain prompt** (that call transcribed in 52 s without it). A read timeout
 is not retried on the same server, and the client deadline scales with the clip (45 s + 1.5 × duration, at most the
 old 120 s). The backstop for any misreading is `transcription_jobs.outage_requeues`: the unpark pass counts its
@@ -1213,7 +1274,15 @@ Three things follow, and **only from `content = "none"` or `"static"`** (`app.au
 - **transcription** — the STT worker re-checks `audio_meta.content` when it *claims* a job and cancels it with
   `no speech` — or `static` — (the call's `transcript_status` becomes `skipped`). The re-check is on the claim rather than at
   enqueue time because ingest queues transcription and the audio pass on separate queues, so the job usually
-  exists before the verdict does;
+  exists before the verdict does. With the audio stage on, the claim also **waits for the pass**: a job whose call
+  has an audio job open, younger than five minutes (`app.stt.worker.AUDIO_FIRST_MAX_WAIT`), is not claimed, so the
+  verdict is there when the re-check reads it (before this, a busy thread took 15 % of live jobs ahead of the pass).
+  A stuck or absent audio worker delays transcription by at most the five minutes. If a transcription got through
+  anyway, the pass takes it back (`app.audioproc.jobs.skip_transcription`): an open job is cancelled with the same
+  reason, an engine transcript is demoted (the call goes to `skipped` with no text; the transcript row keeps its
+  text, relabeled `noise` with `audio:no speech`), and a `call.transcribed` webhook still pending is withdrawn. A
+  transcript a person wrote or corrected is never touched. `keyup demote-nospeech-transcripts` does the same for
+  calls stored before this;
 - **export** — `skip_reason_for` refuses it with `no speech (0.04 s above -40 dB)`
   (`ledger.NO_SPEECH_REASON`), or `static (0.93 of frames flat)` (`ledger.STATIC_REASON`), so the ledger
   records that we saw it and decided against it. The **live
@@ -1242,6 +1311,10 @@ the exporters upload it, un-normalized for the same reason. Retention deletes th
 archives the original — a regenerable derivative is not worth the archive tier, and leaving one behind would
 leave playable audio for a call the policy said to forget.
 
+**A clip `loudnorm` cannot measure.** The first pass can answer `-inf`/`inf` for a near-silent clip, and ffmpeg
+rejects the second pass over any `measured_*` or `offset` outside its option range. Such a measurement is discarded
+whole and the clip takes the measured-gain branch (`audio_meta.gain_mode = "volume"`).
+
 **Backfill.** `keyup process-audio [--since] [--talkgroup] [--ids] [--only-tone-flagged] [--force]` and
 `POST /api/admin/audio/reprocess` queue at the backlog band (600). Without `--force` they are *lazy*: only
 calls with no processed copy or one from a pipeline older than `audio_reprocess_version`. Raising that setting
@@ -1253,7 +1326,8 @@ things this section has since changed — a warble absorbed only to the first ov
 content of a quiet call, a short branch without its offset, and no `static` verdict. Nothing reprocesses on a
 bump by itself: the version is only read by `select_for_reprocess`, so an operator chooses when and over what.
 The narrow re-run for the tone change alone is
-`keyup process-audio --only-tone-flagged --force`.
+`keyup process-audio --only-tone-flagged --force`. Jobs parked `failed` go back with
+`keyup process-audio --retry-failed` (docs/OPERATIONS.md §6.1).
 
 ### 5.6 Audio discard (the per-talkgroup **Record** toggle)
 
@@ -1276,11 +1350,13 @@ A call is eligible when all of:
 - `transcript_status` is terminal — `done`, `empty`, `skipped` or `failed`. `skipped` is what makes the both-off
   case immediate: a talkgroup with `record` and `transcribe` both off never queues a job, so its calls are
   eligible the first pass after the grace;
-- no `call_exports` row for the call is still `pending`.
+- no `call_exports` row for the call is still `pending`;
+- no `audio_jobs` row for the call is still `queued` or `running`: the tones, the pages and `call.paged` come out of
+  that pass.
 
 It then deletes the original **and** the processed copy beside it, through `app/retention.py`'s own
 `_drop_processed` / `_resolve_audio` helpers rather than a second implementation, prunes the empty partition
-directory, cancels any **queued** `audio_jobs` row for the call (a job that ran afterwards would write a
+directory, cancels any `audio_jobs` row **queued** for the call meanwhile (a job that ran afterwards would write a
 processed copy of a recording that no longer exists — the same `queued`-only rule reconciliation uses), and sets
 `audio_state='discarded'`, `processed_path=NULL`, `file_size=NULL`. `duration_s`, the transcript and every count
 are untouched: the archive still knows the transmission happened. One activity line per batch

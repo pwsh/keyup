@@ -108,6 +108,51 @@ def test_requeue_moves_every_parked_job_whatever_parked_it(client, archive, sess
         )
 
 
+def test_requeue_all_works_through_the_failed_jobs_in_batches(  # noqa: ANN001
+    client, archive, session, admin_token, monkeypatch
+) -> None:
+    """With no ids the button means *every* failed job (the UI used to send one page of at
+    most 100), and a big set is requeued a batch per transaction, not in one."""
+    from app.models import TranscriptionJob
+    from app.stt import worker as worker_module
+
+    jobs = session.query(TranscriptionJob).all()
+    assert len(jobs) >= 3
+    for job in jobs:
+        job.status, job.attempts = "failed", 3
+    session.commit()
+
+    from sqlalchemy.orm import Session
+
+    limits: list[int | None] = []
+    commits: list[int] = []
+    real_requeue, real_commit = worker_module.requeue_failed, Session.commit
+
+    def spy_requeue(db, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        limits.append(len(kwargs.get("job_ids") or []))
+        commits_before.append(len(commits))
+        return real_requeue(db, **kwargs)
+
+    def spy_commit(self) -> None:  # noqa: ANN001
+        commits.append(1)
+        real_commit(self)
+
+    commits_before: list[int] = []
+    monkeypatch.setattr(worker_module, "REQUEUE_ALL_BATCH", 2)
+    monkeypatch.setattr(worker_module, "requeue_failed", spy_requeue)
+    monkeypatch.setattr(Session, "commit", spy_commit)
+
+    response = client.post("/api/admin/jobs/requeue", json={}, headers=bearer(admin_token))
+
+    assert response.json() == {"requeued": len(jobs)}
+    assert max(limits) == 2  # never more than a batch at a time
+    assert len(limits) >= (len(jobs) + 1) // 2
+    # a commit between every two batches: each batch is its own transaction
+    assert all(b > a for a, b in zip(commits_before, commits_before[1:], strict=False))
+    session.expire_all()
+    assert {session.get(TranscriptionJob, job.id).status for job in jobs} == {"queued"}
+
+
 def test_requeue_can_be_narrowed_to_named_jobs(client, archive, session, admin_token) -> None:  # noqa: ANN001
     from app.models import TranscriptionJob
 

@@ -18,12 +18,12 @@ widening as a click instead.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
-from app.api.filters import CallFilters, Filters, Paging, resolve_filter_sets
+from app.api.filters import CallFilters, Filters, PageParams, Paging, resolve_filter_sets
 from app.api.search_load import SEARCH_LOAD
 from app.auth import OptionalPrincipal
 from app.db import get_session
@@ -43,7 +43,8 @@ DbSession = Annotated[Session, Depends(get_session)]
     summary="Ranked full-text search",
     description=(
         "Accepts every `GET /calls` filter plus `q`, and returns hits ordered by `ts_rank_cd` with "
-        "a `<mark>`-highlighted excerpt. websearch syntax works: `\"engine 1\" fire -test`. "
+        "a `<mark>`-highlighted excerpt, or by time with `order=newest` / `oldest`. "
+        "websearch syntax works: `\"engine 1\" fire -test`. "
         "Without `q` this degrades to a plain filtered list in time order, so the Search page can "
         "show something before the reader types. `fuzzy=true` also matches spelling variants "
         "of the words in `q`; `fallback=true` does that only when the exact query matched "
@@ -66,16 +67,55 @@ def search(
             )
         ),
     ] = False,
+    order: Annotated[
+        Literal["best", "newest", "oldest"],
+        Query(
+            description=(
+                "`best` (the default) ranks by `ts_rank_cd`; `newest` and `oldest` order the same "
+                "hits by `started_at`, ties by id, and answer a `next_cursor` to page with. They "
+                "override `sort`, which a ranked search ignores. A page in time order that takes "
+                "over 12 s (a very common word whose calls are all at the far end) is a 422."
+            )
+        ),
+    ] = "best",
 ) -> SearchResponse:
+    by_time = order != "best"
+    if by_time:
+        f = f.replace(sort="-started_at" if order == "newest" else "started_at")
     f = resolve_filter_sets(db, f)
-    hits, total, capped = call_service.search_calls(db, f, paging)
+    try:
+        return _search(db, f, paging, response, facets=facets, fallback=fallback, by_time=by_time)
+    except call_service.SearchTooSlow as exc:
+        # The caller's to change, not a fault to retry: it would take as long again.
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "This search took too long in time order. Pick a shorter date range, add a word, "
+                "or order by best match."
+            ),
+        ) from exc
+
+
+def _search(
+    db: Session,
+    f: CallFilters,
+    paging: PageParams,
+    response: Response,
+    *,
+    facets: bool,
+    fallback: bool,
+    by_time: bool,
+) -> SearchResponse:
+    hits, total, capped, next_cursor = call_service.search_calls(db, f, paging, by_time=by_time)
     automatic = False
     if fallback and f.q and not f.fuzzy and total == 0:
         widened = resolve_filter_sets(db, f.replace(fuzzy=True))
         automatic = True
         if widened._fuzzy is not None and widened._fuzzy.widened:
             f = widened
-            hits, total, capped = call_service.search_calls(db, f, paging)
+            hits, total, capped, next_cursor = call_service.search_calls(
+                db, f, paging, by_time=by_time
+            )
         else:
             f = widened  # nothing close either; report the words that were looked up
     response.headers["X-Total-Count"] = str(total)
@@ -85,6 +125,7 @@ def search(
         total_capped=capped,
         page=paging.page,
         page_size=paging.page_size,
+        next_cursor=next_cursor,
         facets=call_service.facets(db, f) if facets else FacetsOut(),
         fuzzy=_fuzzy_out(f, automatic=automatic),
     )

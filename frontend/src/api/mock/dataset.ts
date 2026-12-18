@@ -100,17 +100,20 @@ const chance = (probability: number): boolean => rnd() < probability;
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
+/** The demo site's `TZ`. */
+export const MOCK_TZ = "America/Denver";
+
 /** Naive America/Denver, the shape CAD systems store (`2026-08-29T14:03:07`). */
 const localIso = (ms: number): string => {
   const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Denver",
+    timeZone: MOCK_TZ,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
   }).formatToParts(new Date(ms));
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "00";
   return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
@@ -3419,18 +3422,6 @@ export const SETTINGS: SettingDefinition[] = [
     is_default: true,
   },
   {
-    key: "upload_max_queue_live",
-    value: "5000",
-    kind: "int",
-    options: null,
-    group: "Upload",
-    label: "Live queue cap",
-    description:
-      "Above this many waiting live jobs even a live push is refused, so the recorder spools and retries.",
-    default_value: "5000",
-    is_default: true,
-  },
-  {
     key: "upload_max_queue_backlog",
     value: "2000",
     kind: "int",
@@ -3599,6 +3590,29 @@ export const SETTINGS: SettingDefinition[] = [
     is_default: true,
   },
   {
+    key: "health_failed_jobs",
+    value: "10",
+    kind: "int",
+    options: null,
+    group: "Health",
+    label: "Failed jobs before an alert",
+    description:
+      "Raise a health alert when this many transcription jobs, audio passes, webhook deliveries or exports failed within the window. 0 = off.",
+    default_value: "10",
+    is_default: true,
+  },
+  {
+    key: "health_failed_window_hours",
+    value: "24",
+    kind: "int",
+    options: null,
+    group: "Health",
+    label: "Failed jobs window (hours)",
+    description: "How far back failures count.",
+    default_value: "24",
+    is_default: true,
+  },
+  {
     key: "radio_events_keep_days",
     value: "30",
     kind: "int",
@@ -3653,6 +3667,18 @@ export const SETTINGS: SettingDefinition[] = [
     label: "Stored aliases guests see",
     description: "Under on_air_only, which stored radio aliases a guest may see, by where they came from.",
     default_value: "talker",
+    is_default: true,
+  },
+  {
+    key: "default_listen_categories",
+    value: "law,fire,ems,multi,interop",
+    kind: "string",
+    options: null,
+    group: "Listening",
+    label: "Default listen categories",
+    description:
+      "The talkgroup categories Live and Calls show when nobody has picked any. `all` turns the default filter off.",
+    default_value: "law,fire,ems,multi,interop",
     is_default: true,
   },
   {
@@ -3905,15 +3931,14 @@ export const SETTINGS: SettingDefinition[] = [
     is_default: false,
   },
   {
-    key: "webhook_max_attempts",
-    value: "6",
-    kind: "int",
+    key: "webhook_max_age_hours",
+    value: "24",
+    kind: "float",
     options: null,
     group: "Webhooks",
-    label: "Max delivery attempts",
-    description:
-      "How many times one event is retried, with a widening backoff, before it is parked as failed.",
-    default_value: "6",
+    label: "Give up after (hours)",
+    description: "How old an undelivered event may get before it is parked as failed.",
+    default_value: "24",
     is_default: true,
   },
 ];
@@ -4534,6 +4559,7 @@ export const EXPORT_STATUS: ExportStatus = {
       duplicates_24h: 0,
       duplicate_uploads_24h: 0,
       late_24h: 0,
+      uncertain_24h: 0,
       responses_24h: {},
       uploaded: 0,
       pending: 0,
@@ -4567,6 +4593,7 @@ export const EXPORT_STATUS: ExportStatus = {
       duplicates_24h: 0,
       duplicate_uploads_24h: 0,
       late_24h: 0,
+      uncertain_24h: 0,
       responses_24h: {},
       uploaded: 0,
       pending: 0,

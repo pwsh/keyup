@@ -10,8 +10,20 @@ import { toast } from "../../state/toasts";
 import { Button } from "../ui/Button";
 import { Popover } from "../ui/Popover";
 
+/** One transcript line, as the API writes it — what mock mode writes out locally. */
+function transcriptLine(call: Call): string {
+  const text = call.transcript_text?.replace(/\s+/g, " ").trim();
+  return [
+    formatDateTime(call.started_at),
+    callTalkgroupLabel(call),
+    call.radio_label ?? "unknown radio",
+    `(${call.duration_s.toFixed(1)} s)`,
+    text || (call.encrypted ? "[encrypted]" : "[no text]"),
+  ].join("  ");
+}
+
 /**
- * The four ways off this page.
+ * The ways off this page.
  *
  * CSV, JSON and M3U are streamed straight from the API, so a filter matching a
  * hundred thousand calls costs the browser nothing — except in mock mode, where
@@ -79,6 +91,26 @@ export function ExportMenu({
     } else {
       downloadText("keyup-calls.json", JSON.stringify(rows, null, 2), "application/json");
     }
+    setOpen(false);
+  };
+
+  // A readable transcript of the view: oldest first, every call a line. Text is a
+  // download to hand on; the printable page opens in a tab, where the browser's print
+  // makes the PDF.
+  const transcript = (format: "txt" | "html") => {
+    if (!isMockMode()) {
+      window.open(apiUrl("/calls/transcript", { ...params, format }), "_blank", "noreferrer");
+      setOpen(false);
+      return;
+    }
+    const lines = [...rows].sort((a, b) => a.started_at.localeCompare(b.started_at)).map(transcriptLine);
+    downloadText(
+      `keyup-calls.transcript.${format}`,
+      format === "txt"
+        ? `${lines.join("\n")}\n`
+        : `<pre>${lines.join("\n").replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</pre>`,
+      format === "txt" ? "text/plain" : "text/html",
+    );
     setOpen(false);
   };
 
@@ -152,6 +184,22 @@ export function ExportMenu({
           onClick={() => streamed("json")}
         >
           JSON — for scripting
+        </Button>
+        <Button
+          tip={HELP["calls.export.transcriptText"]}
+          size="sm"
+          className="w-full justify-start"
+          onClick={() => transcript("txt")}
+        >
+          Transcript (text)
+        </Button>
+        <Button
+          tip={HELP["calls.export.transcriptPrintable"]}
+          size="sm"
+          className="w-full justify-start"
+          onClick={() => transcript("html")}
+        >
+          Transcript (printable)
         </Button>
         <Button tip={HELP["calls.export.m3u"]} size="sm" className="w-full justify-start" onClick={playlist}>
           M3U playlist

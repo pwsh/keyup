@@ -4194,10 +4194,137 @@ def test_an_ambiguous_openmhz_send_is_looked_up_before_it_is_sent_again(
         assert len(posts) == 2
         assert row.status == "uploaded"
     else:
-        # "Could not ask" is not "not there": still no second POST.
+        # "Could not ask" is not "not there": still no second POST, and not an attempt either.
         assert len(posts) == 1
-        assert (row.status, row.attempts) == ("pending", 2)
+        assert (row.status, row.attempts) == ("pending", 1)
         assert row.last_error.startswith(AMBIGUOUS_PREFIX)
+
+
+def _challenge(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+    """What the public read API answers any client that is not a browser."""
+    return httpx.Response(403, headers={"cf-mitigated": "challenge"}, text="<title>Just a moment...</title>")
+
+
+def _ambiguous_row(session, export_settings, tmp_path, monkeypatch, lookup):  # noqa: ANN001, ANN202
+    """A worker and the row of a call whose one POST was never answered."""
+    posts: list[str] = []
+    answer: dict = {"post": httpx.ReadTimeout("timed out")}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return lookup(request)
+        posts.append(request.url.path)
+        if isinstance(answer["post"], Exception):
+            raise answer["post"]
+        return httpx.Response(answer["post"])
+
+    built = _omhz_worker(export_settings, tmp_path, monkeypatch, handler)
+    enable(session, "openmhz")
+    built.cycle()
+    call = seed_call(session, root=tmp_path)
+    built.cycle()
+    row = session.scalar(select(CallExport).where(CallExport.call_id == call.id))
+    return built, call, row, posts, answer
+
+
+def _run_lookups(session, built, call, row, times: int) -> None:  # noqa: ANN001
+    for _ in range(times):
+        _make_due(session, call.id)
+        built.cycle()
+        session.refresh(row)
+
+
+def test_a_lookup_that_never_answers_ends_uncertain_not_failed(  # noqa: ANN001
+    session, export_settings, tmp_path, monkeypatch
+) -> None:
+    from app.exporters.ledger import LOOKUP_TRIES, UNCERTAIN_REASON
+
+    built, call, row, posts, _ = _ambiguous_row(session, export_settings, tmp_path, monkeypatch, _challenge)
+    _run_lookups(session, built, call, row, LOOKUP_TRIES - 1)
+    assert (row.status, row.attempts) == ("pending", 1)
+    assert row.next_attempt_at > datetime.now(UTC) + timedelta(seconds=60), "each wait is longer"
+
+    _run_lookups(session, built, call, row, 1)
+    assert (row.status, row.attempts) == ("skipped", 1)
+    assert row.skip_reason.startswith(f"{UNCERTAIN_REASON}: openmhz may already have it")
+    assert "browser check" in row.last_error
+    assert len(posts) == 1, "never posted again"
+    event = session.scalars(select(ActivityEvent).where(ActivityEvent.kind == "export.uncertain")).one()
+    assert (event.level, event.call_id) == ("warn", call.id)
+
+
+def test_retrying_an_uncertain_row_asks_again_and_still_does_not_double_post(  # noqa: ANN001
+    session, export_settings, tmp_path, monkeypatch
+) -> None:
+    from app.exporters.ledger import LOOKUP_TRIES
+
+    built, call, row, posts, _ = _ambiguous_row(session, export_settings, tmp_path, monkeypatch, _challenge)
+    _run_lookups(session, built, call, row, LOOKUP_TRIES)
+    ledger.requeue(session, row.id)
+    session.commit()
+    _run_lookups(session, built, call, row, 1)
+    assert row.status == "pending", "a fresh set of lookups"
+    _run_lookups(session, built, call, row, LOOKUP_TRIES - 1)
+    assert row.status == "skipped"
+    assert len(posts) == 1
+
+
+def test_the_last_attempt_is_looked_up_too_and_then_not_sent_again(  # noqa: ANN001
+    session, export_settings, tmp_path, monkeypatch
+) -> None:
+    """Ambiguous on the last allowed attempt: ask, and fail only when it is known absent."""
+    built, call, row, posts, _ = _ambiguous_row(
+        session,
+        export_settings.model_copy(update={"export_max_attempts": 1}),
+        tmp_path,
+        monkeypatch,
+        lambda request: httpx.Response(200, json={"calls": []}),  # noqa: ARG005
+    )
+    session.refresh(row)
+    assert (row.status, row.attempts) == ("pending", 1)
+    _run_lookups(session, built, call, row, 1)
+    assert (row.status, row.attempts) == ("failed", 1)
+    assert len(posts) == 1
+
+
+def test_rows_failed_by_the_old_lookup_rule_are_left_alone(  # noqa: ANN001
+    session, export_settings, tmp_path, monkeypatch
+) -> None:
+    built, call, row, posts, _ = _ambiguous_row(session, export_settings, tmp_path, monkeypatch, _challenge)
+    row.status, row.attempts = "failed", 5
+    row.last_error = "ambiguous: openmhz lookup answered HTTP 403"
+    session.commit()
+    _run_lookups(session, built, call, row, 2)
+    assert (row.status, row.attempts, len(posts)) == ("failed", 5, 1)
+
+
+def test_an_uncertain_copy_still_speaks_for_its_transmission(session, export_settings, tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """The copy that replaces it must not be uploaded as if nothing had been sent."""
+    from app.exporters.ledger import LOOKUP_TRIES, duplicate_upload_reason
+
+    built, call, row, posts, _ = _ambiguous_row(session, export_settings, tmp_path, monkeypatch, _challenge)
+    _run_lookups(session, built, call, row, LOOKUP_TRIES)
+    better = seed_call(session, root=tmp_path)
+    call.duplicate_of = better.id
+    session.commit()
+    built.cycle()
+    other = session.scalar(select(CallExport).where(CallExport.call_id == better.id))
+    assert (other.status, other.skip_reason) == ("skipped", duplicate_upload_reason(call.id))
+    assert len(posts) == 1
+
+
+def test_an_ambiguous_row_stays_with_the_copy_that_was_sent(session, export_settings, tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """Moved to the new primary it would be looked up under that copy's start, and re-sent."""
+    from app.exporters.ledger import duplicate_upload_reason, repoint_exports
+
+    _, call, row, _, _ = _ambiguous_row(session, export_settings, tmp_path, monkeypatch, _challenge)
+    better = seed_call(session, root=tmp_path)
+    repoint_exports(session, winner_id=better.id, loser_id=call.id)
+    session.commit()
+    session.refresh(row)
+    assert (row.call_id, row.status) == (call.id, "pending")
+    other = session.scalar(select(CallExport).where(CallExport.call_id == better.id))
+    assert (other.status, other.skip_reason) == ("skipped", duplicate_upload_reason(call.id))
 
 
 def test_an_ambiguous_send_with_no_way_to_check_is_parked_uncertain(session, worker, tmp_path) -> None:  # noqa: ANN001

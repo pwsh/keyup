@@ -1,4 +1,5 @@
-import { format, formatDistanceToNowStrict, parseISO } from "date-fns";
+import { formatDistanceToNowStrict, parseISO } from "date-fns";
+import { siteClock, siteDay, type WallClock } from "./siteTime";
 
 const NUMBER = new Intl.NumberFormat("en-US");
 
@@ -17,23 +18,67 @@ export function isIsoDate(value: string | null | undefined): value is string {
 
 export const parseApiDate = (value: string): Date => parseISO(value);
 
-const safe = (value: string | null | undefined, pattern: string, fallback = "—"): string => {
-  if (!value) return fallback;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+const two = (n: number): string => String(n).padStart(2, "0");
+
+/**
+ * A timestamp on the site's clock ({@link siteClock}). One with no offset (`started_local`,
+ * a bare date) is that clock's reading already and is taken as written.
+ */
+const wallClock = (value: string | null | undefined): WallClock | null => {
+  if (!value) return null;
   const date = parseISO(value);
-  if (Number.isNaN(date.getTime())) return fallback;
-  return format(date, pattern);
+  if (Number.isNaN(date.getTime())) return null;
+  if (/T.*(Z|[+-]\d{2}:?\d{2})$/i.test(value)) return siteClock(date);
+  return {
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+    hour: date.getHours(),
+    minute: date.getMinutes(),
+    second: date.getSeconds(),
+  };
 };
 
+const safe = (value: string | null | undefined, write: (at: WallClock) => string): string => {
+  const at = wallClock(value);
+  return at === null ? "—" : write(at);
+};
+
+const isoDay = (at: WallClock): string =>
+  `${String(at.year).padStart(4, "0")}-${two(at.month)}-${two(at.day)}`;
+const clockText = (at: WallClock): string => `${two(at.hour)}:${two(at.minute)}:${two(at.second)}`;
+const monthDay = (at: WallClock): string => `${MONTHS[at.month - 1]} ${at.day}`;
+
 /** `Aug 29, 14:03:07` — the calls table's time column. */
-export const formatCallTime = (value: string | null | undefined): string => safe(value, "MMM d, HH:mm:ss");
+export const formatCallTime = (value: string | null | undefined): string =>
+  safe(value, (at) => `${monthDay(at)}, ${clockText(at)}`);
+
+/**
+ * A call card's time: `17:05:06` for a call from today, `Dec 8, 23:59` otherwise. Every
+ * card repeating today's date took 40% of its first line and cut channel names short.
+ * A component showing one calls `useSiteDay()`, so yesterday's calls gain their date at
+ * midnight rather than at the next reload.
+ */
+export const formatCardTime = (value: string | null | undefined, now = new Date()): string =>
+  safe(value, (at) =>
+    isoDay(at) === siteDay(now) ? clockText(at) : `${monthDay(at)}, ${two(at.hour)}:${two(at.minute)}`,
+  );
+
+/**
+ * How a call was carried on the air (analog, digital, TDMA), or null when the field holds
+ * something else — a file's MIME type has been seen there, which is jargon, not a mode.
+ */
+export const airModeLabel = (value: string | null | undefined): string | null =>
+  value && /^(analog|digital|tdma|fdma)\b/i.test(value.trim()) ? value.trim() : null;
 
 /** `14:03:07` — inside a day that is already established by a heading. */
-export const formatClock = (value: string | null | undefined): string => safe(value, "HH:mm:ss");
+export const formatClock = (value: string | null | undefined): string => safe(value, clockText);
 
 export const formatDateTime = (value: string | null | undefined): string =>
-  safe(value, "yyyy-MM-dd HH:mm:ss");
+  safe(value, (at) => `${isoDay(at)} ${clockText(at)}`);
 
-export const formatDate = (value: string | null | undefined): string => safe(value, "yyyy-MM-dd");
+export const formatDate = (value: string | null | undefined): string => safe(value, isoDay);
 
 /** UTC rendering of an instant, for the call-detail header's second line. */
 export const formatUtc = (value: string | null | undefined): string => {
@@ -95,6 +140,8 @@ export const formatFrequency = (hz: number | null | undefined): string =>
 /** Seconds of ingest lag as a short human phrase. */
 export const formatLag = (seconds: number | null | undefined): string => {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—";
+  // Clock skew between a recorder and the server can make a lag negative; it is "none".
+  if (seconds < 0) return "0s";
   if (seconds < 90) return `${Math.round(seconds)}s`;
   if (seconds < 5400) return `${Math.round(seconds / 60)}m`;
   return `${(seconds / 3600).toFixed(1)}h`;

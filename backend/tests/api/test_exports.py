@@ -255,3 +255,115 @@ def test_the_nightly_vacuum_removes_old_bundles(client, archive, session, write_
     body = client.get(f"/api/exports/{job_id}").json()
     assert body["status"] == "done" and body["download_url"] is None
     assert client.get(f"/api/exports/{job_id}/download").status_code == 410
+
+
+def _out_of_id_order(session, archive) -> list[int]:
+    """The three 1701 calls, re-timed so time order is the reverse of id order."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.models import Call, Talkgroup
+
+    session.query(Talkgroup).filter(Talkgroup.tgid == 1701).one().alias = "FIRE DISPATCH"
+    ids = sorted(archive.by_tgid[1701], reverse=True)
+    start = datetime(2026, 8, 29, 14, 2, 17)
+    for n, call_id in enumerate(ids):
+        call = session.get(Call, call_id)
+        local = start + timedelta(minutes=n)
+        call.started_local = local
+        call.started_at = local.replace(tzinfo=ZoneInfo("America/Winnipeg"))
+        call.ended_at = call.started_at + timedelta(seconds=float(call.duration_s or 1))
+    session.commit()
+    return ids
+
+
+def _bundle(client, write_token, tmp_path, monkeypatch) -> zipfile.ZipFile:
+    from app import exports
+    from app.config import get_settings
+
+    monkeypatch.setattr(exports, "export_dir", lambda s=None: tmp_path)
+    job_id = client.post("/api/exports", params={"talkgroup": 1701}, headers=bearer(write_token)).json()["id"]
+    settle(job_id)
+    exports.run_job(job_id, get_settings())
+    assert client.get(f"/api/exports/{job_id}").json()["status"] == "done"
+    return zipfile.ZipFile(io.BytesIO(client.get(f"/api/exports/{job_id}/download").content))
+
+
+def test_bundle_names_audio_in_incident_order(
+    client, session, archive, write_token, tmp_path, monkeypatch
+) -> None:
+    ids = _out_of_id_order(session, archive)
+    bundle = _bundle(client, write_token, tmp_path, monkeypatch)
+    audio = [n for n in bundle.namelist() if n.startswith("audio/")]
+    assert audio == [
+        f"audio/0001_140217_FIRE-DISPATCH_{ids[0]}.mp3",
+        f"audio/0002_140317_FIRE-DISPATCH_{ids[1]}.mp3",
+        f"audio/0003_140417_FIRE-DISPATCH_{ids[2]}.mp3",
+    ]
+
+
+def test_bundle_audio_name_slugs_the_label() -> None:
+    from datetime import datetime
+
+    from app.exports import bundle_audio_name
+
+    row = {
+        "id": 42,
+        "started_local": datetime(2026, 8, 29, 9, 5, 7),
+        "talkgroup_alias": "Fire / EMS  dispatch: north-west & south-east county ops",
+    }
+    name = bundle_audio_name(7, row, Path("/x/rec.M4A"))
+    assert name == "audio/0007_090507_FIRE-EMS-DISPATCH-NORTH-WEST-SOU_42.M4A"
+    assert bundle_audio_name(1, {"id": 3, "started_local": None, "tgid": 1701}, Path("a.mp3")) == (
+        "audio/0001_000000_1701_3.mp3"
+    )
+
+
+def test_bundle_contains_transcripts(
+    client, session, archive, write_token, tmp_path, monkeypatch
+) -> None:
+    _out_of_id_order(session, archive)
+    bundle = _bundle(client, write_token, tmp_path, monkeypatch)
+    names = bundle.namelist()
+    for name in ("calls.csv", "transcripts.json", "transcript.txt", "transcript.html", "README.txt"):
+        assert name in names
+    text = bundle.read("transcript.txt").decode()
+    route = client.get(
+        "/api/calls/transcript", params={"talkgroup": 1701, "format": "txt"}, headers=bearer(write_token)
+    ).text
+    # Same lines as the route (the headers differ only in when they were generated).
+    assert text.partition("\n\n")[2] == route.partition("\n\n")[2]
+    assert "FIRE DISPATCH (3)" in text
+    html = bundle.read("transcript.html").decode()
+    assert "@media print" in html and html.count("<li>") == 3
+    readme = bundle.read("README.txt").decode()
+    assert "transcript.txt" in readme and "transcript.html" in readme
+
+
+def test_bundle_audio_names_widen_past_9999_so_they_still_sort() -> None:
+    from datetime import datetime
+
+    from app.exports import bundle_audio_name
+
+    row = {"id": 5, "started_local": datetime(2026, 8, 29, 14, 0, 0), "tgid": 1701}
+    assert bundle_audio_name(7, row, Path("a.mp3"), total=12_000) == "audio/00007_140000_1701_5.mp3"
+    assert bundle_audio_name(7, row, Path("a.mp3"), total=9_999) == "audio/0007_140000_1701_5.mp3"
+    names = [bundle_audio_name(n, {**row, "id": n}, Path("a.mp3"), total=12_000) for n in (999, 1000, 10000)]
+    assert sorted(names) == names
+
+
+def test_bundle_pins_an_open_window(client, session, archive, write_token, tmp_path, monkeypatch) -> None:
+    """The bundle reads the calls more than once; with no ``date_to`` every read is pinned to
+    the job's start, so a call recorded meanwhile is in none of the files rather than some."""
+    from app import exports, transcript_export
+
+    seen = []
+    real = transcript_export.build
+
+    def spy(session_, f, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        seen.append(f.date_to)
+        return real(session_, f, *args, **kwargs)
+
+    monkeypatch.setattr(exports, "build_transcript", spy)
+    _bundle(client, write_token, tmp_path, monkeypatch)
+    assert seen and all(d is not None for d in seen)

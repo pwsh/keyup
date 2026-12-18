@@ -58,7 +58,7 @@ const KIND_HINT: Record<AlertKind, string> = {
   disk_low:
     "Fires when free disk space drops under the warning threshold, and again under the critical one (Admin → Settings → Retention). Needs no pattern; once per crossing.",
   health:
-    "Fires once when a hot recorder goes silent, calls stop arriving, live transcription stalls or the database backup is overdue, and once more when it recovers (thresholds in Admin → Settings → Health). Pattern: optionally the checks to hear — recorder_silent, ingest_lag, stt_backlog, backup_stale; blank = all.",
+    "Fires once when a hot recorder goes silent, calls stop arriving, live transcription stalls, the database backup is overdue, or transcriptions, audio passes, webhooks or exports keep failing, and once more when it recovers (thresholds in Admin → Settings → Health). Pattern: optionally the checks to hear — recorder_silent, ingest_lag, stt_backlog, backup_stale, stt_failed, audio_failed, webhook_failed, export_failed; blank = all.",
   emergency:
     "Fires on a call whose radio sent the P25 emergency flag. Pattern (optional): talkgroup numbers and categories to watch, a leading minus to exclude — e.g. law, fire, -1507. Blank = every emergency.",
   page: "Fires seconds after the audio pass recognises a page from the tone plan (Admin → Tone plan), before any transcript. A page heard on two channels fires once. Use a cooldown of 0, or a second department paged inside it is not sent.",

@@ -45,8 +45,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from psycopg.errors import LockNotAvailable
 from sqlalchemy import case, cast, func, literal, select, text, update
 from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
 
 from app import activity, wake
@@ -69,7 +71,9 @@ from app.models import (
     Unit,
 )
 from app.runtime_settings import effective_settings
+from app.worker_presence import owner_name
 
+from .base import BackendError
 from .config_store import entries_for
 from .config_store import version as config_version
 from .hotswap import RouterHandle, RouterReloader
@@ -81,6 +85,7 @@ from .postprocess import (
 )
 from .prompt import DEFAULT_PLACES, build_hotwords, build_prompt, split_terms
 from .router import (
+    AllBackendsBusyError,
     BackendRouter,
     NoBackendAvailableError,
     NoBackendEnabledError,
@@ -102,6 +107,7 @@ __all__ = [
     "hallucination_reason",
     "request_timeout_s",
     "requeue_failed",
+    "requeue_owned",
     "requeue_stale",
     "run_stt_worker",
     "unpark_backend_outage",
@@ -147,6 +153,15 @@ AUTO_REQUEUE_PREFIX = "(auto-requeued after outage) "
 #: looping BOLO call, two hours until it was parked by hand).  The router now tells the
 #: two apart (``RequestFailedEverywhereError``); this is the backstop for when it cannot.
 OUTAGE_REQUEUE_CAP = 3
+
+#: How long a job parked by an outage waits before the unpark pass may requeue it, by how
+#: many automatic requeues it has had (``outage_requeues`` 0, 1, 2).  The pass runs every two
+#: minutes whenever a backend *answers its health probe* — and a server that returns HTTP
+#: 500 to transcriptions still lists its models.  Requeued at once, a job spent its
+#: :data:`OUTAGE_REQUEUE_CAP` requeues in about fifteen minutes of such a partial outage and
+#: parked for good; spaced 2, 10 and 30 minutes apart they cover about an hour (the
+#: 2026-12-04 outage lasted 34 minutes).
+UNPARK_DELAYS = (timedelta(minutes=2), timedelta(minutes=10), timedelta(minutes=30))
 
 #: ``parked_reason`` for a job that failed like an outage once more after using up
 #: :data:`OUTAGE_REQUEUE_CAP`.  Not :data:`PARKED_BACKEND_UNAVAILABLE`, so the unpark pass
@@ -356,7 +371,30 @@ def hallucination_reason(
 SessionFactory = Callable[[], Session]
 
 
-def _claim_sql(*, include_backlog: bool = True) -> Any:
+#: How long a transcription waits for its call's audio pass (§5.5) before it goes ahead
+#: without it.  The pass is what says whether anybody spoke (``audio_meta.content``) — a
+#: job that reaches Whisper first sends it a mic key-up and gets "Thank you." back — so
+#: while a call has an audio job open, younger than this, its transcription is not
+#: claimed.  Five minutes: a live pass takes 0.3 s at the median and finished within 10 s
+#: for every one of 54,000 live jobs in a week of production, so the wait is a few seconds
+#: in practice and five minutes only when the audio worker is stuck or not running — the
+#: most a dead audio worker should delay every transcript, and well inside the 30 minutes
+#: its stale reaper takes and the feeds' 15-minute cap (``feed_ready_max_wait_s``).
+AUDIO_FIRST_MAX_WAIT = timedelta(minutes=5)
+
+
+#: What :meth:`SttWorker._claim_next` answers for a job it finished itself — no speech, no
+#: audio, taken back meanwhile — as opposed to ``None``, an empty queue.
+_CONSUMED: Any = object()
+
+#: How long a claim waits for the lock on its call's row before it puts the job back and
+#: takes the next one, and how long that job is then left alone.  An ingest or a reconcile
+#: holds the row for milliseconds; whoever holds it for seconds costs one thread this much.
+CLAIM_LOCK_TIMEOUT_S = 2
+CLAIM_LOCKED_RETRY_S = 5
+
+
+def _claim_sql(*, include_backlog: bool = True, audio_first: bool = False) -> Any:
     """The claim statement.
 
     One statement, so the row is selected, locked and marked ``running`` atomically: two
@@ -377,14 +415,38 @@ def _claim_sql(*, include_backlog: bool = True) -> Any:
     forty seconds into a migrated recording at the moment a live call arrives, and
     ``priority ASC`` cannot preempt work already running.  Reserving threads is what bounds
     that wait (:attr:`SttWorker.backlog_limit`).
+
+    ``audio_first`` (the audio stage is on) skips a job whose call still has an audio job
+    open that is younger than :data:`AUDIO_FIRST_MAX_WAIT`: the pass has not yet said
+    whether there is anything to transcribe.  Each candidate is one index probe of
+    ``ix_audio_jobs_open_call`` (``OFFSET 0`` keeps the planner from flattening it).
     """
     band = "" if include_backlog else f"AND priority < {BACKLOG_BAND}"
+    audio_gate = ""
+    if audio_first:
+        wait_s = int(AUDIO_FIRST_MAX_WAIT.total_seconds())
+        # ``NOT EXISTS`` with ``OFFSET 0`` in the subquery.  Without the fence the planner
+        # flattened it into a nested-loop anti join that scanned every open audio job for
+        # every queued transcription — the call id a join *filter*, not an index condition —
+        # because the statistics never see ``queued`` rows: 9 s a claim at 10,000 x 10,000.
+        # ``OFFSET 0`` keeps it a correlated subplan, so each candidate job is one probe of
+        # ``ix_audio_jobs_open_call`` on its call id, however deep either queue is.  (A
+        # ``NOT IN`` hashed subplan was fast too, but holds every open audio id in memory and
+        # falls back to a per-row scan once that set outgrows work_mem — a 450k reprocess.)
+        audio_gate = f"""
+              AND NOT EXISTS (
+                  SELECT 1 FROM audio_jobs AS a
+                  WHERE a.call_id = transcription_jobs.call_id
+                    AND a.status IN ('queued', 'running')
+                    AND a.created_at > now() - interval '{wait_s} seconds'
+                  OFFSET 0
+              )"""
     return text(
         f"""
         WITH claimed AS (
             SELECT id
             FROM transcription_jobs
-            WHERE status = 'queued' AND scheduled_at <= now() {band}
+            WHERE status = 'queued' AND scheduled_at <= now() {band}{audio_gate}
             ORDER BY priority ASC, scheduled_at
             FOR UPDATE SKIP LOCKED
             LIMIT 1
@@ -419,7 +481,9 @@ class SttWorker:
         self.router = router
         self.session_factory = session_factory
         self.audio_root = Path(audio_root) if audio_root is not None else Path(self.settings.audio_root)
-        self.name = worker_name or f"{socket.gethostname()}:{threading.get_ident()}"
+        self.name = worker_name or owner_name()
+        #: set by :func:`run_stt_worker`, so a long run of skipped jobs stops with the rest
+        self.stop_event: threading.Event | None = None
         self._vocab_lock = threading.Lock()
         #: keyed by system id; ``None`` is the archive-wide prompt (docs/STT.md)
         self._prompts: dict[int | None, _PromptEntry] = {}
@@ -430,6 +494,9 @@ class SttWorker:
         )
         self._backlog_lock = threading.Lock()
         self._backlog_held: set[int] = set()
+        # Held across the claim statement and nothing else: the count of backlog slots it
+        # reads and the slot it takes must be one step.
+        self._claim_lock = threading.Lock()
         self._gauge_at = 0.0
         # The claims this process is working on, ``job id -> claimed_at``: what the
         # heartbeat refreshes, and nothing else.
@@ -519,26 +586,106 @@ class SttWorker:
     # ------------------------------------------------------------------ claim
 
     def claim(self) -> Job | None:
-        """Take the next due job, or ``None`` when the queue is empty."""
+        """Take the next due job, or ``None`` when the queue is empty.
+
+        Safe to call from several threads at once.  A job that turns out to need no backend
+        is finished here and the next one taken: ``None`` sends the thread to wait for the
+        bell, and a backlog drain, which never rings it, would spend a whole poll interval on
+        every recording with no speech in it.
+        """
+        while True:
+            job = self._claim_next()
+            if job is not _CONSUMED:
+                return job
+            if self.stop_event is not None and self.stop_event.is_set():
+                return None
+
+    def _claim_next(self) -> Any:
+        """One turn of :meth:`claim`: a job, ``None`` for an empty queue, or ``_CONSUMED``."""
         session = self.session_factory()
         try:
             self._log_gauge(session)
+            runtime = self.runtime()
+            row = self._take_row(session, bool(getattr(runtime, "audio_process_enabled", True)))
+            if row is None:
+                return None
+            job = _CONSUMED
+            try:
+                job = self._open(session, row, runtime)
+            except Exception as exc:
+                session.rollback()
+                # Left ``running``, the job would wait for the stale reaper.
+                if isinstance(exc, OperationalError) and isinstance(exc.orig, LockNotAvailable):
+                    self._put_back(session, row)
+                    log.info("stt: job %s put back — call %s is locked", row.id, row.call_id)
+                else:
+                    # A fault that may be there next time too: an attempt, with the back-off
+                    # and the cap of any other.  With the database gone this raises as well,
+                    # and the stale reaper has the row.
+                    log.exception("stt: could not open job %s (call %s)", row.id, row.call_id)
+                    self.fail(Job(id=row.id, call_id=row.call_id, path="", claimed_at=row.started_at), exc)
+            finally:
+                if job is _CONSUMED:
+                    self._release_backlog(row.id)
+            return job
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _take_row(self, session: Session, audio_first: bool) -> Any:
+        """Run the claim statement and commit it; takes the backlog slot with the job."""
+        with self._claim_lock:
             with self._backlog_lock:
                 include_backlog = len(self._backlog_held) < self.backlog_limit
             row = session.execute(
-                _claim_sql(include_backlog=include_backlog), {"worker": self.name}
+                _claim_sql(include_backlog=include_backlog, audio_first=audio_first),
+                {"worker": self.name},
             ).first()
             if row is None:
                 session.rollback()
                 return None
+            session.commit()
+            if row.priority >= BACKLOG_BAND:
+                # Given back in complete()/fail(), which the runner calls for every job it
+                # is handed, or by _claim_next() for one it is not.
+                with self._backlog_lock:
+                    self._backlog_held.add(row.id)
+            return row
+
+    @staticmethod
+    def _put_back(session: Session, row: Any) -> None:
+        """Requeue a job claimed a moment ago that nothing was done for.  Not an attempt."""
+        session.execute(
+            update(TranscriptionJob)
+            .where(
+                TranscriptionJob.id == row.id,
+                TranscriptionJob.status == "running",
+                TranscriptionJob.started_at == row.started_at,
+            )
+            .values(
+                status="queued",
+                locked_by=None,
+                locked_at=None,
+                started_at=None,
+                scheduled_at=func.now() + timedelta(seconds=CLAIM_LOCKED_RETRY_S),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        session.commit()
+
+    def _open(self, session: Session, row: Any, runtime: Settings) -> Any:
+        """Turn a claimed row into a :class:`Job`, or finish it here and say ``_CONSUMED``."""
+        try:
             # The claim statement takes the *job* row's lock — that is what claiming is —
-            # so the transaction that took it ends here, before this one goes anywhere
+            # so the transaction that took it ended there, before this one goes anywhere
             # near the call.  Everything below re-opens with the call row locked first,
             # which is the one lock order these two tables are ever taken in (§5.2,
             # :func:`app.db.lock_calls`).  A process that dies in the gap leaves a
             # ``running`` row with a stale ``locked_at``, which is exactly what
             # :func:`requeue_stale` already exists to pick up.
-            session.commit()
+            session.execute(text(f"SET LOCAL lock_timeout = '{CLAIM_LOCK_TIMEOUT_S}s'"))
             if not lock_calls(session, row.call_id):  # pragma: no cover - FK cascade
                 session.execute(
                     update(TranscriptionJob)
@@ -546,7 +693,7 @@ class SttWorker:
                     .values(status="failed", last_error="call row is gone", finished_at=datetime.now(UTC))
                 )
                 session.commit()
-                return None
+                return _CONSUMED
             # Re-read the job under the call's lock.  The audio pass cancels the
             # transcription of a call it has just found no speech in, and it may have done
             # so in the gap above — in which case this job is finished and there is nothing
@@ -561,7 +708,7 @@ class SttWorker:
                     status_now or "deleted",
                 )
                 session.commit()
-                return None
+                return _CONSUMED
             call = session.execute(
                 select(
                     Call.id,
@@ -581,14 +728,15 @@ class SttWorker:
                     .values(status="failed", last_error="call row is gone", finished_at=datetime.now(UTC))
                 )
                 session.commit()
-                return None
+                return _CONSUMED
             # Nobody said anything.  The audio pass measures the seconds of speech in the
             # processed copy and writes ``audio_meta.content`` (§5.5), but it runs on its own
             # queue: transcription is enqueued at ingest, so this job may well have been
             # written before that measurement existed.  Hence the *re-check here*, when the
-            # job is claimed, rather than a filter at enqueue time — by now the pass has
-            # usually landed, and a mic key-up never reaches Whisper, which would spend a
-            # GPU second on it and hand back a hallucinated "Thank you."
+            # job is claimed, rather than a filter at enqueue time — and the claim itself
+            # waits for an open audio job (``AUDIO_FIRST_MAX_WAIT``), so by now the pass
+            # has landed and a mic key-up never reaches Whisper, which would spend a GPU
+            # second on it and hand back a hallucinated "Thank you."
             meta = call.audio_meta or {}
             if meta.get("content") in NO_SPEECH_CONTENTS:
                 log.info(
@@ -626,7 +774,7 @@ class SttWorker:
                     .execution_options(synchronize_session=False)
                 )
                 session.commit()
-                return None
+                return _CONSUMED
 
             # The audio has to be there before a backend is asked to transcribe it: a
             # purged or archived-away recording would otherwise be a request that fails
@@ -634,7 +782,7 @@ class SttWorker:
             try:
                 # ``audio_root`` may be overridden per worker (the tests do); the rest of
                 # the containment rule — the archive root — comes from the live settings.
-                where = self.runtime().model_copy(update={"audio_root": self.audio_root})
+                where = runtime.model_copy(update={"audio_root": self.audio_root})
                 # The processed copy when there is one (§5.5): it is the same speech with
                 # the dead air gone, the tones down and the level even, which is exactly
                 # what a feature extractor wants.  Falls back to the original whenever the
@@ -660,7 +808,7 @@ class SttWorker:
                     .execution_options(synchronize_session=False)
                 )
                 session.commit()
-                return None
+                return _CONSUMED
             session.execute(
                 update(Call)
                 .where(Call.id == call.id)
@@ -668,12 +816,6 @@ class SttWorker:
                 .execution_options(synchronize_session=False)
             )
             session.commit()
-            if row.priority >= BACKLOG_BAND:
-                # Taken only here, on the path that actually hands a job to a thread: the
-                # early returns above finish the row themselves and hold no slot.  Given
-                # back in complete()/fail(), which the runner calls for every job it takes.
-                with self._backlog_lock:
-                    self._backlog_held.add(row.id)
             with self._active_lock:
                 self._active[row.id] = row.started_at
             return Job(
@@ -692,8 +834,6 @@ class SttWorker:
         except Exception:
             session.rollback()
             raise
-        finally:
-            session.close()
 
     # ------------------------------------------------------------------ options
 
@@ -1044,24 +1184,45 @@ class SttWorker:
                 from app.services.pages import mark_test_from_transcript  # noqa: PLC0415
 
                 mark_test_from_transcript(session, job.call_id, cleaned, settings)
-            notify(
-                session,
-                "call.transcribed",
-                {
-                    "id": job.call_id,
-                    "job_id": job.id,
-                    "transcript_id": transcript.id,
-                    "status": status,
-                    "quality": str(quality.quality),
-                    "backend": result.backend_name,
-                    "processing_ms": result.processing_ms,
-                },
-            )
+            # History a repair brought back is transcribed without being announced.
+            quiet = quiet_completion(session, job.call_id, job.priority)
+            # So is a call that became another's copy while this job ran: reconciliation
+            # cancels queued jobs only.  Its id is hidden everywhere, and the primary is
+            # announced when its own transcription lands.  Read under the call's lock, which
+            # every ruling takes too.
+            primary_id = session.scalar(select(Call.duplicate_of).where(Call.id == job.call_id))
+            if primary_id is not None:
+                quiet = True
+                log.info(
+                    "stt: call %s became a copy of call %s; transcribed without events",
+                    job.call_id,
+                    primary_id,
+                )
+            elif quiet:
+                log.info(
+                    "stt: call %s is history a repair restored; transcribed without events",
+                    job.call_id,
+                )
+            else:
+                notify(
+                    session,
+                    "call.transcribed",
+                    {
+                        "id": job.call_id,
+                        "job_id": job.id,
+                        "transcript_id": transcript.id,
+                        "status": status,
+                        "quality": str(quality.quality),
+                        "backend": result.backend_name,
+                        "processing_ms": result.processing_ms,
+                    },
+                )
             # Beside the bus event and in the same transaction as the transcript, so a
             # consumer is told about text that actually committed (app/webhooks.py).
             from app import webhooks  # noqa: PLC0415 - avoids an import cycle at module load
 
-            webhooks.enqueue_call_event(session, "call.transcribed", job.call_id)
+            if not quiet:
+                webhooks.enqueue_call_event(session, "call.transcribed", job.call_id)
             activity.record(
                 session,
                 source="transcribe",
@@ -1144,11 +1305,12 @@ class SttWorker:
             row.last_error = f"{type(exc).__name__}: {exc}"[:2000]
             row.locked_by = None
             row.locked_at = None
-            if isinstance(exc, NoBackendEnabledError):
+            if isinstance(exc, NoBackendEnabledError | AllBackendsBusyError):
                 # Nothing failed — there was nowhere to send the work, because every backend
                 # is disabled or disqualified.  Counting an attempt here would park the whole
                 # queue as ``failed`` within three polls of an operator switching the last
                 # backend off, so the job waits instead and is retried when one comes back.
+                # The same goes for a job that never got a slot on a busy backend.
                 row.status = "queued"
                 row.scheduled_at = datetime.now(UTC) + timedelta(seconds=NO_BACKEND_RETRY_S)
                 row.started_at = None
@@ -1158,8 +1320,10 @@ class SttWorker:
                     .values(transcript_status=call_status("queued"))
                     .execution_options(synchronize_session=False)
                 )
+                busy = isinstance(exc, AllBackendsBusyError)
                 log.warning(
-                    "stt: no backend is enabled; job %s (call %s) waits %ds",
+                    "stt: %s; job %s (call %s) waits %ds",
+                    "every backend is busy" if busy else "no backend is enabled",
                     job.id,
                     job.call_id,
                     NO_BACKEND_RETRY_S,
@@ -1171,7 +1335,8 @@ class SttWorker:
                 row.status = "failed"
                 row.finished_at = datetime.now(UTC)
                 # Why it is parked, not just that it is (§5.2).  ``NoBackendAvailableError``
-                # is the router saying *every* backend failed — an outage, which says
+                # (or any outage-class backend error, :func:`_outage_class`) is the router
+                # saying *every* backend failed — an outage, which says
                 # nothing about this recording — so the row is parked (the operator must
                 # still be able to see the failure) but marked as recoverable, and
                 # :func:`unpark_backend_outage` requeues it once a backend is healthy again.
@@ -1180,7 +1345,7 @@ class SttWorker:
                 # ``RequestFailedEverywhereError``, the router saying every backend reached
                 # its server and failed on *this recording* while serving everybody else.
                 # It is deliberately not a ``NoBackendAvailableError``.
-                if isinstance(exc, NoBackendAvailableError):
+                if _outage_class(exc):
                     if row.outage_requeues >= OUTAGE_REQUEUE_CAP:
                         # The backstop: this "outage" has already been requeued as many times
                         # as a real one ever needs.  Parked where the unpark pass will not
@@ -1265,6 +1430,54 @@ def call_status(status: str) -> Any:
     )
 
 
+#: How old a call a repair restored has to be before its transcription finishes quietly.
+QUIET_AFTER = timedelta(hours=24)
+
+
+def quiet_completion(session: Session, call_id: int, priority: int) -> bool:
+    """Should this transcription finish without ``call.transcribed`` (bus and webhook)?
+
+    Only for history a repair brought back: a backlog-band job (the band every duplicate
+    repair queues in) on a call a repair freed — stamped ``raw_meta.restored_by_repair``
+    (:data:`app.ingest.reconcile.REPAIR_MARKER`, which survives the call winning a later
+    match), or a ``reconcile_reason`` rule that starts with ``repair:`` (the older repairs) —
+    that started more than :data:`QUIET_AFTER` ago.  Its transcript is stored and shown as any
+    other; it is the *announcement* that would be wrong — a webhook consumer and the keyword
+    alert rules would be told about weeks-old traffic as if it had just been said.  A forced
+    re-transcribe (priority 1) of the same call announces as usual.
+    """
+    if priority < BACKLOG_BAND:
+        return False
+    from app.ingest.reconcile import REPAIR_MARKER  # noqa: PLC0415 - avoids an import cycle
+
+    row = session.execute(
+        select(
+            Call.started_at,
+            Call.reconcile_reason["rule"].astext.label("rule"),
+            Call.raw_meta.has_key(REPAIR_MARKER).label("restored"),
+        ).where(Call.id == call_id)
+    ).first()
+    if row is None or not (row.restored or str(row.rule or "").startswith("repair:")):
+        return False
+    return row.started_at < datetime.now(UTC) - QUIET_AFTER
+
+
+def _outage_class(exc: Exception) -> bool:
+    """Does this failure say the servers were in trouble, rather than the recording?
+
+    The router's own verdict (:class:`NoBackendAvailableError`), or a backend error that is
+    outage-class on its face (:attr:`app.stt.base.BackendError.outage`: HTTP 5xx, a
+    connection refused or dropped, a give-up after retries) however it reached here.
+    ``RequestFailedEverywhereError`` is neither: it is the router saying enough healthy
+    backends failed on *this recording*.
+    """
+    if isinstance(exc, RequestFailedEverywhereError):
+        return False
+    if isinstance(exc, NoBackendAvailableError):
+        return True
+    return isinstance(exc, BackendError) and exc.outage
+
+
 def _failed_on_the_recording(attempts: int, last_error: str | None) -> bool:
     """Did the previous attempt fail on every backend because of the recording itself?
 
@@ -1291,58 +1504,94 @@ def requeue_stale(session: Session, older_than_minutes: int | None = None) -> in
     (:meth:`SttWorker.heartbeat`), so a row stale by ``stt_stale_minutes`` belongs to a
     process that has stopped beating — or to a claim past :data:`HEARTBEAT_MAX_AGE_S`.  If
     the old thread does finish after all, its result is discarded: the row is no longer its
-    claim.
+    claim.  Being reaped counts as an attempt (:func:`_requeue_running`).
     """
     minutes = older_than_minutes if older_than_minutes is not None else get_settings().stt_stale_minutes
     cutoff = datetime.now(UTC) - timedelta(minutes=minutes)
+    return _requeue_running(
+        session,
+        TranscriptionJob.locked_at.is_not(None),
+        TranscriptionJob.locked_at < cutoff,
+        error="requeued: worker lock went stale",
+    )
+
+
+def requeue_owned(session: Session, owners: Sequence[str], *, error: str, count_attempt: bool) -> int:
+    """Requeue the ``running`` jobs these workers hold (``locked_by``).  Returns how many moved.
+
+    For a process known to be gone (:func:`app.worker_presence.dead_owners`), which counts an
+    attempt, and for this one as it shuts down, which does not: stopping a worker says nothing
+    about the recording it was on.
+    """
+    if not owners:
+        return 0
+    return _requeue_running(
+        session, TranscriptionJob.locked_by.in_(list(owners)), error=error, count_attempt=count_attempt
+    )
+
+
+def _requeue_running(session: Session, *conditions: Any, error: str, count_attempt: bool = True) -> int:
+    """Take ``running`` jobs from a worker that is not going to finish them; commits.
+
+    Counts as an attempt by default and parks the job at ``max_attempts`` as :meth:`SttWorker.fail`
+    does: a recording that takes the process down with it must not be handed to the next one
+    for ever.
+    """
     # The calls first, then their jobs (§5.2): the ids are read without locking, the call
     # rows are locked, and only then is ``transcription_jobs`` written.  A job that stops
-    # being stale in between is simply not updated by the statement below.
-    stale = list(
-        session.execute(
-            select(TranscriptionJob.id, TranscriptionJob.call_id).where(
-                TranscriptionJob.status == "running",
-                TranscriptionJob.locked_at.is_not(None),
-                TranscriptionJob.locked_at < cutoff,
-            )
-        )
-    )
-    if not stale:
+    # matching in between is simply not updated by the statements below.
+    held = [TranscriptionJob.status == "running", *conditions]
+    found = list(session.execute(select(TranscriptionJob.id, TranscriptionJob.call_id).where(*held)))
+    if not found:
         session.commit()
         return 0
-    lock_calls(session, [r.call_id for r in stale])
-    rows = (
-        session.execute(
-            update(TranscriptionJob)
-            .where(
-                TranscriptionJob.id.in_([r.id for r in stale]),
-                TranscriptionJob.status == "running",
-                TranscriptionJob.locked_at.is_not(None),
-                TranscriptionJob.locked_at < cutoff,
+    lock_calls(session, [r.call_id for r in found])
+    held.append(TranscriptionJob.id.in_([r.id for r in found]))
+    attempts = TranscriptionJob.attempts + (1 if count_attempt else 0)
+    now = datetime.now(UTC)
+
+    def move(status: str, *only: Any, **values: Any) -> list[int]:
+        call_ids = list(
+            session.scalars(
+                update(TranscriptionJob)
+                .where(*held, *only)
+                .values(status=status, last_error=error, locked_by=None, locked_at=None, **values)
+                .returning(TranscriptionJob.call_id)
+                .execution_options(synchronize_session=False)
             )
-            .values(
-                status="queued",
-                locked_by=None,
-                locked_at=None,
-                started_at=None,
-                scheduled_at=datetime.now(UTC),
-                last_error="requeued: worker lock went stale",
+        )
+        if call_ids:
+            session.execute(
+                update(Call)
+                .where(Call.id.in_(call_ids))
+                .values(transcript_status=call_status(status))
+                .execution_options(synchronize_session=False)
             )
-            .returning(TranscriptionJob.call_id)
+        return call_ids
+
+    parked: list[int] = []
+    if count_attempt:
+        parked = move("failed", attempts >= TranscriptionJob.max_attempts, attempts=attempts, finished_at=now)
+    queued = move("queued", attempts=attempts, started_at=None, scheduled_at=now)
+    for call_id in parked:
+        activity.record(
+            session,
+            source="transcribe",
+            level="error",
+            kind="transcribe.failed",
+            message=f"transcription failed for call {call_id}: {error}",
+            call_id=call_id,
+            meta={"error": error},
         )
-        .scalars()
-        .all()
-    )
-    if rows:
-        session.execute(
-            update(Call)
-            .where(Call.id.in_(list(rows)))
-            .values(transcript_status=call_status("queued"))
-            .execution_options(synchronize_session=False)
-        )
-        log.warning("stt: requeued %d stale job(s) older than %d min", len(rows), minutes)
     session.commit()
-    return len(rows)
+    if parked or queued:
+        log.warning(
+            "stt: %s — %d job(s) back on the queue, %d parked at the attempt cap",
+            error,
+            len(queued),
+            len(parked),
+        )
+    return len(parked) + len(queued)
 
 
 def requeue_failed(
@@ -1376,8 +1625,9 @@ def requeue_failed(
         have read it — while the automatic one keeps it and says who moved the row, so an
         operator looking at a call an hour later can still see what the outage looked like.
     ``automatic``
-        the unpark pass: count the requeue in ``outage_requeues`` and skip a row that has
-        already had :data:`OUTAGE_REQUEUE_CAP` of them.  A person's requeue is a fresh
+        the unpark pass: count the requeue in ``outage_requeues``, skip a row that has
+        already had :data:`OUTAGE_REQUEUE_CAP` of them, and wait :data:`UNPARK_DELAYS`
+        after the row parked before moving it.  A person's requeue is a fresh
         decision and resets the count to zero.
 
     **One row per call, and never beside an open job.**  ``ix_transcription_jobs_open_call``
@@ -1411,7 +1661,20 @@ def requeue_failed(
     if parked_reason is not None:
         newest = newest.where(TranscriptionJob.parked_reason == parked_reason)
     if automatic:
-        newest = newest.where(TranscriptionJob.outage_requeues < OUTAGE_REQUEUE_CAP)
+        newest = newest.where(
+            TranscriptionJob.outage_requeues < OUTAGE_REQUEUE_CAP,
+            # Spaced out (UNPARK_DELAYS): the probe that lets this pass run cannot tell a
+            # server that answers nothing but 500s from a healthy one.
+            TranscriptionJob.finished_at
+            <= func.now()
+            - case(
+                *(
+                    (TranscriptionJob.outage_requeues == index, delay)
+                    for index, delay in enumerate(UNPARK_DELAYS[:-1])
+                ),
+                else_=UNPARK_DELAYS[-1],
+            ),
+        )
     picked = newest.subquery()
     stmt = select(picked.c.id, picked.c.call_id).order_by(picked.c.id)
     if limit is not None:
@@ -1457,6 +1720,43 @@ def requeue_failed(
             .execution_options(synchronize_session=False)
         )
     return len(call_ids)
+
+
+#: Rows per transaction when an operator requeues every failed job at once.
+REQUEUE_ALL_BATCH = 1_000
+
+
+def requeue_all_failed(session: Session, *, batch: int | None = None) -> int:
+    """Requeue every failed job, :data:`REQUEUE_ALL_BATCH` rows per committed transaction.
+
+    What ``POST /api/admin/jobs/requeue`` does with no ``job_ids``: the same
+    :func:`requeue_failed`, oldest first, so tens of thousands of parked jobs are not
+    rewritten — and their call rows locked — in one transaction.  The set is fixed when the
+    call starts (failed ids up to the highest one then) and walked with an id cursor, so a
+    job the worker fails again while this runs is not read a second time and the loop is
+    bounded.  A row whose call already has an open job is skipped by ``requeue_failed``.
+    Returns the total moved.
+    """
+    size = max(1, int(batch if batch is not None else REQUEUE_ALL_BATCH))
+    failed = TranscriptionJob.status == "failed"
+    highest = session.scalar(select(func.max(TranscriptionJob.id)).where(failed))
+    total = 0
+    cursor = 0
+    while highest is not None and cursor < highest:
+        ids = list(
+            session.scalars(
+                select(TranscriptionJob.id)
+                .where(failed, TranscriptionJob.id > cursor, TranscriptionJob.id <= highest)
+                .order_by(TranscriptionJob.id)
+                .limit(size)
+            )
+        )
+        if not ids:
+            break
+        cursor = ids[-1]
+        total += requeue_failed(session, job_ids=ids)
+        session.commit()
+    return total
 
 
 def a_backend_is_healthy(session: Session) -> bool:
@@ -1621,6 +1921,7 @@ def run_stt_worker(
     worker = SttWorker(
         router=handle, settings=settings, session_factory=session_factory, worker_count=count
     )
+    worker.stop_event = stop_event
     log.info(
         "stt worker: %d thread(s) over backends %s, %d of them may take backlog jobs",
         count,
@@ -1661,6 +1962,7 @@ def run_stt_worker(
             poll_s=poll_s,
             stop_event=stop_event,
             wake=bell,
+            serialize_claims=False,
         )
     finally:
         publisher.stop()

@@ -249,7 +249,8 @@ describe("every page mounts against the mock API", () => {
     expect(await screen.findByRole("heading", { name: "Statistics" })).toBeInTheDocument();
     expect(await screen.findByText("Calls today")).toBeInTheDocument();
     expect(screen.getByText("Transcript coverage")).toBeInTheDocument();
-    expect(screen.getByText("Ingest lag")).toBeInTheDocument();
+    // Ingest lag is an operator's tile now (review 2026-12-09 #5); see uiReview3.
+    expect(screen.getByText("Radios active")).toBeInTheDocument();
   });
 
   it("renders Alerts with the seeded rules", async () => {
@@ -294,10 +295,13 @@ describe("every page mounts against the mock API", () => {
 });
 
 describe("the Help page", () => {
+  // Signed in: a guest is not shown the operator topics (review 2026-12-09 #22).
   it("renders the whole registry, grouped by area", async () => {
+    await apiPost("/auth/login", { username: "alex", password: "hunter2" });
     renderWithProviders(<Help />, "/help");
     expect(await screen.findByRole("heading", { name: "Help" })).toBeInTheDocument();
-    for (const area of ["Calls", "Player", "Live", "Admin"]) {
+    expect(await screen.findByRole("heading", { name: "Admin" })).toBeInTheDocument();
+    for (const area of ["Calls", "Player", "Live"]) {
       expect(screen.getByRole("heading", { name: area })).toBeInTheDocument();
     }
     // One <dt>/<dd> pair per registry entry.
@@ -306,7 +310,9 @@ describe("the Help page", () => {
 
   it("explains the three talkgroup fields from the API's own vocabulary", async () => {
     // The registry answers "what does this control do"; this section answers
-    // "what do I put in it", which is the question people arrive here with.
+    // "what do I put in it", which is the question people arrive here with. An operator's
+    // question: a guest does not fill in talkgroups.
+    await apiPost("/auth/login", { username: "alex", password: "hunter2" });
     renderWithProviders(<Help />, "/help");
 
     expect(await screen.findByRole("heading", { name: "Talkgroup fields" })).toBeInTheDocument();

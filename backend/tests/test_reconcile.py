@@ -1473,3 +1473,198 @@ class TestStaleRowsAfterTheLock:
         session.rollback()
         assert _lock_pair(session, a, b) is True
         session.rollback()
+
+
+# --------------------------------------------------------------------------------------
+# one recorder never hears one transmission twice
+# --------------------------------------------------------------------------------------
+
+
+def _heard(  # noqa: PLR0913
+    start_offset: float,
+    duration: float,
+    *,
+    instance: str | None = "rec-01",
+    site: int | None = 7,
+    sha: str | None = None,
+    encrypted: bool | None = None,
+    freq: int | None = 852137500,
+    radio: int | None = None,
+) -> Interval:
+    started = BASE + timedelta(seconds=start_offset)
+    return Interval(
+        started_at=started,
+        ended_at=started + timedelta(seconds=duration),
+        duration_s=duration,
+        talkgroup_ids=(1701,),
+        frequency_hz=freq,
+        source_radio=radio,
+        source_instance=instance,
+        site_id=site,
+        sha256=sha,
+        encrypted=encrypted,
+    )
+
+
+class TestOneRecorderOneTransmission:
+    """Production, 30 days: all 283 duplicate pairs had the same ``source_instance`` on both
+    sides — one receiver can only have heard each transmission once, so none of them was a
+    second receiver's copy.  79 did not even overlap in time; 65 hid an encrypted call
+    behind a 0.144 s clear blip."""
+
+    def test_two_recordings_from_one_recorder_and_site_are_two_transmissions(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        result = matches(_heard(0, 8.0, sha="aa"), _heard(1.0, 7.0, sha="bb"), cfg)
+        assert not result.matched
+        assert result.rule == "same recorder"
+        assert result.key == "talkgroup:1701"  # the channel still agrees; the exact rung reads it
+
+    def test_identical_bytes_from_one_recorder_are_a_retransmit(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        assert matches(_heard(0, 8.0, sha="aa"), _heard(0, 8.0, sha="aa"), cfg).matched
+
+    def test_an_unknown_hash_is_not_identical(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        assert not matches(_heard(0, 8.0), _heard(0, 8.0), cfg).matched
+
+    def test_two_recorders_still_match(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        assert matches(_heard(0, 8.0, sha="aa"), _heard(1.0, 7.0, instance="rec-02", sha="bb"), cfg).matched
+
+    def test_one_recorder_on_two_sites_still_matches(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        assert matches(_heard(0, 8.0, sha="aa"), _heard(1.0, 7.0, site=8, sha="bb"), cfg).matched
+
+    @pytest.mark.parametrize(("left", "right"), [(None, None), ("rec-01", None), (None, "rec-01")])
+    def test_an_unknown_recorder_is_not_evidence(self, settings, left, right) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        assert matches(_heard(0, 8.0, instance=left, sha="aa"), _heard(1.0, 7.0, instance=right, sha="bb"), cfg).matched
+
+    def test_an_unknown_site_is_not_evidence(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        assert matches(_heard(0, 8.0, sha="aa"), _heard(1.0, 7.0, site=None, sha="bb"), cfg).matched
+
+
+class TestEncryptionDisagrees:
+    def test_an_encrypted_call_is_not_a_clear_call(self, settings) -> None:  # noqa: ANN001
+        """The 2.3 s encrypted call hidden behind a 15.4 s clear one."""
+        cfg = ReconcileConfig.of(settings)
+        result = matches(
+            _heard(0, 15.4, instance="rec-01", encrypted=False),
+            _heard(3.0, 2.3, instance="rec-02", encrypted=True),
+            cfg,
+        )
+        assert not result.matched
+        assert result.rule == "encryption differs"
+
+    def test_an_unknown_flag_is_not_a_disagreement(self, settings) -> None:  # noqa: ANN001
+        """sdrtrunk's copy says nothing about encryption; trunkd's metadata-only copy does."""
+        cfg = ReconcileConfig.of(settings)
+        assert matches(
+            _heard(0, 8.0, instance=None, encrypted=None),
+            _heard(0.5, 7.5, instance="rec-02", encrypted=True),
+            cfg,
+        ).matched
+
+
+class TestFrequencyOnTheLooseRungs:
+    def test_the_short_call_rung_refuses_two_frequencies(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        left = _heard(0, 0.648, instance="rec-01", radio=5)
+        right = _heard(1.0, 0.648, instance="rec-02", radio=5, freq=851012500)
+        assert matches(left, _heard(1.0, 0.648, instance="rec-02", radio=5), cfg).rule == "short-call"
+        result = matches(left, right, cfg)
+        assert not result.matched
+
+    def test_the_fragment_rung_refuses_two_frequencies(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        outer = _heard(0, 8.0, instance=None)
+        # the tail of the call: too little overlap for rung 1, but on the air inside it
+        assert matches(outer, _heard(7.5, 1.2, instance="rec-02"), cfg).rule == "fragment inside"
+        assert not matches(outer, _heard(7.5, 1.2, instance="rec-02", freq=851012500), cfg).matched
+
+    def test_two_sites_carry_one_call_on_two_frequencies(self, settings) -> None:  # noqa: ANN001
+        """Multi-site and simulcast P25: each site puts the same transmission on its own
+        voice channel, so two receivers at two sites legitimately disagree on frequency."""
+        cfg = ReconcileConfig.of(settings)
+        outer = _heard(0, 8.0, instance="rec-01", site=7)
+        fragment = _heard(7.5, 1.2, instance="rec-02", site=8, freq=851012500)
+        assert matches(outer, fragment, cfg).rule == "fragment inside"
+        left = _heard(0, 0.648, instance="rec-01", site=7, radio=5)
+        right = _heard(1.0, 0.648, instance="rec-02", site=8, radio=5, freq=851012500)
+        assert matches(left, right, cfg).rule == "short-call"
+
+    def test_an_unknown_site_lets_the_frequency_through(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        outer = _heard(0, 8.0, instance=None, site=None)
+        assert matches(outer, _heard(7.5, 1.2, instance="rec-02", freq=851012500), cfg).matched
+
+    def test_an_unknown_frequency_is_not_a_disagreement(self, settings) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        assert matches(
+            _heard(0, 8.0, instance=None, freq=None), _heard(7.5, 1.2, instance="rec-02"), cfg
+        ).matched
+
+    def test_the_overlap_rung_does_not_read_the_frequency(self, settings) -> None:  # noqa: ANN001
+        """Two receivers can log one call on two channels of a simulcast site."""
+        cfg = ReconcileConfig.of(settings)
+        assert matches(
+            _heard(0, 8.0, instance=None), _heard(0.5, 7.5, instance="rec-02", freq=851012500), cfg
+        ).matched
+
+
+def test_the_stored_rows_carry_what_matching_reads(session, settings) -> None:  # noqa: ANN001
+    from app.ingest.service import upsert_site
+
+    first = _call(session, source_instance="rec-01", sha256="aa", encrypted=False, path="synthetic/a.mp3")
+    second = _call(
+        session,
+        started_at=BASE + timedelta(seconds=1),
+        duration=7.0,
+        source_instance="rec-01",
+        sha256="bb",
+        path="synthetic/b.mp3",
+    )
+    site = upsert_site(session, first.system_id, "Site A")
+    first.site_id = second.site_id = site
+    session.flush()
+
+    interval = Interval.of(first)
+    assert (interval.source_instance, interval.site_id, interval.sha256, interval.encrypted) == (
+        "rec-01",
+        site,
+        "aa",
+        False,
+    )
+    other, result = find_match(session, second, ReconcileConfig.of(settings))
+    assert other is None
+
+
+def test_two_receivers_at_two_sites_on_two_frequencies_are_one_call(session, settings) -> None:  # noqa: ANN001
+    """The same transmission heard at two sites of a multi-site system: overlapping, on each
+    site's own voice channel.  It is one call, and the second copy is its duplicate."""
+    from app.ingest.service import upsert_site
+
+    first = _call(
+        session, source_instance="rec-01", sha256="aa", duration=8.0, path="synthetic/site-a.mp3"
+    )
+    second = _call(
+        session,
+        started_at=BASE + timedelta(seconds=7.5),
+        duration=1.2,
+        source_instance="rec-02",
+        sha256="bb",
+        frequency_hz=851012500,
+        path="synthetic/site-b.mp3",
+    )
+    first.site_id = upsert_site(session, first.system_id, "Site A")
+    second.site_id = upsert_site(session, first.system_id, "Site B")
+    session.flush()
+
+    other, result = find_match(session, second, ReconcileConfig.of(settings))
+    assert other is not None and other.id == first.id
+    assert result.rule == "fragment inside"
+    outcome = _reconcile(session, second, first, settings, match=result)
+    session.flush()
+    assert outcome.matched
+    assert second.duplicate_of == first.id

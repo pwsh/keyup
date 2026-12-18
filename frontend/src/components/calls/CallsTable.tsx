@@ -3,13 +3,14 @@ import {
   ArrowDown,
   ArrowUp,
   Bell,
+  ChevronRight,
   ClipboardCopy,
-  ExternalLink,
   Lock,
   Play,
   Siren,
   Star,
   VolumeX,
+  X,
 } from "lucide-react";
 import { type CSSProperties, memo, type ReactNode, type RefObject, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router";
@@ -23,17 +24,21 @@ import { channelEdgeColor } from "../../lib/color";
 import {
   callTalkgroupLabel,
   formatCallTime,
+  formatCardTime,
   formatDuration,
   formatFrequency,
   unitCallLabel,
 } from "../../lib/format";
 import { highlightTerms } from "../../lib/highlight";
+import { useSiteDay } from "../../lib/siteTime";
 import { noTranscriptReason } from "../../lib/transcriptReason";
 import { useTheme } from "../../state/theme";
 import { CategoryIcon } from "../ui/CategoryIcon";
 import { QualityIcon } from "../ui/QualityIcon";
 import { Tip } from "../ui/Tooltip";
 import { PagedChip } from "./PagedChip";
+import { PlayGlyph } from "./PlayGlyph";
+import { filteredTalkgroupOf } from "./SelectedTalkgroups";
 
 export const ROW_HEIGHT = 40;
 
@@ -400,6 +405,8 @@ export function CallsTable({
   playingId = null,
   supersededIds,
   containerRef,
+  talkgroupFilter,
+  onRemoveTalkgroup,
   className,
 }: {
   calls: Call[];
@@ -439,6 +446,10 @@ export function CallsTable({
    * are inserted above it. Without this the table keeps it to itself.
    */
   containerRef?: RefObject<HTMLDivElement | null>;
+  /** The talkgroups the view is narrowed to: a row on one of them can drop it. */
+  talkgroupFilter?: readonly number[];
+  /** Drop a talkgroup from the filter; the row action shows only when this is set. */
+  onRemoveTalkgroup?: (tgid: number) => void;
   className?: string;
 }) {
   const ownRef = useRef<HTMLDivElement | null>(null);
@@ -468,6 +479,8 @@ export function CallsTable({
   const descending = sort.startsWith("-");
 
   const selectable = checked !== undefined && onCheck !== undefined;
+  // A fourth row action, so header and rows widen the actions cell together.
+  const removable = onRemoveTalkgroup !== undefined && (talkgroupFilter?.length ?? 0) > 0;
   const checkedHere = selectable ? calls.filter((call) => checked?.has(call.id)).length : 0;
   const allChecked = selectable && calls.length > 0 && checkedHere === calls.length;
   const someChecked = checkedHere > 0;
@@ -572,7 +585,7 @@ export function CallsTable({
             </Tip>
           </div>
         ) : null}
-        <div className={cn(ACTIONS_CLASS, "text-right")}>
+        <div className={cn(ACTIONS_CLASS, removable && ACTIONS_WIDE, "text-right")}>
           <span className="sr-only">Actions</span>
         </div>
       </div>
@@ -610,6 +623,8 @@ export function CallsTable({
                   transcriptRow={transcriptRow}
                   checked={selectable ? (checked?.has(call.id) ?? false) : undefined}
                   onCheck={onCheck}
+                  talkgroupFilter={removable ? talkgroupFilter : undefined}
+                  onRemoveTalkgroup={removable ? onRemoveTalkgroup : undefined}
                 />
               </li>
             );
@@ -625,6 +640,8 @@ export function CallsTable({
  * header and the rows so the two line up.
  */
 const ACTIONS_CLASS = "flex w-20 shrink-0 items-center justify-end gap-0.5";
+/** The actions cell with room for a fourth button ("Remove this talkgroup"). */
+const ACTIONS_WIDE = "w-[6.75rem]";
 const ACTION_BUTTON = "inline-flex size-6 items-center justify-center rounded hover:bg-surface";
 
 /**
@@ -649,6 +666,8 @@ export const CallRow = memo(function CallRow({
   transcriptRow,
   checked,
   onCheck,
+  talkgroupFilter,
+  onRemoveTalkgroup,
 }: {
   call: Call;
   selected: boolean;
@@ -668,8 +687,12 @@ export const CallRow = memo(function CallRow({
   /** `undefined` when the table is not in selection mode at all. */
   checked?: boolean;
   onCheck?: (call: Call, checked: boolean) => void;
+  /** See `CallsTable`; both set, or the row has no remove action. */
+  talkgroupFilter?: readonly number[];
+  onRemoveTalkgroup?: (tgid: number) => void;
 }) {
   const emergency = call.emergency === true;
+  const removeTgid = onRemoveTalkgroup ? filteredTalkgroupOf(call, talkgroupFilter) : null;
   const edge = useEdgeStyle(call);
   return (
     <div
@@ -746,7 +769,19 @@ export const CallRow = memo(function CallRow({
             <QualityIcon quality={call.transcript_quality} reason={quietReason(call)} />
           </span>
         ) : null}
-        <span className={ACTIONS_CLASS}>
+        <span className={cn(ACTIONS_CLASS, talkgroupFilter !== undefined && ACTIONS_WIDE)}>
+          {removeTgid !== null ? (
+            <Tip label={HELP["calls.table.removeTalkgroup"]}>
+              <button
+                type="button"
+                aria-label={`Remove this talkgroup (${callTalkgroupLabel(call)}) from the filter`}
+                onClick={() => onRemoveTalkgroup?.(removeTgid)}
+                className={cn(ACTION_BUTTON, "text-ink-2 hover:text-ink")}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </Tip>
+          ) : null}
           <Tip label={HELP["calls.table.copy"]}>
             <button
               type="button"
@@ -800,14 +835,22 @@ export const CallRow = memo(function CallRow({
   );
 });
 
-/** The same rows as cards, for a phone where seven columns do not fit. */
+/**
+ * The same rows as cards: Calls on a phone, and Live at every width. One card everywhere a
+ * call is listed for listening, so "tap to play" looks and works the same on each page.
+ */
 export function CallCards({
   calls,
   selectedId,
   playingId = null,
   freshIds,
+  supersededIds,
   onSelect,
+  onTogglePlay,
   query,
+  talkgroupFilter,
+  onRemoveTalkgroup,
+  label = "Calls",
   className,
 }: {
   calls: Call[];
@@ -816,12 +859,24 @@ export function CallCards({
   playingId?: number | null;
   /** Calls that have just arrived on the live feed (see `CallsTable`). */
   freshIds?: ReadonlySet<number>;
+  /** Copies reconciliation demoted (see `CallsTable`). */
+  supersededIds?: ReadonlySet<number>;
   onSelect: (call: Call) => void;
+  /**
+   * Pause or resume the call already in the player. Without it, tapping that card again
+   * starts it over through `onSelect`.
+   */
+  onTogglePlay?: () => void;
   query?: string;
+  /** See `CallsTable`. */
+  talkgroupFilter?: readonly number[];
+  onRemoveTalkgroup?: (tgid: number) => void;
+  /** The list's accessible name. */
+  label?: string;
   className?: string;
 }) {
   return (
-    <ul aria-label="Calls" className={cn("divide-y divide-line", className)}>
+    <ul aria-label={label} className={cn("divide-y divide-line", className)}>
       {calls.map((call) => (
         <li key={call.id}>
           <CallCard
@@ -829,8 +884,12 @@ export function CallCards({
             selected={call.id === selectedId}
             playing={call.id === playingId}
             fresh={freshIds?.has(call.id) ?? false}
+            superseded={supersededIds?.has(call.id) ?? false}
             onSelect={onSelect}
+            onTogglePlay={onTogglePlay}
             query={query}
+            talkgroupFilter={talkgroupFilter}
+            onRemoveTalkgroup={onRemoveTalkgroup}
           />
         </li>
       ))}
@@ -838,29 +897,48 @@ export function CallCards({
   );
 }
 
-/** One card; `memo` for the same reason as `CallRow`. */
+/**
+ * One card; `memo` for the same reason as `CallRow`.
+ *
+ * The card body is one button that plays the call (or pauses the one already sounding),
+ * led by the play mark so a first-time reader can see that tapping plays. The chevron
+ * opens the call's own page; both are 44 px targets for a thumb.
+ */
 export const CallCard = memo(function CallCard({
   call,
   selected,
   playing = false,
   fresh = false,
+  superseded = false,
   onSelect,
+  onTogglePlay,
   query,
+  talkgroupFilter,
+  onRemoveTalkgroup,
 }: {
   call: Call;
   selected: boolean;
   playing?: boolean;
   fresh?: boolean;
+  superseded?: boolean;
   onSelect: (call: Call) => void;
+  onTogglePlay?: () => void;
   query?: string;
+  talkgroupFilter?: readonly number[];
+  onRemoveTalkgroup?: (tgid: number) => void;
 }) {
   const edge = useEdgeStyle(call);
+  const removeTgid = onRemoveTalkgroup ? filteredTalkgroupOf(call, talkgroupFilter) : null;
+  const channel = call.patch_label ?? callTalkgroupLabel(call);
+  // The time leaves out today's date (`formatCardTime`), so a memoised card needs midnight.
+  useSiteDay();
   return (
     <div
       className={cn(
-        "key-edge flex items-start gap-2 px-3 py-2.5",
+        "key-edge flex items-start gap-1 py-2 pl-1.5 pr-1",
         call.emergency === true && "bg-critical-soft",
         selected ? "bg-accent-soft" : "",
+        (call.duplicate_of !== null || superseded) && "opacity-60",
       )}
       style={edge.style}
       data-color={edge.color}
@@ -868,51 +946,83 @@ export const CallCard = memo(function CallCard({
       data-playing={playing ? "true" : undefined}
       data-fresh={fresh ? "true" : undefined}
       data-emergency={call.emergency === true ? "true" : undefined}
+      data-superseded={superseded ? "true" : undefined}
     >
-      <Tip label={HELP["calls.table.row"]}>
-        <button type="button" onClick={() => onSelect(call)} className="min-w-0 flex-1 text-left">
-          <div className="flex items-baseline gap-2">
-            {/* Plain marks with their words in sr-only text, not tooltip anchors: inside
-                the button only its content is read, so a tooltip's description on a
-                child was never announced, and a focusable child is a nested control. */}
-            {call.emergency === true ? (
-              <span className="shrink-0 text-critical-ink" title="Emergency">
-                <Siren size={13} aria-hidden="true" />
-                <span className="sr-only">Emergency call</span>
+      <Tip label={HELP[selected && onTogglePlay ? "calls.card.toggle" : "calls.card.play"]}>
+        <button
+          type="button"
+          onClick={() => (selected && onTogglePlay ? onTogglePlay() : onSelect(call))}
+          // Pressed while it sounds: the same state the on-air bars show.
+          aria-pressed={playing}
+          className="flex min-w-0 flex-1 items-start gap-1.5 text-left"
+        >
+          <PlayGlyph state={playing ? "playing" : selected ? "paused" : "idle"} className="-my-0.5" />
+          <span className="block min-w-0 flex-1 pr-1 pt-0.5">
+            <span className="flex items-baseline gap-2">
+              {/* Plain marks with their words in sr-only text, not tooltip anchors: inside
+                  the button only its content is read, so a tooltip's description on a
+                  child was never announced, and a focusable child is a nested control. */}
+              {call.emergency === true ? (
+                <span className="shrink-0 text-critical-ink" title="Emergency">
+                  <Siren size={13} aria-hidden="true" />
+                  <span className="sr-only">Emergency call</span>
+                </span>
+              ) : null}
+              <FlagIcons call={call} />
+              <CategoryIcon category={call.category} serviceTag={call.service_tag} interactive={false} />
+              <span className={CHANNEL_NAME}>{channel}</span>
+              <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-ink-2">
+                <BackfilledMark call={call} />
+                <time dateTime={call.started_at} title={formatCallTime(call.started_at)}>
+                  {formatCardTime(call.started_at)}
+                </time>
               </span>
-            ) : null}
-            <FlagIcons call={call} />
-            <CategoryIcon category={call.category} serviceTag={call.service_tag} interactive={false} />
-            <span className={CHANNEL_NAME}>{call.patch_label ?? callTalkgroupLabel(call)}</span>
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-ink-2">
-              <BackfilledMark call={call} />
-              {formatCallTime(call.started_at)}
             </span>
-          </div>
-          <div className="mt-0.5 flex items-center gap-2 text-xs text-ink-2">
-            <span className="tabular-nums">{call.radio_label ?? "unresolved"}</span>
-            <span className="tabular-nums">{formatDuration(call.duration_s)}</span>
-            <QualityIcon quality={call.transcript_quality} reason={quietReason(call)} />
-            <PagedChip pages={call.pages} />
-          </div>
-          <p className="mt-1 line-clamp-2 max-w-[75ch] text-sm leading-[1.45] text-ink">
-            {call.transcript_text ? (
-              highlightTerms(call.transcript_text, query)
-            ) : (
-              <NoTranscript call={call} />
-            )}
-          </p>
+            <span className="mt-0.5 flex items-center gap-2 text-xs text-ink-2">
+              {call.radio_label ? (
+                <span className="truncate tabular-nums">{call.radio_label}</span>
+              ) : (
+                <span className="text-muted">Unknown radio</span>
+              )}
+              <span className="shrink-0 tabular-nums">{formatDuration(call.duration_s)}</span>
+              <QualityIcon quality={call.transcript_quality} reason={quietReason(call)} />
+              <PagedChip pages={call.pages} />
+              {superseded ? (
+                <span className="shrink-0 rounded bg-surface-2 px-1 text-[11px] text-muted">superseded</span>
+              ) : null}
+            </span>
+            <span className="mt-1 line-clamp-2 max-w-[75ch] text-sm leading-[1.45] text-ink">
+              {call.transcript_text ? (
+                highlightTerms(call.transcript_text, query)
+              ) : (
+                <NoTranscript call={call} />
+              )}
+            </span>
+          </span>
         </button>
       </Tip>
       <Tip label={HELP["calls.table.open"]}>
         <Link
           to={`/calls/${call.id}`}
           aria-label={`Open the detail page for the call on ${callTalkgroupLabel(call)}`}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded text-ink-2 hover:bg-surface hover:text-ink"
+          // A 44 px target around a small chevron, pulled into the card's padding.
+          className="-my-1 inline-flex size-11 shrink-0 items-center justify-center rounded text-ink-2 hover:bg-surface hover:text-ink"
         >
-          <ExternalLink size={14} aria-hidden="true" />
+          <ChevronRight size={18} aria-hidden="true" />
         </Link>
       </Tip>
+      {removeTgid !== null ? (
+        <Tip label={HELP["calls.table.removeTalkgroup"]}>
+          <button
+            type="button"
+            aria-label={`Remove this talkgroup (${callTalkgroupLabel(call)}) from the filter`}
+            onClick={() => onRemoveTalkgroup?.(removeTgid)}
+            className="-my-1 inline-flex size-11 shrink-0 items-center justify-center rounded text-ink-2 hover:bg-surface hover:text-ink"
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </Tip>
+      ) : null}
     </div>
   );
 });

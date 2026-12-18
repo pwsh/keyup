@@ -4,8 +4,12 @@ import type { HelpId } from "../../help/help";
 import { cn } from "../../lib/cn";
 import { InfoDot } from "../help/InfoDot";
 
+/**
+ * 16 px text and 44 px tall below `md`: iOS Safari zooms the page into any field whose
+ * text is smaller than 16 px, and a phone's thumb needs the height.
+ */
 export const inputClass =
-  "h-9 w-full rounded-md border border-control-border bg-surface px-2.5 text-sm text-ink placeholder:text-muted";
+  "h-9 w-full rounded-md border border-control-border bg-surface px-2.5 text-sm text-ink placeholder:text-muted max-md:h-11 max-md:text-base";
 
 /**
  * A labeled control. The explanation is an `InfoDot` beside the label rather

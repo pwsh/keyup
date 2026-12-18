@@ -27,6 +27,7 @@ from app.api.uploads import body_size_guard
 from app.audio import prune_empty_dirs, upload_partition
 from app.config import Settings
 from app.db import get_session
+from app.ingest.parser import ParseError
 from app.ingest.service import UnknownSystem, walk_recordings
 from app.models import ApiToken, Call, IngestFile
 from app.refile_audio import refile_audio, target_for
@@ -228,7 +229,7 @@ def test_a_failed_parse_leaves_nothing_behind_at_all(  # noqa: ANN001
     """The body is refused *before* the rename, so no partition is created for it either."""
 
     def boom(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202, ARG001
-        raise ValueError("unreadable")
+        raise ParseError("unreadable")
 
     monkeypatch.setattr(upload_module, "build_upload_record", boom)
     assert post(client, tagged_mp3).status_code == 400

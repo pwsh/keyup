@@ -228,7 +228,7 @@ class TestWhatRings:
 @requires_db
 def test_a_notify_on_the_bus_rings_the_bell(session, settings, bells) -> None:  # noqa: ANN001
     """End to end over a real LISTEN connection: ``pg_notify`` in a committed transaction
-    wakes the transcription bell, and the listener still queues the alert evaluation."""
+    wakes the transcription bell and the alert evaluator."""
     from app.db import notify
     from app.worker import Worker
 
@@ -240,39 +240,31 @@ def test_a_notify_on_the_bus_rings_the_bell(session, settings, bells) -> None:  
         # The listener rings once as it (re)connects — whatever was announced while it was
         # away is lost, so the idle workers get one look.
         assert stt.wait(0, 10.0) is True
-        seen = stt.seq
+        seen, alerts_seen = stt.seq, worker.alert_bell.seq
+        assert alerts_seen >= 1  # …and the evaluator gets its look too
         notify(session, "call.new", {"id": 42, "duplicate": False, "ingest_priority": None})
         session.commit()
         assert stt.wait(seen, 10.0) is True
         assert audio.seq >= 2
-        assert worker.alerts.get(timeout=5.0) == ("call.new", 42)
+        assert worker.alert_bell.wait(alerts_seen, 5.0) is True
     finally:
         worker.stop.set()
         thread.join(timeout=10)
     assert not thread.is_alive()
 
 
-@requires_db
-def test_a_listener_without_alerts_only_rings(session, settings, bells) -> None:  # noqa: ANN001
+def test_a_listener_without_alerts_starts_no_evaluator(settings, monkeypatch) -> None:  # noqa: ANN001
     """``--stt-only`` starts the listener for the doorbell and must not evaluate alerts."""
-    from app.db import notify
     from app.worker import Worker
 
-    stt, _, _ = bells
+    ran: list[str] = []
+    monkeypatch.setattr(Worker, "_listen", lambda self: ran.append("listen"))
+    monkeypatch.setattr(Worker, "_evaluate_queue", lambda self: ran.append("evaluate"))
     worker = Worker(settings)
-    worker._alerts_enabled = False
-    thread = threading.Thread(target=worker._listen, daemon=True)
-    thread.start()
-    try:
-        assert stt.wait(0, 10.0) is True
-        seen = stt.seq
-        notify(session, "call.new", {"id": 7, "duplicate": False})
-        session.commit()
-        assert stt.wait(seen, 10.0) is True
-        assert worker.alerts.empty()
-    finally:
-        worker.stop.set()
-        thread.join(timeout=10)
+    worker.start_listener(alerts=False)
+    for thread in worker.threads:
+        thread.join(timeout=5)
+    assert ran == ["listen"]
 
 
 # --------------------------------------------------------------------------- the audio worker

@@ -242,9 +242,7 @@ export function FeedStats() {
               .filter(Boolean)
               .join(", ")})`
           : ""}
-        {data.daily_days_covered > 0
-          ? `, daily history from ${formatDate(`${String(data.history_from)}T00:00:00Z`)}`
-          : ""}
+        {data.daily_days_covered > 0 ? `, daily history from ${formatDate(String(data.history_from))}` : ""}
       </span>
     ) : null;
 

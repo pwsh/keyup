@@ -28,15 +28,44 @@ export class ApiError extends Error {
    * radio import's `409` carries `duplicate_of` or `drift` beside it.
    */
   readonly body?: unknown;
+  /**
+   * A 401 or 403 that keyup did not write: something in front of it (a CDN's firewall
+   * rule on a public hostname) refused the request with its own page. Not a missing
+   * session or role, so the UI must not ask the reader to sign in or blame their account.
+   */
+  readonly proxyBlocked: boolean;
 
-  constructor(message: string, status: number, url: string, detail?: string, body?: unknown) {
+  constructor(
+    message: string,
+    status: number,
+    url: string,
+    detail?: string,
+    body?: unknown,
+    proxyBlocked = false,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.url = url;
     this.detail = detail ?? message;
     this.body = body;
+    this.proxyBlocked = proxyBlocked;
   }
+}
+
+/** What to say when a proxy, not keyup, refused an admin request. No hostname: it differs per deployment. */
+export const PROXY_BLOCKED_MESSAGE =
+  "This address blocks the admin API. Open the admin pages from the internal address instead.";
+
+/** The same refusal on any other route (a bot challenge, a WAF rule): nothing about admin pages. */
+export const PROXY_BLOCKED_GENERIC_MESSAGE = "This address's proxy blocked the request.";
+
+/** `/api/admin` and anything under it, with or without the `/api` prefix (mock paths have none). */
+const isAdminUrl = (url: string): boolean => /^(?:\/api)?\/admin(?:[/?#]|$)/.test(url);
+
+/** A refusal from something in front of keyup rather than from keyup (see `ApiError.proxyBlocked`). */
+export function isProxyBlocked(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.proxyBlocked;
 }
 
 /**
@@ -107,6 +136,12 @@ export function describeError(error: unknown): ErrorText {
         detail: technical,
       };
     }
+    if (error.proxyBlocked) {
+      return {
+        message: isAdminUrl(error.url) ? PROXY_BLOCKED_MESSAGE : PROXY_BLOCKED_GENERIC_MESSAGE,
+        detail: technical,
+      };
+    }
     const readable = readableDetail(error);
     if (readable && error.status !== 401 && error.status !== 403)
       return { message: readable, detail: technical };
@@ -136,12 +171,12 @@ export function isForbiddenError(error: unknown): error is ApiError {
 }
 
 /**
- * The app's query retry policy: one retry, except for a `410 Gone`. A 410 is the API saying
- * the thing is permanently not there (a purged recording, a vacuumed export bundle), so a
- * second request can only get the same answer.
+ * The app's query retry policy: one retry, except for an answer that cannot change. A `410`
+ * is the API saying the thing is permanently not there (a purged recording, a vacuumed export
+ * bundle); a `422` that it will not take this request, a search that ran too long included.
  */
 export function retryQuery(failureCount: number, error: unknown): boolean {
-  if (error instanceof ApiError && error.status === 410) return false;
+  if (error instanceof ApiError && (error.status === 410 || error.status === 422)) return false;
   return failureCount < 1;
 }
 
@@ -253,18 +288,29 @@ export interface ApiResponse<T> {
   headers: Headers;
 }
 
-async function readError(res: Response, url: string): Promise<ApiError> {
+/**
+ * The `ApiError` for a failed response. Exported for its tests.
+ *
+ * Keyup answers every refusal as JSON with a `detail`. A 401 or 403 that is anything else
+ * (an HTML "Attention Required" page, say) came from a proxy in front of it and is marked
+ * `proxyBlocked`.
+ */
+export async function readError(res: Response, url: string): Promise<ApiError> {
   let detail = res.statusText;
   let parsed: unknown;
+  let keyupShaped = false;
+  const isJson = (res.headers.get("content-type") ?? "").toLowerCase().includes("application/json");
   try {
     const body = (await res.json()) as { detail?: unknown };
     parsed = body;
+    keyupShaped = isJson && typeof body === "object" && body !== null && "detail" in body;
     if (typeof body.detail === "string") detail = body.detail;
     else if (body.detail) detail = JSON.stringify(body.detail);
   } catch {
     /* non-JSON error body: keep the status text */
   }
-  return new ApiError(`${res.status} ${res.statusText}`, res.status, url, detail, parsed);
+  const proxyBlocked = (res.status === 401 || res.status === 403) && !keyupShaped;
+  return new ApiError(`${res.status} ${res.statusText}`, res.status, url, detail, parsed, proxyBlocked);
 }
 
 /**

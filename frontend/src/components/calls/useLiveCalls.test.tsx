@@ -376,3 +376,89 @@ describe("useLiveCalls and the pages after the first", () => {
     expect(result.current.items.map((c) => c.id)).toEqual([3]);
   });
 });
+
+/** A slow link: the socket is up, and calls come in, before the first page has loaded. */
+describe("a live call that beats the first page", () => {
+  type Props = { base: Call[] | undefined; questionKey: string; selectedId: number | null };
+  const open = (start: Partial<Props> = {}) => {
+    let props: Props = { base: undefined, questionKey: "a", selectedId: null, ...start };
+    const view = renderHook((next: Props) => useLiveCalls({ ...next, params: PARAMS, eligible: true }), {
+      initialProps: props,
+    });
+    const set = (changes: Partial<Props> = {}) => {
+      props = { ...props, ...changes };
+      view.rerender(props);
+    };
+    const live = (...events: LiveEvent[]) => emit(() => set(), ...events);
+    const ids = () => view.result.current.items.map((c) => c.id);
+    return { ...view, set, live, ids };
+  };
+
+  it("is shown at once, and the late page goes under it", () => {
+    const { live, set, ids } = open();
+    live(arrival(call(9)));
+    expect(ids()).toEqual([9]);
+    set({ base: [call(3), call(2), call(1)] });
+    expect(ids()).toEqual([9, 3, 2, 1]);
+  });
+
+  it("survives a first page that fails and loads on the retry", () => {
+    const { live, set, ids } = open();
+    live(arrival(call(8)));
+    set({ base: undefined }); // the failure: still no page
+    live(arrival(call(9)));
+    set({ base: [call(8), call(2), call(1)] });
+    expect(ids()).toEqual([9, 8, 2, 1]);
+  });
+
+  it("survives a new filter whose page fails before its retry loads", () => {
+    const { live, set, ids } = open({ base: [call(2), call(1)] });
+    // The old page stands in while the new one loads, and is withdrawn when that fails.
+    set({ questionKey: "b" });
+    live(arrival(call(8)));
+    set({ base: undefined });
+    expect(ids()).toEqual([8]);
+    live(arrival(call(9)));
+    set({ base: [call(5), call(4)] });
+    expect(ids()).toEqual([9, 8, 5, 4]);
+  });
+
+  it("drops the old filter's arrivals when the filter changes mid-load", () => {
+    const { live, set, ids } = open();
+    live(arrival(call(7)));
+    set({ questionKey: "b" });
+    expect(ids()).toEqual([]);
+    live(arrival(call(9)));
+    set({ base: [call(6), call(5)] });
+    expect(ids()).toEqual([9, 6, 5]);
+  });
+
+  it("merges without repeating or misplacing a row", () => {
+    const { live, set, ids, result } = open();
+    live(arrival(call(6)), arrival(call(9)), arrival(call(7)));
+    const said = { transcript_status: "done", transcript_text: "copy", updated_at: "2030-01-01T00:00:00Z" };
+    live(transcribed(call(6, said as Partial<Call>)), transcribed(call(3, said as Partial<Call>)));
+    // 7 and 6 are in the page too; 8 reached only the page, 9 only the stream.
+    set({ base: [call(8), call(7), call(6), call(4), call(3)] });
+    expect(ids()).toEqual([9, 8, 7, 6, 4, 3]);
+    const text = (id: number) => result.current.items.find((c) => c.id === id)?.transcript_text;
+    expect([text(6), text(3), text(4)]).toEqual(["copy", "copy", null]);
+  });
+
+  it("does not bring back a copy demoted while the page loaded", () => {
+    const { live, set, ids } = open();
+    live(arrival(call(8)), arrival(call(9)));
+    live(superseded(8, 9));
+    set({ base: [call(8), call(2)] });
+    expect(ids()).toEqual([9, 2]);
+  });
+
+  it("takes an empty first page as an answer", () => {
+    const { live, set, ids } = open();
+    live(arrival(call(9)));
+    set({ base: [] });
+    expect(ids()).toEqual([9]);
+    live(arrival(call(10)));
+    expect(ids()).toEqual([10, 9]);
+  });
+});

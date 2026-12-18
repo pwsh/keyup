@@ -22,9 +22,11 @@ This module is that policy, in three pieces:
     the decision, taken **before the audio is read off the wire**: store it, or refuse with
     ``429``/``507`` and a ``Retry-After`` the client can obey.
 
-The band split is the whole trick.  A job at priority < :data:`BACKLOG_BAND` is *live or
-better* and is only ever refused when the live queue is genuinely out of control; a job at
-or above it is backlog and is refused early and often, because a refused backlog upload
+The band split is the whole trick.  A push at priority < :data:`BACKLOG_BAND` is *live or
+better* and is never refused for queue depth, however deep: storing the call, finding its
+pager tones and announcing it need no transcription, so an STT outage must not stop them —
+its transcription jobs simply wait.  Only a full disk refuses it.  A push at or above the
+band is backlog and is refused early and often, because a refused backlog upload
 costs nothing (the migration client retries) while a starved live call is gone.
 
 Accepted backlog calls are **stored immediately** — searchable, playable, in the archive.
@@ -404,7 +406,6 @@ def gauge(session: Session, settings: Settings, *, force: bool = False) -> Queue
     measured = counts(session, force=force)
     eta = measured.audio_seconds / throughput(settings)
     paused = bool(getattr(settings, "upload_pause_backlog", False))
-    accepting_live = measured.live < settings.upload_max_queue_live
     accepting_backlog = (
         not paused
         and measured.backlog < settings.upload_max_queue_backlog
@@ -415,7 +416,9 @@ def gauge(session: Session, settings: Settings, *, force: bool = False) -> Queue
         backlog=measured.backlog,
         audio_seconds=measured.audio_seconds,
         eta_seconds=eta,
-        accepting_live=accepting_live,
+        # Always: no queue depth refuses a live push (:func:`admit`).  The field stays for
+        # the clients that read it.
+        accepting_live=True,
         accepting_backlog=accepting_backlog,
         paused_backlog=paused,
     )
@@ -544,10 +547,9 @@ def admit(
 
     Order matters.  Disk is checked first and refuses every class, because a deployment that
     cannot write the file has nothing to gain from sorting its callers.  Then the bands: a
-    live call is refused only when the live queue is genuinely over
-    ``UPLOAD_MAX_QUEUE_LIVE``, a backlog call is refused for any of the four backlog
-    pressures.  A backlog admission takes a slot in the in-flight semaphore; the caller
-    must :meth:`Admission.release` it.
+    live call is taken whatever the queue looks like, a backlog call is refused for any of
+    the four backlog pressures.  A backlog admission takes a slot in the in-flight
+    semaphore; the caller must :meth:`Admission.release` it.
     """
     free = disk_free(audio_root)
     if free is not None and free < settings.upload_min_disk_free_bytes:
@@ -565,19 +567,6 @@ def admit(
         )
 
     if not choice.is_backlog:
-        if view.live >= settings.upload_max_queue_live:
-            return Admission(
-                ok=False,
-                view=view,
-                choice=choice,
-                status=429,
-                error="queue_full",
-                detail=(
-                    f"{view.live} live jobs queued, at or over the "
-                    f"{settings.upload_max_queue_live} cap"
-                ),
-                retry_after=_clamp_retry(view.eta_seconds),
-            )
         return Admission(ok=True, view=view, choice=choice)
 
     if view.paused_backlog:

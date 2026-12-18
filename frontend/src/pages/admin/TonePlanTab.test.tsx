@@ -87,7 +87,7 @@ describe("the tone plan tab", () => {
     expect(within(row).getByText("620 → 850 Hz")).toBeInTheDocument();
     expect(within(row).getByRole("link", { name: "Riverbend FD" })).toHaveAttribute(
       "href",
-      "/calls?paged_entry=1&preset=7d",
+      "/calls?paged_entry=1&preset=7d&category=all",
     );
     expect(within(table).getByText("470 ⇄ 880 Hz")).toBeInTheDocument();
   });

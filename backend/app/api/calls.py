@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import exports as export_service
+from app import transcript_export
 from app import waveform as waveform_service
 from app.api.filters import (
     Filters,
@@ -151,8 +152,29 @@ def call_facets(
     f: Filters,
     db: DbSession,
     limit: Annotated[int, Query(ge=1, le=500, description="Values per dimension")] = 50,
+    dimensions: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Comma-separated dimensions to compute — any of "
+                + ", ".join(f"`{d}`" for d in call_service.FACET_DIMENSIONS)
+                + ". Default: all of them. The others come back empty (`total` 0), and "
+                "`incomplete` speaks only for the ones asked for."
+            )
+        ),
+    ] = None,
 ) -> FacetsOut:
-    return call_service.facets(db, f, limit=limit)
+    wanted = None
+    if dimensions is not None:
+        wanted = frozenset(d.strip() for d in dimensions.split(",") if d.strip())
+        unknown = sorted(wanted - set(call_service.FACET_DIMENSIONS))
+        if unknown or not wanted:
+            raise HTTPException(
+                422,
+                f"unknown facet dimension(s): {', '.join(unknown) or '(none given)'}; "
+                f"choose from {', '.join(call_service.FACET_DIMENSIONS)}",
+            )
+    return call_service.facets(db, f, limit=limit, dimensions=wanted)
 
 
 # --------------------------------------------------------------------------------------
@@ -184,6 +206,50 @@ def export_calls(
         media_type=export_service.MEDIA_TYPES[fmt],
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get(
+    "/transcript",
+    summary="A readable transcript of the filtered calls",
+    description=(
+        "Every matching call as one line — local time, talkgroup, radio, duration and what was "
+        "said — oldest first whatever `sort` says, all talkgroups interleaved. A call with no text "
+        "still gets its line with the reason (`encrypted`, `no speech`, `not transcribed yet`, …). "
+        "`format=txt` (default) is a plain-text download; `format=html` is a printable page whose "
+        "lines link to each call. Same visibility and row cap as `/calls/export`; takes the same "
+        "filters, `ids` included."
+    ),
+    responses={200: {"content": {"text/plain": {}, "text/html": {}}}},
+)
+def call_transcript(
+    f: Filters,
+    request: Request,
+    db: DbSession,
+    fmt: Annotated[Literal["txt", "html"], Query(alias="format", description="Output format")] = "txt",
+) -> StreamingResponse:
+    # The header is one aggregate query, run here before the response starts: a failure is
+    # a 500, not an empty 200.  The lines then stream on their own session.
+    pinned, header, limit = transcript_export.prepare(db, f)
+    filename = export_service.export_filename(f, f"transcript.{fmt}")
+    kind = "inline" if fmt == "html" else "attachment"
+    return StreamingResponse(
+        transcript_export.stream_lines(pinned, header, limit, fmt, str(request.base_url)),
+        media_type="text/html; charset=utf-8" if fmt == "html" else "text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'{kind}; filename="{filename}"', **_sandbox(fmt)},
+    )
+
+
+#: The printable transcript is served inline from this origin and carries text from
+#: recorders and speech-to-text. Everything in it is escaped; this is the second line: no
+#: script, no fetch, no frame, only its own inline style, and no sniffing it into anything else.
+TRANSCRIPT_HTML_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _sandbox(fmt: str) -> dict[str, str]:
+    return TRANSCRIPT_HTML_HEADERS if fmt == "html" else {}
 
 
 @router.get(
