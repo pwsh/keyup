@@ -7,6 +7,15 @@ defaults or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-20
+
+### Security
+
+- The backend image no longer carries pip (25.0.1 had published advisories), the copy of pip
+  that `ensurepip` bundles, or hatchling and the four packages only it needs (pathspec, pluggy,
+  trove-classifiers, tomlkit). They were needed only to build the image; nothing installs at
+  run time. `packaging` stays, because zeep imports it when it is there.
+
 ## [0.3.1] - 2026-12-20
 
 ### Security

@@ -39,8 +39,16 @@ RUN nice -n 19 pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY --chown=keyup:keyup pyproject.toml README.md alembic.ini ./
 COPY --chown=keyup:keyup alembic ./alembic
 COPY --chown=keyup:keyup app ./app
+# Then the build tools go: hatchling and the four packages only it needs, and pip itself
+# (with the copy ensurepip bundles).  Nothing at run time installs anything, and a pip left
+# in the image is one more package for a scanner to flag.  The dependency layer above
+# still holds their bytes, so this trims what the container can see, not the image size.
+# `packaging` stays: zeep (the RadioReference sync) imports it when it is there.
 RUN nice -n 19 pip install --no-cache-dir --no-deps --no-build-isolation . \
-    && rm -rf build
+    && rm -rf build \
+    && pip uninstall --yes hatchling pathspec pluggy trove-classifiers tomlkit \
+    && python -m pip uninstall --yes pip \
+    && rm -rf /usr/local/lib/python3.12/ensurepip/_bundled
 
 USER keyup
 EXPOSE 8000
