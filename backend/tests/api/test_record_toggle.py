@@ -216,7 +216,7 @@ def test_a_flag_on_a_disabled_service_keeps_nothing(client, session, upload_toke
 def test_a_talkgroup_nothing_wants_is_skipped(client, session, upload_token) -> None:  # noqa: ANN001
     import hashlib
 
-    import orjson
+    from app import jsonutil
 
     system = _trunked_system(session)
     _talkgroup(
@@ -236,7 +236,7 @@ def test_a_talkgroup_nothing_wants_is_skipped(client, session, upload_token) -> 
     block = _skip_block(client, upload_token)
     assert block == {
         "tgids": [1055],
-        "revision": hashlib.sha256(orjson.dumps([1055])).hexdigest()[:12],
+        "revision": hashlib.sha256(jsonutil.dumps([1055])).hexdigest()[:12],
     }
 
 

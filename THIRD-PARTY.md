@@ -31,7 +31,7 @@ Compatibility notes:
 | argon2-cffi          | 25.1.0       | MIT                                                | https://github.com/hynek/argon2-cffi/blob/main/CHANGELOG.md                        |
 | argon2-cffi-bindings | 26.1.0       | MIT                                                | https://github.com/hynek/argon2-cffi-bindings/blob/main/CHANGELOG.md               |
 | attrs                | 26.1.0       | MIT                                                | https://www.attrs.org/en/stable/changelog.html                                     |
-| certifi              | 2026.7.22    | Mozilla Public License 2.0 (MPL 2.0)               | https://github.com/certifi/python-certifi                                          |
+| certifi              | 2026.11.20   | Mozilla Public License 2.0 (MPL 2.0)               | https://github.com/certifi/python-certifi                                          |
 | cffi                 | 2.1.1        | MIT-0                                              | https://cffi.readthedocs.io/en/latest/whatsnew.html                                |
 | charset-normalizer   | 3.5.2        | MIT                                                | https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md               |
 | click                | 8.5.0        | BSD-3-Clause                                       | https://github.com/pallets/click/                                                  |
@@ -49,8 +49,7 @@ Compatibility notes:
 | mdurl                | 0.1.2        | MIT License                                        | https://github.com/executablebooks/mdurl                                           |
 | mutagen              | 1.48.1       | GPL-2.0-or-later                                   | https://mutagen.readthedocs.io                                                     |
 | numpy                | 2.5.4        | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://numpy.org                                                                  |
-| opentelemetry-api    | 1.45.1       | Apache-2.0                                         | https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api |
-| orjson               | 3.13.0       | MPL-2.0 AND (Apache-2.0 OR MIT)                    | https://github.com/ijl/orjson                                                      |
+| opentelemetry-api    | 1.46.2       | Apache-2.0                                         | https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api |
 | packaging            | 26.3         | Apache-2.0 OR BSD-2-Clause                         | https://github.com/pypa/packaging                                                  |
 | pathspec             | 1.1.1        | Mozilla Public License 2.0 (MPL 2.0)               | https://python-path-specification.readthedocs.io/en/latest/index.html              |
 | platformdirs         | 4.13.3       | MIT                                                | https://github.com/tox-dev/platformdirs                                            |
@@ -155,7 +154,7 @@ Summary:
 - [react-dom@19.3.1](https://github.com/react/react) - MIT
 - [react-remove-scroll-bar@2.3.8](https://github.com/theKashey/react-remove-scroll-bar) - MIT
 - [react-remove-scroll@2.7.2](https://github.com/theKashey/react-remove-scroll) - MIT
-- [react-router@8.4.0](https://github.com/remix-run/react-router) - MIT
+- [react-router@8.5.1](https://github.com/remix-run/react-router) - MIT
 - [react-style-singleton@2.2.3](https://github.com/theKashey/react-style-singleton) - MIT
 - [react@19.3.1](https://github.com/react/react) - MIT
 - [scheduler@0.28.0](https://github.com/react/react) - MIT

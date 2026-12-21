@@ -36,11 +36,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-import orjson
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
+from app import jsonutil
 from app.auth import bearer_secret, verify_token
 from app.db import ReleasedSession, SessionLocal
 from app.models import Recorder
@@ -266,7 +266,7 @@ async def _serve(
 
     async def send(frame: dict[str, Any]) -> None:
         async with send_lock:
-            await websocket.send_text(orjson.dumps(frame).decode())
+            await websocket.send_text(jsonutil.dumps(frame).decode())
         clock["last"] = time.monotonic()
 
     state = await run_in_threadpool(_versions, instance, None)

@@ -39,12 +39,12 @@ from collections.abc import AsyncIterator
 from functools import partial
 from typing import Annotated, Any
 
-import orjson
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app import jsonutil
 from app.api.filters import CallFilters, Filters, filters_from_mapping, for_guest
 from app.auth import allowed_hosts, authenticate, host_of
 from app.config import get_settings
@@ -371,7 +371,7 @@ async def live_socket(websocket: WebSocket, _released: ReleasedSession = None) -
                 except Exception as exc:  # noqa: BLE001 - report, do not disconnect
                     detail = exc.detail if isinstance(exc, HTTPException) else exc
                     frame = {"type": "error", "detail": f"bad filter: {detail}"}
-                await websocket.send_text(orjson.dumps(frame).decode())
+                await websocket.send_text(jsonutil.dumps(frame).decode())
         except WebSocketDisconnect:
             return
         except RuntimeError:  # the socket closed while we were writing to it
@@ -382,7 +382,7 @@ async def live_socket(websocket: WebSocket, _released: ReleasedSession = None) -
     subscriber = bus.subscribe()
 
     async def send(frame: dict[str, Any]) -> None:
-        await websocket.send_text(orjson.dumps(frame).decode())
+        await websocket.send_text(jsonutil.dumps(frame).decode())
 
     try:
         while True:
@@ -438,7 +438,7 @@ async def live_sse(
         async for frame in _events(f, heartbeat):
             if await request.is_disconnected():
                 break
-            yield f"event: {frame['type']}\n".encode() + b"data: " + orjson.dumps(frame) + b"\n\n"
+            yield f"event: {frame['type']}\n".encode() + b"data: " + jsonutil.dumps(frame) + b"\n\n"
 
     return StreamingResponse(
         stream(),

@@ -7,6 +7,20 @@ defaults or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+### Security
+
+- **orjson removed.** `orjson.dumps` has heap buffer overflows with no fixed release
+  (CVE-2026-111186, CVE-2026-120506); keyup used it for every JSON response, the live feeds and
+  the exports. JSON is now written by the standard library through `app.jsonutil`, which keeps
+  orjson's output: compact, UTF-8, ISO 8601 dates, UUIDs and enums as values, NaN and Infinity
+  as `null`. Desired-state revision hashes are unchanged. The one visible difference: a float
+  with a small exponent reads `1.5e-07` instead of `1.5e-7`.
+- certifi 2026.11.20 (drops the emSign intermediates with compromised keys, CVE-2026-144304) and
+  opentelemetry-api 1.46.2 (quadratic `traceparent` parsing, CVE-2026-126360). The optional
+  OpenVINO image also moves filelock to 4.7.0.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

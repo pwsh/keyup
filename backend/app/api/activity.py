@@ -22,13 +22,12 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Annotated, Any
 
-import orjson
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app import activity
+from app import activity, jsonutil
 from app.auth import require_admin
 from app.config import get_settings
 from app.db import SessionLocal, get_session
@@ -110,7 +109,7 @@ async def stream_activity(request: Request) -> StreamingResponse:
                 frame = await run_in_threadpool(_render, int(event_id))
                 if frame is None:
                     continue
-                yield b"event: activity\ndata: " + orjson.dumps(frame) + b"\n\n"
+                yield b"event: activity\ndata: " + jsonutil.dumps(frame) + b"\n\n"
         finally:
             bus.unsubscribe(subscriber)
 

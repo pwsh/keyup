@@ -27,10 +27,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import orjson
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import jsonutil
 from app.api.filters import (
     CallFilters,
     base_call_select,
@@ -211,7 +211,7 @@ def stream_ndjson(f: CallFilters, settings: Settings | None = None) -> Iterator[
     limit = settings.export_max_rows or None
     try:
         for mapping in _iter_rows(session, f, limit):
-            yield orjson.dumps(export_object(mapping), default=str) + b"\n"
+            yield jsonutil.dumps(export_object(mapping), default=str) + b"\n"
     finally:
         session.close()
 
@@ -225,7 +225,7 @@ def stream_json(f: CallFilters, settings: Settings | None = None) -> Iterator[by
         yield b"["
         first = True
         for mapping in _iter_rows(session, f, limit):
-            yield (b"" if first else b",") + orjson.dumps(export_object(mapping), default=str)
+            yield (b"" if first else b",") + jsonutil.dumps(export_object(mapping), default=str)
             first = False
         yield b"]"
     finally:

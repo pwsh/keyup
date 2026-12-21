@@ -29,7 +29,6 @@ from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
-import orjson
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,7 +37,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
-from app import log_redact
+from app import jsonutil, log_redact
 from app.api import activity as activity_api
 from app.api import admin as admin_api
 from app.api import admin_config as admin_config_api
@@ -229,8 +228,8 @@ OPENAPI_TAGS = [
 ]
 
 
-class ORJSONResponse(JSONResponse):
-    """JSON rendered with orjson — fast dates and no ``ensure_ascii``.
+class CompactJSONResponse(JSONResponse):
+    """Compact UTF-8 JSON from ``app.jsonutil`` — ISO dates and no ``ensure_ascii``.
 
     Deliberately a ``JSONResponse`` subclass: that is how FastAPI recognizes a route as
     returning JSON, and only then does it put the route's ``response_model`` schema into
@@ -242,7 +241,7 @@ class ORJSONResponse(JSONResponse):
     def render(self, content: Any) -> bytes:
         if isinstance(content, bytes):  # already serialized by FastAPI
             return content
-        return orjson.dumps(content, default=str)
+        return jsonutil.dumps(content, default=str)
 
 
 def configure_logging() -> None:
@@ -308,7 +307,7 @@ app = FastAPI(
     title="Keyup",
     version=VERSION,
     description=DESCRIPTION,
-    default_response_class=ORJSONResponse,
+    default_response_class=CompactJSONResponse,
     lifespan=lifespan,
     openapi_url="/api/openapi.json",
     docs_url="/api/docs",
@@ -360,16 +359,16 @@ async def request_logger(request: Request, call_next: Callable[[Request], Awaita
 
 
 @app.exception_handler(StarletteHTTPException)
-async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> ORJSONResponse:
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> CompactJSONResponse:
     """One `{"detail": "..."}` body for every HTTP error."""
     detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-    return ORJSONResponse(
+    return CompactJSONResponse(
         {"detail": detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None)
     )
 
 
 @app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError) -> ORJSONResponse:
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> CompactJSONResponse:
     """Flatten pydantic's error list into the same shape."""
     parts = []
     for error in exc.errors():
@@ -381,19 +380,19 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     # is written down here.  Machine routes only: a person's typo in the SPA is not news.
     if request.url.path.startswith(("/api/recorder/", "/api/call-upload", "/api/upload/")):
         log.warning("validation.error path=%s: %s", log_redact.redact(request.url.path), detail[:1000])
-    return ORJSONResponse({"detail": detail}, status_code=422)
+    return CompactJSONResponse({"detail": detail}, status_code=422)
 
 
 @app.exception_handler(SQLAlchemyError)
-async def database_exception_handler(request: Request, exc: SQLAlchemyError) -> ORJSONResponse:
+async def database_exception_handler(request: Request, exc: SQLAlchemyError) -> CompactJSONResponse:
     log.error("db.error path=%s: %s", log_redact.redact(request.url.path), exc, exc_info=exc)
-    return ORJSONResponse({"detail": "database error"}, status_code=500)
+    return CompactJSONResponse({"detail": "database error"}, status_code=500)
 
 
 @app.exception_handler(Exception)
-async def unhandled_exception_handler(request: Request, exc: Exception) -> ORJSONResponse:
+async def unhandled_exception_handler(request: Request, exc: Exception) -> CompactJSONResponse:
     log.error("unhandled.error path=%s: %s", log_redact.redact(request.url.path), exc, exc_info=exc)
-    return ORJSONResponse({"detail": "internal server error"}, status_code=500)
+    return CompactJSONResponse({"detail": "internal server error"}, status_code=500)
 
 
 ROUTERS = [

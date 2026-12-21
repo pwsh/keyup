@@ -58,7 +58,6 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-import orjson
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
@@ -67,7 +66,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import activity
+from app import activity, jsonutil
 from app.api.observations import RecorderToken
 from app.api.recorder_stream import announce as announce_desired_change
 from app.api.recorder_stream import stream_info
@@ -403,7 +402,7 @@ def broadcastify_desired(db: Session, settings: Any) -> DesiredBroadcastify | No
     # settings and the talkgroup selection — is not versioned per recorder and cannot be.
     # 12 hex characters: enough that two different blocks will not collide, short enough to
     # read in a log line.
-    revision = hashlib.sha256(orjson.dumps(block, option=orjson.OPT_SORT_KEYS)).hexdigest()[:12]
+    revision = hashlib.sha256(jsonutil.dumps(block, sort_keys=True)).hexdigest()[:12]
     return DesiredBroadcastify(**block, revision=revision)
 
 
@@ -511,7 +510,7 @@ def skip_talkgroups_desired(db: Session, settings: Any) -> DesiredSkipTalkgroups
     # The same 12 hex characters over the same shape as the Broadcastify block, and for the
     # same reason: nothing versions the talkgroup table per recorder, so the recorder
     # compares a hash of what it was last sent.
-    revision = hashlib.sha256(orjson.dumps(tgids)).hexdigest()[:12]
+    revision = hashlib.sha256(jsonutil.dumps(tgids)).hexdigest()[:12]
     return DesiredSkipTalkgroups(tgids=tgids, revision=revision)
 
 
@@ -1287,7 +1286,7 @@ async def stream_recorders(request: Request, _released: ReleasedSession = None) 
                 if event.get("event") != "tuner.status":
                     continue
                 frame = {"recorder_id": event.get("recorder_id")}
-                yield b"event: tuner.status\ndata: " + orjson.dumps(frame) + b"\n\n"
+                yield b"event: tuner.status\ndata: " + jsonutil.dumps(frame) + b"\n\n"
         finally:
             bus.unsubscribe(subscriber)
 
@@ -1325,7 +1324,7 @@ async def stream_spectrum(
         try:
             cached = spectrum_hub.latest(instance, tuner)
             if cached is not None:
-                yield b"event: spectrum\ndata: " + orjson.dumps(cached) + b"\n\n"
+                yield b"event: spectrum\ndata: " + jsonutil.dumps(cached) + b"\n\n"
             while True:
                 if await request.is_disconnected():
                     break
@@ -1334,7 +1333,7 @@ async def stream_spectrum(
                 except TimeoutError:
                     yield b": heartbeat\n\n"
                     continue
-                yield b"event: spectrum\ndata: " + orjson.dumps(frame) + b"\n\n"
+                yield b"event: spectrum\ndata: " + jsonutil.dumps(frame) + b"\n\n"
         finally:
             spectrum_hub.unsubscribe(subscriber)
 

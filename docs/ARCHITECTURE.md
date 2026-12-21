@@ -470,7 +470,7 @@ trunkd repository ([trunkd docs/NON-VOICE-DATA.md](https://github.com/pwsh/trunk
 
 ## 4. API (`/api`, OpenAPI at `/api/openapi.json`, docs at `/api/docs`)
 
-Conventions: JSON (orjson), `{"detail": "..."}` errors, `page`/`page_size` (≤ 500) **and** cursor pagination
+Conventions: compact JSON (`app.jsonutil`), `{"detail": "..."}` errors, `page`/`page_size` (≤ 500) **and** cursor pagination
 (`cursor=`) for large scrolls, `sort=` with `-` prefix for desc, `date_from/date_to` (ISO, tz-aware or local), array
 filters repeated (`talkgroup=1101&talkgroup=1102`), `X-Total-Count` header, ETag on audio.
 
