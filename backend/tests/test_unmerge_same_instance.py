@@ -298,3 +298,16 @@ def test_a_freed_call_that_re_matches_and_wins_is_still_transcribed_quietly(  # 
     assert not str((freed.reconcile_reason or {}).get("rule", "")).startswith("repair:")
 
     assert _complete(session, settings, dup.id, monkeypatch) == []
+
+
+def test_an_encrypted_call_sent_twice_stays_hidden(session, settings) -> None:  # noqa: ANN001
+    """No audio, so no bytes to compare: the copy is a retransmit, not a lost transmission."""
+    alike = {"sha256": None, "encrypted": True}
+    primary = _trunkd(session, OLD, 8.0, source_instance="rec-01", **alike)
+    dup = _trunkd(session, OLD, 8.0, source_instance="rec-01", path="synthetic/again.mp3", **alike)
+    primary.site_id = dup.site_id = _site(session, primary)
+    _hidden(session, primary, dup, rule="interval overlap")
+    session.commit()
+    unmerge_same_instance(session, settings, dry_run=False)
+    session.refresh(dup)
+    assert dup.duplicate_of == primary.id

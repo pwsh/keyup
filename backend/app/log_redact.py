@@ -12,12 +12,19 @@ WebSocket handshake to ``uvicorn.error``; :class:`RedactUrlCredentials` rewrites
 records' arguments in place.  nginx does the same for its own access log with a ``map`` and
 a ``log_format`` (frontend/nginx.conf); the two patterns are kept in step by hand, and
 ``tests/test_log_redact.py`` pins both.
+
+The other direction is the requests this application *makes*.  Some of those URLs are
+credentials too - the Broadcastify owner API takes its login as ``u=``/``p=``, a chat webhook
+is its own secret - and httpx logs every request's full URL at INFO.  :func:`configure` is the
+one way a process here sets up its log: it silences that line and masks a login in anything
+else that quotes a URL, tracebacks included.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from typing import TextIO
 
 #: What a masked value becomes.  Fixed, so a log line still shows *that* a credential was
 #: sent (and which route), never which one.
@@ -70,4 +77,40 @@ def install(loggers: tuple[str, ...] = UVICORN_LOGGERS) -> None:
             logger.addFilter(RedactUrlCredentials())
 
 
-__all__ = ["MASK", "UVICORN_LOGGERS", "RedactUrlCredentials", "install", "redact"]
+#: The HTTP client's own loggers: one INFO line per request, with the whole URL in it.
+HTTP_LOGGERS = ("httpx", "httpcore")
+
+#: A login in the query of a URL we requested.  Not part of :func:`redact`: no route of ours
+#: takes one, and that pattern is shared with nginx and Caddy.
+_LOGIN = re.compile(r"([?&](?:u|p|pw|user|username|password)=)[^&#\s\"]*", re.IGNORECASE)
+
+FORMAT = "%(asctime)s %(levelname)-5.5s [%(name)s] %(message)s"
+
+
+class RedactingFormatter(logging.Formatter):
+    """Mask the finished line, so an argument that is not a string and a traceback count too."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _LOGIN.sub(rf"\g<1>{MASK}", redact(super().format(record)))
+
+
+def configure(level: int | str, *, stream: TextIO | None = None, force: bool = False) -> None:
+    """``logging.basicConfig`` for every process of this application."""
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(RedactingFormatter(FORMAT))
+    logging.basicConfig(level=level, handlers=[handler], force=force)
+    for name in HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+    install()
+
+
+__all__ = [
+    "HTTP_LOGGERS",
+    "MASK",
+    "UVICORN_LOGGERS",
+    "RedactUrlCredentials",
+    "RedactingFormatter",
+    "configure",
+    "install",
+    "redact",
+]

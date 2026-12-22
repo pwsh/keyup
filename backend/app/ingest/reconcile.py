@@ -257,7 +257,7 @@ class Interval:
     source_instance: str | None = None
     site_id: int | None = None
     #: ``calls.sha256`` — what tells a recorder's retransmit (identical bytes) from a
-    #: second transmission it recorded.  ``None`` (no audio) is never identical to anything.
+    #: second transmission it recorded.  ``None`` (no audio): see :func:`same_recording`.
     sha256: str | None = None
     #: ``calls.encrypted``.  A clear call and an encrypted one are two transmissions;
     #: ``None`` (the recorder did not say) is not evidence either way.
@@ -328,6 +328,25 @@ class Interval:
             sha256=getattr(record, "sha256", None) or None,
             encrypted=getattr(record, "encrypted", None),
         )
+
+
+def same_recording(a: Interval, b: Interval) -> bool:
+    """Are these two uploads of one file by one recorder - a retransmit?
+
+    Identical bytes say so.  An encrypted call has none to compare: it is stored as metadata
+    alone, so there it takes the same start, end, frequency and radio, to the last digit.  A
+    missing hash on anything else still proves nothing.
+    """
+    if a.sha256 or b.sha256:
+        return a.sha256 == b.sha256
+    return bool(
+        a.encrypted
+        and b.encrypted
+        and a.started_at == b.started_at
+        and a.ended_at == b.ended_at
+        and a.frequency_hz == b.frequency_hz
+        and a.source_radio == b.source_radio
+    )
 
 
 def _decoded_radio(call: Call) -> int | None:
@@ -414,8 +433,8 @@ def matches(a: Interval, b: Interval, cfg: ReconcileConfig) -> MatchResult:
     Whatever the timing, three things refuse a pair once the channel agrees:
 
     * **the same recorder** — both name the same ``source_instance`` and the same site, and
-      the bytes differ.  One receiver hears each transmission once; identical bytes are a
-      retransmit and still match.
+      they are not one recording sent twice (:func:`same_recording`).  One receiver hears
+      each transmission once.
     * **encryption differs** — one copy says encrypted, the other says clear.
     * on rungs 3 and 4 only, two known **traffic frequencies** that differ at the same
       known site (another site carries the same call on its own channel).
@@ -469,7 +488,7 @@ def matches(a: Interval, b: Interval, cfg: ReconcileConfig) -> MatchResult:
         and a.source_instance == b.source_instance
         and a.site_id is not None
         and a.site_id == b.site_id
-        and not (a.sha256 and a.sha256 == b.sha256)
+        and not same_recording(a, b)
     ):
         return MatchResult(False, "same recorder", key=key)
     # Encryption is per transmission and both receivers decode the same header: a clear

@@ -42,11 +42,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app import activity
-from app.alerts import CallSummary, deliver, scrub_secrets
+from app.alerts import CallSummary
 from app.audio import archive_roots
 from app.config import Settings
-from app.health import unheard
-from app.models import AlertRule, DiskSample, Notification
+from app.health import Outgoing, queue_notification, send
+from app.models import AlertRule, DiskSample
 from app.runtime_settings import effective_settings
 
 log = logging.getLogger("app.disk_watch")
@@ -300,17 +300,16 @@ def check(
             },
         )
         log.warning("disk: %s is now %s — %s", reading.path, reading.level, reading.sentence)
+    # In the same commit as the level, so a worker that dies here leaves a failed delivery to
+    # send again (app.health.check does the same).
+    outgoing = _queue(session, crossed, settings, now=now)
     session.commit()
 
-    if crossed:
-        _raise_alerts(session, crossed, settings, client=client, now=now)
-        session.commit()
     # The level is recorded whether or not anybody could be told, so a crossing whose alert
     # did not get through is sent again for as long as the disk is still low.
     standing = [reading for reading in readings if reading.level != "ok" and not reading.crossed]
-    if standing:
-        _raise_alerts(session, standing, settings, client=client, now=now, unheard_only=True)
-        session.commit()
+    outgoing += _queue(session, standing, settings, now=now, unheard_only=True)
+    send(session, outgoing, settings, client=client, what="disk")
     return readings
 
 
@@ -356,22 +355,23 @@ class _DiskSummary(CallSummary):
         }
 
 
-def _raise_alerts(
+def _queue(
     session: Session,
     readings: list[DiskReading],
     settings: Settings,
     *,
-    client: httpx.Client | None,
     now: datetime,
     unheard_only: bool = False,
-) -> list[Notification]:
-    """Deliver each crossing on every enabled ``disk_low`` rule's channels.
+) -> list[Outgoing]:
+    """Queue each crossing on every enabled ``disk_low`` rule's channels.
 
-    ``unheard_only`` sends it again where the last try failed, and nowhere else.
+    ``unheard_only`` queues it again where the last try failed, and nowhere else.
 
     No cooldown: a crossing is already once per threshold, and a warn followed an hour
     later by a critical is two things an operator needs to hear.
     """
+    if not readings:
+        return []
     rules = list(
         session.scalars(
             select(AlertRule)
@@ -379,47 +379,21 @@ def _raise_alerts(
             .order_by(AlertRule.id)
         )
     )
-    if not rules:
-        return []
     base = settings.public_base_url.rstrip("/")
-    owned = client is None
-    http = client or httpx.Client(timeout=settings.alert_timeout_s)
-    written: list[Notification] = []
-    try:
-        for reading in readings:
-            summary = _DiskSummary(reading, url=f"{base}/admin", now=now)
-            for rule in rules:
-                for channel in rule.channels or ():
-                    if unheard_only:
-                        notification = unheard(session, rule, channel, summary.title, now)
-                        if notification is None:
-                            continue
-                        notification.body = summary.message[:4000]
-                    else:
-                        notification = Notification(
-                            rule_id=rule.id,
-                            call_id=None,
-                            channel=channel,
-                            severity="error" if reading.level == "critical" else "warn",
-                            subject=summary.title,
-                            body=summary.message[:4000],
-                        )
-                    notification.ok, notification.error = True, None
-                    notification.created_at = now
-                    try:
-                        deliver(rule, channel, summary, settings, http)
-                    except Exception as exc:  # noqa: BLE001 - delivery failures are data
-                        notification.ok = False
-                        notification.error = scrub_secrets(f"{type(exc).__name__}: {exc}")[:2000]
-                        log.warning("disk: rule %s channel %s failed: %s", rule.id, channel, exc)
-                    session.add(notification)
-                    written.append(notification)
-                if not unheard_only:
-                    rule.last_fired_at = now
-    finally:
-        if owned:
-            http.close()
-    return written
+    outgoing: list[Outgoing] = []
+    for reading in readings:
+        summary = _DiskSummary(reading, url=f"{base}/admin", now=now)
+        severity = "error" if reading.level == "critical" else "warn"
+        for rule in rules:
+            for channel in rule.channels or ():
+                item = queue_notification(
+                    session, rule, channel, summary, severity=severity, now=now, unheard_only=unheard_only
+                )
+                if item is not None:
+                    outgoing.append(item)
+            if not unheard_only:
+                rule.last_fired_at = now
+    return outgoing
 
 
 # --------------------------------------------------------------------------------------

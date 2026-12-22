@@ -557,3 +557,122 @@ def test_a_webhook_endpoint_that_is_down_is_raised_before_anything_is_given_up(s
     session.commit()
     check(session, on, now=now + timedelta(minutes=1))
     assert [t.state for t in check(session, on, now=now + timedelta(minutes=7))] == ["cleared"]
+
+
+# --------------------------------------------------------------------------------------
+# what is not an outage, and an alert the worker did not live to send
+# --------------------------------------------------------------------------------------
+
+
+def test_an_alert_the_worker_died_sending_is_sent_after_the_restart(session, tmp_path) -> None:  # noqa: ANN001
+    """The condition is committed as raised first; the alert must be on record by then too."""
+    from app.health import check
+    from app.models import Notification
+
+    now = datetime.now(UTC)
+    seed_call(session, now - timedelta(minutes=45))
+    health_rule(session)
+    settings = make_settings(tmp_path, health_ingest_lag_minutes=20)
+
+    class Killed(BaseException):
+        """Not an Exception: nothing on the delivery path may catch it, as with SIGKILL."""
+
+    def die(request: httpx.Request) -> httpx.Response:
+        raise Killed
+
+    with pytest.raises(Killed):
+        check(session, settings, now=now, client=httpx.Client(transport=httpx.MockTransport(die)))
+    session.rollback()
+    (row,) = session.scalars(select(Notification)).all()
+    assert row.ok is False and row.error
+
+    hooks = Hooks()
+    check(session, settings, now=now + timedelta(minutes=1), client=hooks.client)
+    assert hooks.sent == [], "it may have gone out: not at once"
+    check(session, settings, now=now + timedelta(minutes=16), client=hooks.client)
+    assert [p["state"] for p in hooks.sent] == ["raised"]
+
+
+def _parked(session, now, *, requeues: int, scheduled: int, finished: int) -> None:  # noqa: ANN001
+    from app.models import TranscriptionJob
+    from app.stt.worker import PARKED_BACKEND_UNAVAILABLE
+
+    call = seed_call(session, now - timedelta(minutes=scheduled + 1, seconds=requeues))
+    session.add(
+        TranscriptionJob(
+            call_id=call.id,
+            priority=100,
+            status="failed",
+            parked_reason=PARKED_BACKEND_UNAVAILABLE,
+            outage_requeues=requeues,
+            scheduled_at=now - timedelta(minutes=scheduled),
+            finished_at=now - timedelta(minutes=finished),
+        )
+    )
+    session.commit()
+
+
+def test_one_job_waiting_out_its_requeue_delay_is_not_a_backlog(session, tmp_path) -> None:  # noqa: ANN001
+    """Its third automatic requeue waits 30 minutes on purpose, whatever the servers do."""
+    from app.health import check
+
+    now = datetime.now(UTC)
+    settings = make_settings(tmp_path, health_stt_backlog_minutes=30)
+    _parked(session, now, requeues=2, scheduled=33, finished=31)
+    assert check(session, settings, now=now) == []
+
+
+def test_a_job_long_past_its_requeue_delay_is_a_backlog(session, tmp_path) -> None:  # noqa: ANN001
+    """Nothing requeues it while no backend is healthy: that is the outage."""
+    from app.health import check
+
+    now = datetime.now(UTC)
+    settings = make_settings(tmp_path, health_stt_backlog_minutes=30)
+    _parked(session, now, requeues=2, scheduled=75, finished=70)
+    (raised,) = check(session, settings, now=now)
+    assert raised.observation.key == "stt_backlog"
+    assert raised.observation.value == pytest.approx(40.0, abs=0.2)
+
+
+def test_a_delivery_the_receiver_chokes_on_is_not_a_dead_endpoint(session, tmp_path) -> None:  # noqa: ANN001
+    """On a quiet night nothing else is sent, so "nothing accepted" proves nothing."""
+    from app.health import check
+    from app.models import WebhookDelivery
+
+    now = datetime.now(UTC)
+    settings = make_settings(
+        tmp_path, health_failed_jobs=5, webhook_url="https://cad.example.test/hook", webhook_events="call.stored"
+    )
+
+    def refused(n: int, error: str = "refused 5 times: HTTP 500: no") -> None:
+        session.add(
+            WebhookDelivery(
+                event="call.stored", subject_id=n, payload={}, attempts=5, last_error=error,
+                created_at=now - timedelta(minutes=40), updated_at=now,
+            )
+        )  # fmt: skip
+        session.commit()
+
+    refused(1)
+    refused(2)
+    assert check(session, settings, now=now) == []
+    refused(3)  # as many as make the delivery loop itself call it the receiver
+    assert [t.observation.key for t in check(session, settings, now=now)] == ["webhook_failed"]
+
+
+def test_one_delivery_that_met_no_answer_is_a_dead_endpoint(session, tmp_path) -> None:  # noqa: ANN001
+    from app.health import check
+    from app.models import WebhookDelivery
+
+    now = datetime.now(UTC)
+    settings = make_settings(
+        tmp_path, health_failed_jobs=5, webhook_url="https://cad.example.test/hook", webhook_events="call.stored"
+    )
+    session.add(
+        WebhookDelivery(
+            event="call.stored", subject_id=1, payload={}, attempts=5, last_error="connection refused",
+            created_at=now - timedelta(minutes=40), updated_at=now,
+        )
+    )  # fmt: skip
+    session.commit()
+    assert [t.observation.key for t in check(session, settings, now=now)] == ["webhook_failed"]

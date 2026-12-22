@@ -1527,6 +1527,27 @@ class TestOneRecorderOneTransmission:
         cfg = ReconcileConfig.of(settings)
         assert not matches(_heard(0, 8.0), _heard(0, 8.0), cfg).matched
 
+    def test_an_encrypted_call_sent_twice_is_a_retransmit(self, settings) -> None:  # noqa: ANN001
+        """It carries no audio, so there are no bytes to compare; everything else is equal."""
+        cfg = ReconcileConfig.of(settings)
+        call = _heard(0, 8.0, encrypted=True, radio=5)
+        assert matches(call, _heard(0, 8.0, encrypted=True, radio=5), cfg).matched
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            {"start_offset": 0.5, "duration": 7.5},
+            {"start_offset": 0, "duration": 7.9},
+            {"start_offset": 0, "duration": 8.0, "freq": 853000000},
+            {"start_offset": 0, "duration": 8.0, "radio": 6},
+            {"start_offset": 0, "duration": 8.0, "sha": "aa"},
+        ],
+    )
+    def test_an_encrypted_call_that_differs_at_all_is_another_one(self, settings, other) -> None:  # noqa: ANN001
+        cfg = ReconcileConfig.of(settings)
+        result = matches(_heard(0, 8.0, encrypted=True, radio=5), _heard(**{"radio": 5, "encrypted": True, **other}), cfg)
+        assert result.rule == "same recorder"
+
     def test_two_recorders_still_match(self, settings) -> None:  # noqa: ANN001
         cfg = ReconcileConfig.of(settings)
         assert matches(_heard(0, 8.0, sha="aa"), _heard(1.0, 7.0, instance="rec-02", sha="bb"), cfg).matched

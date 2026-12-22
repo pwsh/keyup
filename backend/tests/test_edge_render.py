@@ -490,3 +490,10 @@ def test_the_artifacts_take_the_connector_from_the_environment() -> None:
         "Caddyfile.tls-http01-noredirect",
     ):
         assert "trusted_proxies static {$EDGE_TRUSTED_PROXIES}" in artifacts[name], name
+
+
+def test_every_service_has_a_bounded_log() -> None:
+    """Docker's default is one file per container that only ever grows."""
+    compose = yaml.safe_load((REPO_ROOT / "compose.yaml").read_text())
+    for name, service in compose["services"].items():
+        assert set(service["logging"]["options"]) == {"max-size", "max-file"}, name

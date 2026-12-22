@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import activity
@@ -90,6 +90,8 @@ __all__ = [
     "active",
     "check",
     "observe",
+    "queue_notification",
+    "send",
     "unheard",
 ]
 
@@ -258,10 +260,24 @@ def _ingest(session: Session, threshold: int, now: datetime) -> list[Observation
 
 
 def _stt(session: Session, threshold: int, now: datetime) -> list[Observation]:
-    from app.stt.worker import PARKED_BACKEND_UNAVAILABLE  # noqa: PLC0415 - heavy module
+    from app.stt.worker import PARKED_BACKEND_UNAVAILABLE, UNPARK_DELAYS  # noqa: PLC0415 - heavy module
 
+    # A job on a later automatic requeue sits out a delay on purpose (UNPARK_DELAYS, up to 30
+    # minutes), so it is late only from the end of it.  Otherwise one recording that keeps
+    # failing would pass for an outage.
+    late_since = case(
+        *(
+            (
+                (TranscriptionJob.status == "failed") & (TranscriptionJob.outage_requeues == index),
+                func.coalesce(TranscriptionJob.finished_at, TranscriptionJob.scheduled_at) + delay,
+            )
+            for index, delay in enumerate(UNPARK_DELAYS)
+            if index > 0
+        ),
+        else_=TranscriptionJob.scheduled_at,
+    )
     oldest = session.scalar(
-        select(func.min(TranscriptionJob.scheduled_at)).where(
+        select(func.min(late_since)).where(
             TranscriptionJob.priority < BACKLOG_BAND,
             or_(
                 (TranscriptionJob.status == "queued") & (TranscriptionJob.scheduled_at <= now),
@@ -353,9 +369,11 @@ def _webhook_down(session: Session, settings: Settings, now: datetime) -> str | 
     """What to say when the endpoint is taking nothing, or ``None``.
 
     Read from the queue: something has been tried and is still waiting, and nothing at all
-    was accepted meanwhile.  One delivery the receiver chokes on is therefore not an outage.
+    was accepted meanwhile.  On a quiet system that second half proves little, so deliveries
+    the receiver answered and refused count only once there are as many different ones as make
+    the delivery loop itself call it the receiver (``SUSPECT_ROWS``).
     """
-    from app.webhooks import subscribed_events  # noqa: PLC0415 - only this check needs it
+    from app.webhooks import SUSPECT_ROWS, subscribed_events  # noqa: PLC0415 - only this check needs it
 
     if not subscribed_events(settings):
         return None  # switched off: what is left in the queue is nobody's outage
@@ -365,6 +383,14 @@ def _webhook_down(session: Session, settings: Settings, now: datetime) -> str | 
         select(func.min(WebhookDelivery.created_at)).where(pending, WebhookDelivery.attempts > 0)
     )
     if oldest is None or _aware(oldest) > since:
+        return None
+    tried, refused = session.execute(
+        select(
+            func.count(),
+            func.count().filter(WebhookDelivery.last_error.regexp_match(r"^refused \d+ times: ")),
+        ).where(pending, WebhookDelivery.attempts > 0)
+    ).one()
+    if tried == refused < SUSPECT_ROWS:
         return None
     if session.scalar(
         select(WebhookDelivery.id)
@@ -523,14 +549,13 @@ def check(
             meta=transition.as_dict(),
         )
         (log.warning if raised else log.info)("health: %s %s — %s", obs.key, transition.state, obs.message)
+    # In the same commit as the state, so that a worker that dies here has left a failed
+    # delivery for the next pass to send again, and not a condition nobody was told about.
+    outgoing = _queue(session, transitions, settings, now=now)
     session.commit()
 
-    if transitions:
-        _deliver(session, transitions, settings, client=client, now=now)
-        session.commit()
-    if standing:
-        _deliver(session, standing, settings, client=client, now=now, unheard_only=True)
-        session.commit()
+    outgoing += _queue(session, standing, settings, now=now, unheard_only=True)
+    send(session, outgoing, settings, client=client, what="health")
     return transitions
 
 
@@ -607,20 +632,92 @@ class _HealthSummary(CallSummary):
         return {**self.transition.as_dict(), "url": self.url}
 
 
-def _deliver(
+#: What a notification says until its delivery has been tried.
+NOT_SENT = "not sent: the worker stopped before it could be delivered"
+
+#: One delivery to make: the rule, what to say, and the row that records the outcome.
+Outgoing = tuple[AlertRule, CallSummary, Notification]
+
+
+def queue_notification(
+    session: Session,
+    rule: AlertRule,
+    channel: str,
+    summary: Any,
+    *,
+    severity: str,
+    now: datetime,
+    unheard_only: bool,
+) -> Outgoing | None:
+    """Put one delivery on record as not sent; the caller commits, then hands it to
+    :func:`send`.
+
+    ``unheard_only`` takes the row of a try that failed (:func:`unheard`) instead of adding
+    one, and is ``None`` where there is none.
+    """
+    if unheard_only:
+        notification = unheard(session, rule, channel, summary.title, now)
+        if notification is None:
+            return None
+    else:
+        notification = Notification(
+            rule_id=rule.id, call_id=None, channel=channel, severity=severity, subject=summary.title
+        )
+        session.add(notification)
+    notification.body = summary.message[:4000]
+    notification.ok, notification.error = False, NOT_SENT
+    notification.created_at = now
+    return rule, summary, notification
+
+
+def send(
+    session: Session,
+    outgoing: list[Outgoing],
+    settings: Settings,
+    *,
+    client: httpx.Client | None,
+    what: str,
+) -> None:
+    """Make each queued delivery and commit its outcome before the next."""
+    session.commit()
+    if not outgoing:
+        return
+    owned = client is None
+    http = client or httpx.Client(timeout=settings.alert_timeout_s)
+    try:
+        for rule, summary, notification in outgoing:
+            try:
+                deliver(rule, notification.channel, summary, settings, http)
+                notification.ok, notification.error = True, None
+            except Exception as exc:  # noqa: BLE001 - delivery failures are data
+                notification.error = scrub_secrets(f"{type(exc).__name__}: {exc}")[:2000]
+                log.warning(
+                    "%s: rule %s channel %s failed: %s",
+                    what,
+                    rule.id,
+                    notification.channel,
+                    notification.error,
+                )
+            session.commit()
+    finally:
+        if owned:
+            http.close()
+
+
+def _queue(
     session: Session,
     transitions: list[Transition],
     settings: Settings,
     *,
-    client: httpx.Client | None,
     now: datetime,
     unheard_only: bool = False,
-) -> list[Notification]:
-    """Send each transition on every ``health`` rule that wants it.
+) -> list[Outgoing]:
+    """Queue each transition on every ``health`` rule that wants it.
 
-    ``unheard_only`` sends it again where the last try failed (:func:`unheard`), and nowhere
-    else.
+    ``unheard_only`` queues it again where the last try failed, and nowhere else.
     """
+    if not transitions:
+        return []
     rules = list(
         session.scalars(
             select(AlertRule)
@@ -628,53 +725,25 @@ def _deliver(
             .order_by(AlertRule.id)
         )
     )
-    if not rules:
-        return []
     base = settings.public_base_url.rstrip("/")
-    owned = client is None
-    http = client or httpx.Client(timeout=settings.alert_timeout_s)
-    written: list[Notification] = []
-    try:
-        for transition in transitions:
-            summary = _HealthSummary(transition, url=f"{base}/admin", now=now)
-            raised = transition.state == "raised"
-            for rule in rules:
-                wanted = _wanted(rule)
-                if wanted and transition.observation.check not in wanted:
-                    continue
-                for channel in rule.channels or ():
-                    if unheard_only:
-                        notification = unheard(session, rule, channel, summary.title, now)
-                        if notification is None:
-                            continue
-                        notification.body = summary.message[:4000]
-                    else:
-                        notification = Notification(
-                            rule_id=rule.id,
-                            call_id=None,
-                            channel=channel,
-                            severity=(
-                                RAISE_LEVEL.get(transition.observation.check, "warn") if raised else "info"
-                            ),
-                            subject=summary.title,
-                            body=summary.message[:4000],
-                        )
-                    notification.ok, notification.error = True, None
-                    notification.created_at = now
-                    try:
-                        deliver(rule, channel, summary, settings, http)
-                    except Exception as exc:  # noqa: BLE001 - delivery failures are data
-                        notification.ok = False
-                        notification.error = scrub_secrets(f"{type(exc).__name__}: {exc}")[:2000]
-                        log.warning("health: rule %s channel %s failed: %s", rule.id, channel, exc)
-                    session.add(notification)
-                    written.append(notification)
-                if not unheard_only:
-                    rule.last_fired_at = now
-    finally:
-        if owned:
-            http.close()
-    return written
+    outgoing: list[Outgoing] = []
+    for transition in transitions:
+        summary = _HealthSummary(transition, url=f"{base}/admin", now=now)
+        check_name = transition.observation.check
+        severity = RAISE_LEVEL.get(check_name, "warn") if transition.state == "raised" else "info"
+        for rule in rules:
+            wanted = _wanted(rule)
+            if wanted and check_name not in wanted:
+                continue
+            for channel in rule.channels or ():
+                item = queue_notification(
+                    session, rule, channel, summary, severity=severity, now=now, unheard_only=unheard_only
+                )
+                if item is not None:
+                    outgoing.append(item)
+            if not unheard_only:
+                rule.last_fired_at = now
+    return outgoing
 
 
 # --------------------------------------------------------------------------------------

@@ -550,6 +550,16 @@ def test_the_same_encrypted_call_twice_is_a_duplicate(client, session, token) ->
     assert [c.duplicate_of for c in calls] == [None, calls[0].id]
 
 
+def test_the_same_encrypted_call_twice_from_a_named_recorder_is_a_duplicate(client, session, token) -> None:  # noqa: ANN001
+    """A recorder that says who it is and where is not thereby two recorders."""
+    named = {"encrypted": "1", "durationMs": "4200", "site": "Site A", "sourceQuality": '{"instance": "rec-01"}'}
+    assert post_trunkd(client, None, **named).text == "Call imported successfully."
+    assert post_trunkd(client, None, **named).text == "duplicate call rejected"
+    calls = session.execute(select(Call).order_by(Call.id)).scalars().all()
+    assert calls[0].site_id is not None and calls[0].source_instance == "rec-01"
+    assert [c.duplicate_of for c in calls] == [None, calls[0].id]
+
+
 def test_two_encrypted_calls_with_no_audio_are_not_copies_of_each_other(client, session, token) -> None:  # noqa: ANN001
     """A missing hash is not a matching hash.
 

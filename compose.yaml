@@ -1,6 +1,16 @@
 name: keyup
+# Every container's log, bounded.  Docker's default keeps one file per container for ever; the
+# web and database logs alone reach gigabytes in a few months.  Five files of 50 MB each is
+# several days of a busy site's access log.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-50m}"
+    max-file: "${LOG_MAX_FILES:-5}"
+
 services:
   db:
+    logging: *logging
     image: postgres:18
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-keyup}
@@ -85,6 +95,7 @@ services:
   # an up-to-date database is a no-op, so the second run inside `up` costs a few seconds.
   # Same image as api and worker; `build` lives on api only, so compose builds it once.
   migrate:
+    logging: *logging
     image: keyup-backend:latest
     env_file:
       - path: .env
@@ -105,6 +116,7 @@ services:
     restart: "no"
 
   api:
+    logging: *logging
     build: ./backend
     # The one backend image: api builds it, migrate and worker run it by this name.
     image: keyup-backend:latest
@@ -173,6 +185,7 @@ services:
     restart: unless-stopped
 
   worker:
+    logging: *logging
     # Built by `api` (same Dockerfile, same context): one build, one image per deploy.
     image: keyup-backend:latest
     env_file:
@@ -216,6 +229,7 @@ services:
   # ever talks to one origin — which is what makes the session cookie and the API's
   # same-origin check work without any CORS allowance in production.
   web:
+    logging: *logging
     build:
       context: ./frontend
       # A release serves the real archive. `VITE_MOCK=1` here — and only here —
@@ -263,6 +277,7 @@ services:
   # With KEYUP_TLS_DOMAINS blank it is a plain HTTP pass-through and the stack behaves
   # exactly as it did before this service existed, which is how a fresh clone starts.
   edge:
+    logging: *logging
     build: ./deploy/edge
     env_file:
       # KEYUP_TLS_DOMAINS, CLOUDFLARE_API_TOKEN, ACME_EMAIL, ACME_CA,
@@ -314,6 +329,7 @@ services:
   # No env_file on purpose: this third-party image needs none of .env's secrets.  The image is
   # pinned by digest (Speaches 0.8.3); move it deliberately, after checking a transcription.
   stt-cpu:
+    logging: *logging
     image: ${STT_CPU_IMAGE:-ghcr.io/speaches-ai/speaches:0.8.3-cpu@sha256:21e3df06d842fb7802ab470dd77c25f0e8c0d22950e8d8c6ae886e851af53ef8}
     profiles: ["stt-cpu"]
     environment:
@@ -364,6 +380,7 @@ services:
   # gaining a dependency.  Add the matching STT_BACKENDS entry (kind=openai_compatible,
   # base_url=http://stt-openvino:8000).  Full walkthrough: docs/STT.md.
   stt-openvino:
+    logging: *logging
     build:
       context: ./backend
       dockerfile: Dockerfile.openvino
@@ -426,6 +443,7 @@ services:
   # release tag `2026.3` is the July build that fails here on both GPU and NPU — so neither
   # tag alone is a pin.  Move the digest deliberately, after re-running the checks in docs/STT.md.
   stt-ovms-npu:
+    logging: *logging
     image: ${OVMS_IMAGE:-openvino/model_server:weekly@sha256:de1d2eed43e2a7c6c8e4802788e13c6c0a47371fe4984f9cce98d0d47c88af41}
     profiles: ["stt-ovms"]
     env_file:
@@ -472,6 +490,7 @@ services:
     restart: unless-stopped
 
   stt-ovms-gpu:
+    logging: *logging
     image: ${OVMS_IMAGE:-openvino/model_server:weekly@sha256:de1d2eed43e2a7c6c8e4802788e13c6c0a47371fe4984f9cce98d0d47c88af41}
     profiles: ["stt-ovms"]
     env_file:

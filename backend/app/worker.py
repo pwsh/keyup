@@ -61,7 +61,7 @@ from typing import Any
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from app import runtime_settings, wake
+from app import log_redact, runtime_settings, wake
 from app.config import Settings, get_settings
 from app.db import EVENT_CHANNEL, SessionLocal
 from app.worker_presence import Presence, dead_owners
@@ -1161,10 +1161,7 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - process en
     args = parser.parse_args(argv)
 
     settings = get_settings()
-    logging.basicConfig(
-        level=(args.log_level or settings.log_level).upper(),
-        format="%(asctime)s %(levelname)-5.5s [%(name)s] %(message)s",
-    )
+    log_redact.configure((args.log_level or settings.log_level).upper())
 
     worker = Worker(settings)
 

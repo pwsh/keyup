@@ -18,6 +18,7 @@ from typing import Annotated, Any
 import typer
 from sqlalchemy import func, select
 
+from app import log_redact
 from app.backfill_priority import DEFAULT_BATCH_SIZE as PRIORITY_BATCH_SIZE
 from app.config import get_settings
 from app.flag_hallucinations import DEFAULT_BATCH_SIZE as HALLUCINATION_BATCH_SIZE
@@ -79,10 +80,7 @@ def _echo(payload: Any) -> None:
 
 @app.callback()
 def _main() -> None:
-    logging.basicConfig(
-        level=get_settings().log_level.upper(),
-        format="%(asctime)s %(levelname)-5.5s [%(name)s] %(message)s",
-    )
+    log_redact.configure(get_settings().log_level.upper())
 
 
 # --------------------------------------------------------------------------------------

@@ -61,6 +61,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.ingest.reconcile import Interval, same_recording
 from app.models import Call
 from app.repair_fragment_duplicates import (
     DEFAULT_BATCH_SIZE,
@@ -88,6 +89,7 @@ LOOSE_RULES = ("short-call", "fragment inside")
 
 
 def _same_recorder(dup: Any, target: Any) -> Any:
+    """Wider than the rule: an encrypted call sent twice is selected and :func:`_reasons` drops it."""
     return and_(
         dup.source_instance.isnot(None),
         dup.source_instance == target.source_instance,
@@ -133,7 +135,7 @@ def _reasons(dup: Call, target: Call | None) -> list[str]:
         and dup.source_instance == target.source_instance
         and dup.site_id is not None
         and dup.site_id == target.site_id
-        and not (dup.sha256 and dup.sha256 == target.sha256)
+        and not same_recording(Interval.of(dup), Interval.of(target))
     ):
         found.append("same recorder")
     if dup.encrypted is not None and target.encrypted is not None and dup.encrypted != target.encrypted:

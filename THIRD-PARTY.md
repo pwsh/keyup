@@ -18,69 +18,69 @@ Compatibility notes:
 
 | Name                 | Version      | License                                            | URL                                                                                |
 |----------------------|--------------|----------------------------------------------------|------------------------------------------------------------------------------------|
-| APScheduler          | 3.11.3       | MIT License                                        | https://apscheduler.readthedocs.io/en/3.x/versionhistory.html                      |
+| APScheduler          | 3.11.4       | MIT License                                        | https://apscheduler.readthedocs.io/en/3.x/versionhistory.html                      |
 | Mako                 | 1.4.3        | MIT                                                | https://www.makotemplates.org/                                                     |
 | MarkupSafe           | 3.0.4        | BSD-3-Clause                                       | https://github.com/pallets/markupsafe/                                             |
-| PyYAML               | 6.0.3        | MIT License                                        | https://pyyaml.org/                                                                |
+| PyYAML               | 6.0.5        | MIT License                                        | https://pyyaml.org/                                                                |
 | Pygments             | 2.21.0       | BSD-2-Clause                                       | https://pygments.org                                                               |
-| SQLAlchemy           | 2.1.4        | MIT                                                | https://www.sqlalchemy.org                                                         |
-| alembic              | 1.20.0       | MIT                                                | https://alembic.sqlalchemy.org                                                     |
-| annotated-doc        | 0.0.5        | MIT                                                | https://github.com/fastapi/annotated-doc                                           |
+| SQLAlchemy           | 2.1.10       | MIT                                                | https://www.sqlalchemy.org                                                         |
+| alembic              | 1.20.1       | MIT                                                | https://alembic.sqlalchemy.org                                                     |
+| annotated-doc        | 0.0.7        | MIT                                                | https://github.com/fastapi/annotated-doc                                           |
 | annotated-types      | 0.8.0        | MIT                                                | https://github.com/annotated-types/annotated-types                                 |
-| anyio                | 4.15.1       | MIT                                                | https://anyio.readthedocs.io/en/stable/versionhistory.html                         |
+| anyio                | 4.16.0       | MIT                                                | https://anyio.readthedocs.io/en/stable/versionhistory.html                         |
 | argon2-cffi          | 25.1.0       | MIT                                                | https://github.com/hynek/argon2-cffi/blob/main/CHANGELOG.md                        |
-| argon2-cffi-bindings | 26.1.0       | MIT                                                | https://github.com/hynek/argon2-cffi-bindings/blob/main/CHANGELOG.md               |
+| argon2-cffi-bindings | 26.2.0       | MIT                                                | https://github.com/hynek/argon2-cffi-bindings/blob/main/CHANGELOG.md               |
 | attrs                | 26.1.0       | MIT                                                | https://www.attrs.org/en/stable/changelog.html                                     |
 | certifi              | 2026.11.20   | Mozilla Public License 2.0 (MPL 2.0)               | https://github.com/certifi/python-certifi                                          |
 | cffi                 | 2.1.1        | MIT-0                                              | https://cffi.readthedocs.io/en/latest/whatsnew.html                                |
-| charset-normalizer   | 3.5.2        | MIT                                                | https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md               |
-| click                | 8.5.0        | BSD-3-Clause                                       | https://github.com/pallets/click/                                                  |
+| charset-normalizer   | 3.5.3        | MIT                                                | https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md               |
+| click                | 8.5.1        | BSD-3-Clause                                       | https://github.com/pallets/click/                                                  |
 | defusedxml           | 0.7.1        | Python Software Foundation License                 | https://github.com/tiran/defusedxml                                                |
 | fastapi              | 0.143.2      | MIT                                                | https://github.com/fastapi/fastapi                                                 |
 | h11                  | 0.16.0       | MIT License                                        | https://github.com/python-hyper/h11                                                |
-| hatchling            | 1.32.4       | MIT                                                | https://hatch.pypa.io/latest/                                                      |
+| hatchling            | 1.33.0       | MIT                                                | https://hatch.pypa.io/latest/                                                      |
 | httpcore             | 1.0.9        | BSD-3-Clause                                       | https://www.encode.io/httpcore/                                                    |
 | httptools            | 0.9.0        | MIT                                                | https://github.com/MagicStack/httptools                                            |
 | httpx                | 0.28.1       | BSD License                                        | https://github.com/encode/httpx                                                    |
-| idna                 | 3.20         | BSD-3-Clause                                       | https://github.com/kjd/idna                                                        |
+| idna                 | 3.22         | BSD-3-Clause                                       | https://github.com/kjd/idna                                                        |
 | isodate              | 0.7.2        | BSD License                                        | https://github.com/gweis/isodate/                                                  |
-| lxml                 | 6.1.3        | BSD-3-Clause                                       | https://lxml.de/                                                                   |
-| markdown-it-py       | 4.2.0        | MIT License                                        | https://github.com/executablebooks/markdown-it-py                                  |
+| lxml                 | 6.2.1        | BSD-3-Clause                                       | https://lxml.de/                                                                   |
+| markdown-it-py       | 4.4.0        | MIT License                                        | https://github.com/executablebooks/markdown-it-py                                  |
 | mdurl                | 0.1.2        | MIT License                                        | https://github.com/executablebooks/mdurl                                           |
 | mutagen              | 1.48.1       | GPL-2.0-or-later                                   | https://mutagen.readthedocs.io                                                     |
-| numpy                | 2.5.4        | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://numpy.org                                                                  |
+| numpy                | 2.5.5        | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://numpy.org                                                                  |
 | opentelemetry-api    | 1.46.2       | Apache-2.0                                         | https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api |
-| packaging            | 26.3         | Apache-2.0 OR BSD-2-Clause                         | https://github.com/pypa/packaging                                                  |
+| packaging            | 26.4         | Apache-2.0 OR BSD-2-Clause                         | https://github.com/pypa/packaging                                                  |
 | pathspec             | 1.1.1        | Mozilla Public License 2.0 (MPL 2.0)               | https://python-path-specification.readthedocs.io/en/latest/index.html              |
-| platformdirs         | 4.13.3       | MIT                                                | https://github.com/tox-dev/platformdirs                                            |
+| platformdirs         | 4.16.0       | MIT                                                | https://github.com/tox-dev/platformdirs                                            |
 | pluggy               | 1.7.0        | MIT License                                        | https://github.com/pytest-dev/pluggy                                               |
-| psycopg              | 3.3.6        | LGPL-3.0-only                                      | https://psycopg.org/                                                               |
-| psycopg-binary       | 3.3.6        | LGPL-3.0-only                                      | https://psycopg.org/                                                               |
-| pycparser            | 3.11         | BSD-3-Clause                                       | https://github.com/eliben/pycparser                                                |
-| pydantic             | 2.14.1       | MIT                                                | https://github.com/pydantic/pydantic                                               |
-| pydantic-settings    | 2.16.0       | MIT                                                | https://github.com/pydantic/pydantic-settings                                      |
-| pydantic_core        | 2.50.1       | MIT                                                | https://github.com/pydantic                                                        |
+| psycopg              | 3.3.10       | LGPL-3.0-only                                      | https://psycopg.org/                                                               |
+| psycopg-binary       | 3.3.10       | LGPL-3.0-only                                      | https://psycopg.org/                                                               |
+| pycparser            | 3.12         | BSD-3-Clause                                       | https://github.com/eliben/pycparser                                                |
+| pydantic             | 2.14.4       | MIT                                                | https://github.com/pydantic/pydantic                                               |
+| pydantic-settings    | 2.16.4       | MIT                                                | https://github.com/pydantic/pydantic-settings                                      |
+| pydantic_core        | 2.50.5       | MIT                                                | https://github.com/pydantic                                                        |
 | python-dotenv        | 1.2.4        | BSD-3-Clause                                       | https://github.com/theskumar/python-dotenv                                         |
-| python-multipart     | 0.0.32       | Apache-2.0                                         | https://github.com/Kludex/python-multipart                                         |
-| regex                | 2026.9.29    | Apache-2.0 AND CNRI-Python                         | https://github.com/mrabarnett/mrab-regex                                           |
+| python-multipart     | 0.0.37       | Apache-2.0                                         | https://github.com/Kludex/python-multipart                                         |
+| regex                | 2026.12.19   | Apache-2.0 AND CNRI-Python                         | https://github.com/mrabarnett/mrab-regex                                           |
 | requests             | 2.34.2       | Apache Software License                            | https://github.com/psf/requests                                                    |
 | requests-file        | 3.0.1        | Apache Software License                            | https://codeberg.org/dashea/requests-file                                          |
 | requests-toolbelt    | 1.0.0        | Apache Software License                            | https://toolbelt.readthedocs.io/                                                   |
 | rich                 | 15.0.0       | MIT License                                        | https://github.com/Textualize/rich                                                 |
 | shellingham          | 1.5.4        | ISC License (ISCL)                                 | https://github.com/sarugaku/shellingham                                            |
 | starlette            | 1.8.0        | BSD-3-Clause                                       | https://github.com/Kludex/starlette                                                |
-| tomlkit              | 0.15.2       | MIT                                                | https://github.com/python-poetry/tomlkit                                           |
+| tomlkit              | 0.15.3       | MIT                                                | https://github.com/python-poetry/tomlkit                                           |
 | trove-classifiers    | 2026.9.21.13 | Apache Software License                            | https://github.com/pypa/trove-classifiers                                          |
-| typer                | 0.27.3       | MIT                                                | https://github.com/fastapi/typer                                                   |
-| typing-inspection    | 0.4.4        | MIT                                                | https://github.com/pydantic/typing-inspection                                      |
+| typer                | 0.29.5       | MIT                                                | https://github.com/fastapi/typer                                                   |
+| typing-inspection    | 0.4.5        | MIT                                                | https://github.com/pydantic/typing-inspection                                      |
 | typing_extensions    | 4.16.0       | PSF-2.0                                            | https://github.com/python/typing_extensions                                        |
-| tzlocal              | 5.4.4        | MIT                                                | https://github.com/regebro/tzlocal/blob/master/CHANGES.txt                         |
-| urllib3              | 2.8.0        | MIT                                                | https://github.com/urllib3/urllib3/blob/main/CHANGES.rst                           |
+| tzlocal              | 5.4.5        | MIT                                                | https://github.com/regebro/tzlocal/blob/master/CHANGES.txt                         |
+| urllib3              | 2.8.1        | MIT                                                | https://github.com/urllib3/urllib3/blob/main/CHANGES.rst                           |
 | uvicorn              | 0.54.0       | BSD-3-Clause                                       | https://uvicorn.dev/                                                               |
-| uvloop               | 0.23.0       | Apache Software License; MIT License               | UNKNOWN                                                                            |
+| uvloop               | 0.24.0       | Apache Software License; MIT License               | UNKNOWN                                                                            |
 | watchdog             | 6.0.0        | Apache Software License                            | https://github.com/gorakhargosh/watchdog                                           |
 | watchfiles           | 1.3.0        | MIT License                                        | https://github.com/samuelcolvin/watchfiles                                         |
-| websockets           | 17.2         | BSD-3-Clause                                       | https://github.com/python-websockets/websockets                                    |
+| websockets           | 17.4         | BSD-3-Clause                                       | https://github.com/python-websockets/websockets                                    |
 | zeep                 | 4.3.3        | MIT License                                        | https://github.com/mvantellingen/python-zeep                                       |
 
 ## Frontend (npm production dependencies)
@@ -88,7 +88,7 @@ Compatibility notes:
 Summary:
 
 ```
-├─ MIT: 60
+├─ MIT: 57
 ├─ OFL-1.1: 2
 ├─ Apache-2.0: 2
 ├─ ISC: 2
@@ -97,72 +97,69 @@ Summary:
 
 ```
 
-- [@floating-ui/core@1.8.0](https://github.com/floating-ui/floating-ui) - MIT
-- [@floating-ui/dom@1.8.0](https://github.com/floating-ui/floating-ui) - MIT
-- [@floating-ui/react-dom@2.1.9](https://github.com/floating-ui/floating-ui) - MIT
-- [@floating-ui/utils@0.2.12](https://github.com/floating-ui/floating-ui) - MIT
-- [@fontsource/ibm-plex-sans-condensed@5.3.0](https://github.com/fontsource/font-files) - OFL-1.1
-- [@fontsource/ibm-plex-sans@5.3.0](https://github.com/fontsource/font-files) - OFL-1.1
-- [@radix-ui/number@1.1.3](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/primitive@1.2.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-arrow@1.1.17](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-collection@1.2.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-compose-refs@1.1.5](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-context@1.3.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-dialog@1.3.1](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-direction@1.2.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-dismissable-layer@1.2.1](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-focus-guards@1.2.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-focus-scope@1.3.1](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-id@1.1.4](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-popover@1.3.1](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-popper@1.4.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-portal@1.2.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-presence@1.1.11](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-primitive@2.2.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-select@2.4.1](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-slot@1.5.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-switch@1.4.1](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-tooltip@1.4.1](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-use-callback-ref@1.1.5](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-use-controllable-state@1.3.0](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-use-effect-event@0.0.5](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-use-layout-effect@1.1.4](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-use-rect@1.1.4](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-use-size@1.1.5](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/react-visually-hidden@1.2.13](https://github.com/radix-ui/primitives) - MIT
-- [@radix-ui/rect@1.1.3](https://github.com/radix-ui/primitives) - MIT
+- [@floating-ui/core@1.8.1](https://github.com/floating-ui/floating-ui) - MIT
+- [@floating-ui/dom@1.8.1](https://github.com/floating-ui/floating-ui) - MIT
+- [@floating-ui/react-dom@2.1.10](https://github.com/floating-ui/floating-ui) - MIT
+- [@floating-ui/utils@0.2.13](https://github.com/floating-ui/floating-ui) - MIT
+- [@fontsource/ibm-plex-sans-condensed@5.3.1](https://github.com/fontsource/font-files) - OFL-1.1
+- [@fontsource/ibm-plex-sans@5.3.1](https://github.com/fontsource/font-files) - OFL-1.1
+- [@radix-ui/react-arrow@1.1.21](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-collection@1.2.4](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-compose-refs@1.1.7](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-context@1.3.2](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-dialog@1.3.6](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-direction@1.2.2](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-dismissable-layer@1.2.5](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-focus-guards@1.2.2](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-focus-scope@1.3.5](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-id@1.1.7](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-popover@1.4.1](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-popper@1.5.1](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-portal@1.3.1](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-presence@1.1.15](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-primitive@2.2.4](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-select@2.5.1](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-slot@1.5.4](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-switch@1.4.6](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-tooltip@1.5.1](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-use-callback-ref@1.1.7](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-use-controllable-state@1.3.4](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-use-effect-event@0.0.7](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-use-is-hydrated@0.1.5](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-use-layout-effect@1.1.6](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-use-size@1.1.8](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/react-visually-hidden@1.2.17](https://github.com/radix-ui/primitives) - MIT
+- [@radix-ui/utils@0.0.6](https://github.com/radix-ui/primitives) - MIT
 - [@remix-run/route-pattern@0.22.1](https://github.com/remix-run/remix) - MIT
-- [@tanstack/query-core@5.104.3](https://github.com/TanStack/query) - MIT
-- [@tanstack/react-query@5.104.3](https://github.com/TanStack/query) - MIT
-- [@tanstack/react-virtual@3.14.21](https://github.com/TanStack/virtual) - MIT
-- [@tanstack/virtual-core@3.19.6](https://github.com/TanStack/virtual) - MIT
+- [@tanstack/query-core@5.108.9](https://github.com/TanStack/query) - MIT
+- [@tanstack/react-query@5.108.9](https://github.com/TanStack/query) - MIT
+- [@tanstack/react-virtual@3.15.4](https://github.com/TanStack/virtual) - MIT
+- [@tanstack/virtual-core@3.22.2](https://github.com/TanStack/virtual) - MIT
 - [@types/react-dom@19.3.0](https://github.com/DefinitelyTyped/DefinitelyTyped) - MIT
-- [@types/react@19.3.0](https://github.com/DefinitelyTyped/DefinitelyTyped) - MIT
-- [aria-hidden@1.2.6](https://github.com/theKashey/aria-hidden) - MIT
+- [@types/react@19.3.4](https://github.com/DefinitelyTyped/DefinitelyTyped) - MIT
 - [class-variance-authority@0.7.1](https://github.com/joe-bell/cva) - Apache-2.0
 - [clsx@2.1.1](https://github.com/lukeed/clsx) - MIT
 - [cookie-es@3.1.1](https://github.com/unjs/cookie-es) - MIT
 - [csstype@3.2.3](https://github.com/frenic/csstype) - MIT
 - [date-fns@4.4.0](https://github.com/date-fns/date-fns) - MIT
 - [detect-node-es@1.1.0](https://github.com/thekashey/detect-node) - MIT
-- [echarts-for-react@3.0.6](https://github.com/hustcc/echarts-for-react) - MIT
+- [echarts-for-react@3.1.0](https://github.com/hustcc/echarts-for-react) - MIT
 - [echarts@6.1.0](https://github.com/apache/echarts) - Apache-2.0
 - [fast-deep-equal@3.1.3](https://github.com/epoberezkin/fast-deep-equal) - MIT
 - [get-nonce@1.0.1](https://github.com/theKashey/get-nonce) - MIT
-- [lucide-react@1.58.0](https://github.com/lucide-icons/lucide) - ISC
+- [lucide-react@1.95.0](https://github.com/lucide-icons/lucide) - ISC
 - [react-dom@19.3.1](https://github.com/react/react) - MIT
 - [react-remove-scroll-bar@2.3.8](https://github.com/theKashey/react-remove-scroll-bar) - MIT
 - [react-remove-scroll@2.7.2](https://github.com/theKashey/react-remove-scroll) - MIT
-- [react-router@8.5.1](https://github.com/remix-run/react-router) - MIT
+- [react-router@8.5.5](https://github.com/remix-run/react-router) - MIT
 - [react-style-singleton@2.2.3](https://github.com/theKashey/react-style-singleton) - MIT
 - [react@19.3.1](https://github.com/react/react) - MIT
 - [scheduler@0.28.0](https://github.com/react/react) - MIT
 - [size-sensor@1.0.3](https://github.com/hustcc/size-sensor) - ISC
-- [tailwind-merge@3.7.0](https://github.com/dcastil/tailwind-merge) - MIT
+- [tailwind-merge@3.7.3](https://github.com/dcastil/tailwind-merge) - MIT
 - [tslib@2.3.0](https://github.com/Microsoft/tslib) - 0BSD
 - [tslib@2.8.1](https://github.com/Microsoft/tslib) - 0BSD
 - [use-callback-ref@1.3.3](https://github.com/theKashey/use-callback-ref) - MIT
 - [use-sidecar@1.1.3](https://github.com/theKashey/use-sidecar) - MIT
 - [zrender@6.1.0](https://github.com/ecomfe/zrender) - BSD-3-Clause
-- [zustand@5.0.15](https://github.com/pmndrs/zustand) - MIT
+- [zustand@5.1.1](https://github.com/pmndrs/zustand) - MIT

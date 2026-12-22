@@ -7,6 +7,36 @@ defaults or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-22
+
+### Security
+
+- **The worker no longer logs credentials that travel in a URL.** It logged the full address of
+  every request it made. With Broadcastify owner statistics switched on, that included the
+  account's username and password, once per poll; webhook and upload addresses were logged the
+  same way. Those lines are gone, and a login in any other logged URL is masked. **If you use
+  Broadcastify owner statistics, change that password after upgrading**, and remove any copies
+  of the worker's old log.
+- parse5 updated (denial of service; used only by the frontend's tests).
+
+### Fixed
+
+- An encrypted call that a recorder sent twice was stored and announced twice. It has no audio
+  to compare, so the two are now matched on their times, frequency and radio.
+- A health or disk alert was lost if the worker stopped while sending it. It is now sent after
+  the restart, if the condition still holds.
+- One recording waiting for its last automatic retry no longer raises "live transcription is
+  behind", and one or two deliveries that a receiver refuses no longer report the webhook
+  endpoint as down.
+- nginx no longer writes a temporary file, and a warning, for each recorder status post.
+
+### Changed
+
+- Container logs are bounded: five files of 50 MB per container, set with `LOG_MAX_SIZE` and
+  `LOG_MAX_FILES`. Docker's default kept everything. Upgrading recreates every container,
+  the database's included; its data is in a volume and is not affected.
+- Minor and patch updates to 31 Python and 21 frontend packages.
+
 ## [0.3.2] - 2026-12-20
 
 ### Security

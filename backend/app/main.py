@@ -245,16 +245,12 @@ class CompactJSONResponse(JSONResponse):
 
 
 def configure_logging() -> None:
-    logging.basicConfig(
-        format="%(asctime)s %(levelname)-5.5s [%(name)s] %(message)s",
-        stream=sys.stdout,
-        level=getattr(logging, get_settings().log_level.upper(), logging.INFO),
-        force=True,
-    )
     # uvicorn logs every request's path *and query* — which is where a feed token and an
     # upload key travel (app/log_redact.py).  In-app rather than a ``--log-config`` flag, so
     # it holds however the server is started.
-    log_redact.install()
+    log_redact.configure(
+        getattr(logging, get_settings().log_level.upper(), logging.INFO), stream=sys.stdout, force=True
+    )
 
 
 def _apply_edge_configuration() -> None:

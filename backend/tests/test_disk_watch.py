@@ -302,3 +302,42 @@ def test_status_reports_the_disk(session, monkeypatch) -> None:  # noqa: ANN001
     assert disk["level"] == "warn"
     assert disk["days_to_full"] == pytest.approx(10.0, abs=0.05)
     assert body["disk_volumes"][0]["path"] == root
+
+
+@requires_db
+def test_a_disk_alert_the_worker_died_sending_is_sent_after_the_restart(session, tmp_path) -> None:  # noqa: ANN001
+    from app.disk_watch import check
+    from app.models import AlertRule
+
+    session.add(
+        AlertRule(
+            name="disk",
+            kind="disk_low",
+            channels=["webhook"],
+            channel_config={"webhook": {"url": "http://hooks.test/disk"}},
+        )
+    )
+    session.commit()
+
+    class Killed(BaseException):
+        """Not an Exception: nothing on the delivery path may catch it, as with SIGKILL."""
+
+    def die(request: httpx.Request) -> httpx.Response:
+        raise Killed
+
+    settings = make_settings(tmp_path)
+    now = datetime.now(UTC)
+    with pytest.raises(Killed):
+        dying = httpx.Client(transport=httpx.MockTransport(die))
+        check(session, settings, usage=FakeDisk(20), client=dying, now=now)
+    session.rollback()
+
+    sent: list[int] = []
+
+    def accept(request: httpx.Request) -> httpx.Response:  # noqa: ARG001
+        sent.append(1)
+        return httpx.Response(204)
+
+    client = httpx.Client(transport=httpx.MockTransport(accept))
+    check(session, settings, usage=FakeDisk(20), client=client, now=now + timedelta(minutes=16))
+    assert sent == [1]

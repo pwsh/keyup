@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import logging
+from pathlib import Path
 
+import httpx
 import pytest
 
-from app.log_redact import MASK, RedactUrlCredentials, install, redact
+from app.log_redact import HTTP_LOGGERS, MASK, RedactUrlCredentials, configure, install, redact
 
 TOKEN = "Zq3_x-9aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789"
 
@@ -55,3 +58,59 @@ def test_install_attaches_one_filter_to_each_uvicorn_logger(caplog) -> None:  # 
         )
     assert "kup_zzz" not in caplog.text
     assert f"key={MASK}" in caplog.text
+
+
+# ------------------------------------------------- the process log (worker, CLI, API) ---
+
+
+@pytest.fixture
+def process_log():  # noqa: ANN201
+    """``configure`` pointed at a buffer; the root and HTTP loggers put back afterwards."""
+    root = logging.getLogger()
+    http = [logging.getLogger(name) for name in HTTP_LOGGERS]
+    before = (root.level, root.handlers[:], [logger.level for logger in http])
+    stream = io.StringIO()
+    root.handlers[:] = []  # not force=True, which would close the ones pytest installed
+    configure("INFO", stream=stream)
+    yield stream
+    root.setLevel(before[0])
+    root.handlers[:] = before[1]
+    for logger, level in zip(http, before[2], strict=True):
+        logger.setLevel(level)
+
+
+def test_a_request_the_http_client_makes_is_not_logged(process_log) -> None:  # noqa: ANN001
+    """httpx logs every request's full URL at INFO, and some carry a login or a token."""
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200)))
+    client.get("https://api.example.test/owner/", params={"a": "feed", "u": "someone", "p": "hunter2"})
+    client.post("https://hooks.example.test/services/T0KEN")
+    logging.getLogger("app.worker").info("still here")
+    text = process_log.getvalue()
+    assert "still here" in text
+    for secret in ("hunter2", "someone", "T0KEN", "HTTP Request"):
+        assert secret not in text
+
+
+def test_a_login_in_a_url_is_masked_wherever_it_is_logged(process_log) -> None:  # noqa: ANN001
+    log = logging.getLogger("app.somewhere")
+    url = httpx.URL("https://api.example.test/owner/?a=feed&u=someone&p=hunter2&feedId=9")
+    log.warning("could not reach %s", url)  # not a str: masking the arguments would miss it
+    try:
+        raise RuntimeError(f"failed for {url}")
+    except RuntimeError:
+        log.exception("poll failed")
+    text = process_log.getvalue()
+    assert "hunter2" not in text and "someone" not in text
+    assert text.count(f"u={MASK}&p={MASK}&feedId=9") >= 2
+
+
+def test_every_process_configures_its_log_here() -> None:
+    """A bare ``basicConfig`` is how the worker came to log a password."""
+    app = Path(__file__).resolve().parents[1] / "app"
+    found = {
+        path.relative_to(app).as_posix()
+        for path in app.rglob("*.py")
+        if "logging.basicConfig(" in path.read_text()
+    }
+    # ov_server is a separate image that receives audio and requests nothing.
+    assert found == {"log_redact.py", "stt/ov_server.py"}

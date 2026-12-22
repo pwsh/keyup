@@ -49,6 +49,7 @@ from watchdog.events import (
 )
 from watchdog.observers import Observer
 
+from app import log_redact
 from app.config import Settings, get_settings
 from app.db import SessionLocal
 from app.ingest import sources as source_store
@@ -589,10 +590,7 @@ def run_watcher(settings: Settings | None = None, *, root: Path | None = None) -
 
 def main() -> None:  # pragma: no cover - process entry point
     settings = get_settings()
-    logging.basicConfig(
-        level=settings.log_level.upper(),
-        format="%(asctime)s %(levelname)-5.5s [%(name)s] %(message)s",
-    )
+    log_redact.configure(settings.log_level.upper())
     run_watcher(settings)
 
 
