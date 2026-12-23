@@ -7,6 +7,20 @@ defaults or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-23
+
+### Fixed
+
+- A watched folder removed at the moment the file watcher starts (an empty day that retention
+  deletes) no longer stops the watcher from starting.
+
+### Changed
+
+- FastAPI 0.168, Starlette 1.11, uvicorn 0.58, httpx 0.29, watchdog 7.1 and zeep 5.0. The API is
+  unchanged.
+- Development tools: TypeScript 7.1, Biome 2.6, Playwright 1.66, jsdom 31.2 and jest-dom 8. jsdom
+  31.3 waits for a Vitest that can read its blobs.
+
 ## [0.3.3] - 2026-12-22
 
 ### Security

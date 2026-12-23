@@ -349,7 +349,10 @@ class IngestWatcher:
                 if self._skipped(entry.name):
                     skipped.append(entry.name)
                     continue
-                watches.append(self.observer.schedule(handler, entry.path, recursive=True))
+                try:
+                    watches.append(self.observer.schedule(handler, entry.path, recursive=True))
+                except FileNotFoundError:  # removed since the listing; nothing to watch
+                    log.info("not watching %s: it is gone", entry.path)
         if skipped:
             log.info("not watching %s under %s", ", ".join(sorted(skipped)), path)
         return watches

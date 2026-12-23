@@ -36,12 +36,12 @@ Compatibility notes:
 | charset-normalizer   | 3.5.3        | MIT                                                | https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md               |
 | click                | 8.5.1        | BSD-3-Clause                                       | https://github.com/pallets/click/                                                  |
 | defusedxml           | 0.7.1        | Python Software Foundation License                 | https://github.com/tiran/defusedxml                                                |
-| fastapi              | 0.143.2      | MIT                                                | https://github.com/fastapi/fastapi                                                 |
+| fastapi              | 0.168.4      | MIT                                                | https://github.com/fastapi/fastapi                                                 |
 | h11                  | 0.16.0       | MIT License                                        | https://github.com/python-hyper/h11                                                |
 | hatchling            | 1.33.0       | MIT                                                | https://hatch.pypa.io/latest/                                                      |
 | httpcore             | 1.0.9        | BSD-3-Clause                                       | https://www.encode.io/httpcore/                                                    |
 | httptools            | 0.9.0        | MIT                                                | https://github.com/MagicStack/httptools                                            |
-| httpx                | 0.28.1       | BSD License                                        | https://github.com/encode/httpx                                                    |
+| httpx                | 0.29.0       | BSD-3-Clause                                       | https://github.com/encode/httpx                                                    |
 | idna                 | 3.22         | BSD-3-Clause                                       | https://github.com/kjd/idna                                                        |
 | isodate              | 0.7.2        | BSD License                                        | https://github.com/gweis/isodate/                                                  |
 | lxml                 | 6.2.1        | BSD-3-Clause                                       | https://lxml.de/                                                                   |
@@ -68,7 +68,7 @@ Compatibility notes:
 | requests-toolbelt    | 1.0.0        | Apache Software License                            | https://toolbelt.readthedocs.io/                                                   |
 | rich                 | 15.0.0       | MIT License                                        | https://github.com/Textualize/rich                                                 |
 | shellingham          | 1.5.4        | ISC License (ISCL)                                 | https://github.com/sarugaku/shellingham                                            |
-| starlette            | 1.8.0        | BSD-3-Clause                                       | https://github.com/Kludex/starlette                                                |
+| starlette            | 1.11.2       | BSD-3-Clause                                       | https://github.com/Kludex/starlette                                                |
 | tomlkit              | 0.15.3       | MIT                                                | https://github.com/python-poetry/tomlkit                                           |
 | trove-classifiers    | 2026.9.21.13 | Apache Software License                            | https://github.com/pypa/trove-classifiers                                          |
 | typer                | 0.29.5       | MIT                                                | https://github.com/fastapi/typer                                                   |
@@ -76,12 +76,12 @@ Compatibility notes:
 | typing_extensions    | 4.16.0       | PSF-2.0                                            | https://github.com/python/typing_extensions                                        |
 | tzlocal              | 5.4.5        | MIT                                                | https://github.com/regebro/tzlocal/blob/master/CHANGES.txt                         |
 | urllib3              | 2.8.1        | MIT                                                | https://github.com/urllib3/urllib3/blob/main/CHANGES.rst                           |
-| uvicorn              | 0.54.0       | BSD-3-Clause                                       | https://uvicorn.dev/                                                               |
+| uvicorn              | 0.58.0       | BSD-3-Clause                                       | https://uvicorn.dev/                                                               |
 | uvloop               | 0.24.0       | Apache Software License; MIT License               | UNKNOWN                                                                            |
-| watchdog             | 6.0.0        | Apache Software License                            | https://github.com/gorakhargosh/watchdog                                           |
+| watchdog             | 7.1.1        | Apache-2.0                                         | https://github.com/gorakhargosh/watchdog                                           |
 | watchfiles           | 1.3.0        | MIT License                                        | https://github.com/samuelcolvin/watchfiles                                         |
 | websockets           | 17.4         | BSD-3-Clause                                       | https://github.com/python-websockets/websockets                                    |
-| zeep                 | 4.3.3        | MIT License                                        | https://github.com/mvantellingen/python-zeep                                       |
+| zeep                 | 5.0.0        | MIT License                                        | https://github.com/mvantellingen/python-zeep                                       |
 
 ## Frontend (npm production dependencies)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import time
 from pathlib import Path
@@ -73,3 +74,33 @@ def test_watcher_ingests_a_file_dropped_into_the_tree(
     assert call is not None, "the watcher never ingested the dropped recording"
     assert call.file_path.endswith(Path(PLAIN).name)
     assert call.talkgroup_ids == [1421]
+
+
+def test_a_directory_that_vanishes_while_the_watches_are_set_up_is_skipped(
+    settings, tmp_path, monkeypatch  # noqa: ANN001
+) -> None:
+    """Retention can remove an empty day between the listing and its watch."""
+    from app.ingest import watcher as module
+
+    tree = tmp_path / "audio"
+    for day in ("20260827", "20260828", "20260829"):
+        (tree / day).mkdir(parents=True)
+    real_scandir = module.os.scandir
+
+    def scandir_then_vanish(path):  # noqa: ANN001, ANN202
+        if path != tree:  # watchdog's own walk
+            return real_scandir(path)
+        with real_scandir(path) as entries:
+            listed = list(entries)
+        (tree / "20260828").rmdir()
+        return contextlib.nullcontext(listed)
+
+    local = settings.model_copy(update={"audio_root": tree, "ingest_scan_minutes": 60})
+    watcher = module.IngestWatcher(local, root=tree)
+    monkeypatch.setattr(module.os, "scandir", scandir_then_vanish)
+    try:
+        watcher.start(workers=1, initial_scan=False)
+        watched = {Path(w.path) for w in watcher._fallback_watches}
+    finally:
+        watcher.shutdown()
+    assert watched == {tree, tree / "20260827", tree / "20260829"}

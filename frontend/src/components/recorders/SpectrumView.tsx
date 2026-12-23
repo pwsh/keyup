@@ -26,7 +26,7 @@ const LINE_HEIGHT = 120;
 /** 0..1 position of a signed-byte dBFS value within the display window. */
 function norm(db: number): number {
   const t = (db - DB_FLOOR) / (DB_CEIL - DB_FLOOR);
-  return t < 0 ? 0 : t > 1 ? 1 : t;
+  return t < 0 ? 0 : Math.min(t, 1);
 }
 
 /** A 256-entry RGB ramp (dark → blue → cyan → green → yellow → red), built once. */
