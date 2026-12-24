@@ -47,7 +47,7 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: System packages (ffmpeg for the audio tests)
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
       - name: Install (the image's exact locked versions plus the test tools)
@@ -73,7 +73,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: npm ci
       - run: npm run lint
       - run: npm test
@@ -93,12 +93,12 @@ jobs:
       CI: "1"
       VITE_API_TARGET: ${{ inputs.e2e_api }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: npm ci
       # The screenshot run is a picture book, not a test; it stays a manual `npm run e2e:shots`.
       - run: npx playwright test --grep-invert screenshots
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-results
           path: frontend/e2e/.results
