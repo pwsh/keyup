@@ -4,6 +4,7 @@ import { useCurrentUser } from "./api/hooks";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AppLayout } from "./components/layout/AppLayout";
 import { Player } from "./components/player/Player";
+import { ScannerFeed } from "./components/player/scannerFeed";
 import { Button } from "./components/ui/Button";
 import { inputClass } from "./components/ui/Field";
 import { SkeletonText } from "./components/ui/Skeleton";
@@ -264,6 +265,7 @@ export function App() {
       </AppLayout>
       {/* One player for the whole app, so it keeps playing across navigation. */}
       <Player />
+      <ScannerFeed />
       <Toaster />
     </TooltipProvider>
   );

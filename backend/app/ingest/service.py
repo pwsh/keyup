@@ -1258,12 +1258,15 @@ def ingest_file(
         result = _ingest_new(session, path, rel, root, settings, run_id)
         session.commit()
         return result
-    except IntegrityError:
+    except IntegrityError as exc:
         # Another worker inserted this exact ``file_path`` between the check above and this
         # commit.  That is not a failure: the row exists, which is all the caller wanted
         # (M4).  It is filed as ``skipped``, the same as any path the ledger already had.
         session.rollback()
         existing = session.execute(select(Call.id).where(Call.file_path == rel)).scalar_one_or_none()
+        if existing is None:
+            # No such row, so it was some other constraint: a failure, and retryable as one.
+            return _ingest_failed(session, rel, exc, run_id)
         log.info("ingest: %s was written by another worker; skipping", rel)
         try:
             # ``ingest_file_status`` has no 'skipped' member — 'ignored' is its name for
@@ -1282,14 +1285,19 @@ def ingest_file(
         return IngestResult(status="skipped", file_path=rel, call_id=existing)
     except Exception as exc:  # noqa: BLE001 - every failure belongs in the ledger
         session.rollback()
-        message = f"{type(exc).__name__}: {exc}"
-        log.warning("ingest failed for %s: %s", rel, message)
-        try:
-            record_ledger(session, rel, "failed", run_id=run_id, error=message[:2000])
-            session.commit()
-        except Exception:  # pragma: no cover - the ledger write itself failed
-            session.rollback()
-        return IngestResult(status="failed", file_path=rel, error=message)
+        return _ingest_failed(session, rel, exc, run_id)
+
+
+def _ingest_failed(session: Session, rel: str, exc: Exception, run_id: int | None) -> IngestResult:
+    """File ``rel`` as failed, in a session already rolled back."""
+    message = f"{type(exc).__name__}: {exc}"
+    log.warning("ingest failed for %s: %s", rel, message)
+    try:
+        record_ledger(session, rel, "failed", run_id=run_id, error=message[:2000])
+        session.commit()
+    except Exception:  # pragma: no cover - the ledger write itself failed
+        session.rollback()
+    return IngestResult(status="failed", file_path=rel, error=message)
 
 
 def _ingest_new(

@@ -11,12 +11,13 @@
     "gen:api-types": "npm ci --prefix tools/openapi-gen --no-audit --no-fund && tools/openapi-gen/node_modules/.bin/openapi-typescript openapi.json --default-non-nullable false -o src/api/generated.ts && biome format --write src/api/generated.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check src e2e",
-    "lint:fix": "biome check --write src e2e",
+    "lint": "biome check src e2e e2e-phone",
+    "lint:fix": "biome check --write src e2e e2e-phone",
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
     "e2e:ui": "playwright test --ui",
+    "e2e:phone": "playwright test -c e2e-phone",
     "e2e:shots": "playwright test screenshots"
   },
   "dependencies": {

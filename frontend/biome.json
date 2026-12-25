@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "vcs": { "enabled": false, "clientKind": "git", "useIgnoreFile": false },
-  "files": { "includes": ["src/**", "!src/**/*.css", "e2e/**", "!e2e/screenshots/**", "!e2e/.results/**"] },
+  "files": { "includes": ["src/**", "!src/**/*.css", "e2e/**", "e2e-phone/**", "!e2e/screenshots/**", "!e2e/.results/**"] },
   "formatter": {
     "enabled": true,
     "indentStyle": "space",

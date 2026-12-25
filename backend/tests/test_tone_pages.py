@@ -493,6 +493,44 @@ def test_the_audio_pass_stores_the_page_and_announces_it(session, tmp_path, monk
     ]
 
 
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_failed_page_step_is_retried_once_and_then_reported(  # noqa: ANN001
+    session, tmp_path, monkeypatch, failures
+) -> None:
+    """A page nobody hears about must not be a line in a log alone."""
+    from app.audioproc import jobs
+    from app.models import ActivityEvent
+    from tests.test_audioproc import TestNoSpeechRetention, silence, tone
+
+    settings = Settings(_env_file=None, database_url=TEST_DATABASE_URL, audio_root=tmp_path)
+    page = np.concatenate([silence(0.3), tone(625, 1.0), silence(0.05), tone(750, 2.75), silence(0.4)])
+    call = TestNoSpeechRetention.seed(session, settings, page)
+    entry(session, "Riverbend FD", 625.0, 750.0)
+    announced: list[str] = []
+    monkeypatch.setattr(jobs, "notify", lambda _s, event, _payload: announced.append(event))
+    real, tries = page_service.record_pages, []
+
+    def flaky(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        tries.append(1)
+        if len(tries) <= failures:
+            raise RuntimeError("injected")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jobs.page_service, "record_pages", flaky)
+    jobs.process_call(session, call, settings)
+    session.commit()
+
+    assert len(tries) == 2
+    assert call.processed_path is not None, "the audio pass itself is not lost"
+    errors = session.scalars(select(ActivityEvent).where(ActivityEvent.kind == "page.failed")).all()
+    if failures == 1:
+        assert announced == ["call.paged"]
+        assert errors == []
+    else:
+        assert announced == []
+        assert [(e.level, e.call_id) for e in errors] == [("error", call.id)]
+
+
 def _subscribe(session, events: str = "call.paged") -> None:  # noqa: ANN001
     """Turn the outbound webhook on the way an operator does — through the settings table."""
     from app import runtime_settings

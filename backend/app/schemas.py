@@ -3712,6 +3712,7 @@ class HealthConditionOut(BaseModel):
         "ingest_lag",
         "stt_backlog",
         "backup_stale",
+        "audio_backup_stale",
         "stt_failed",
         "audio_failed",
         "webhook_failed",

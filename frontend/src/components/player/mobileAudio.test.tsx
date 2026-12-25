@@ -15,7 +15,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Call } from "../../api/types";
-import { usePlayerStore } from "../../state/player";
+import { AUTO_PLAY_HOLD_MS, usePlayerStore } from "../../state/player";
 import { Providers, renderWithProviders } from "../../test/render";
 import { Player } from "./Player";
 import { isAudioUnlocked, resetAudioUnlock } from "./unlock";
@@ -136,7 +136,7 @@ describe("the player's media element", () => {
       usePlayerStore.setState({ live: true, autoPlayNew: true });
       usePlayerStore.getState().liveArrived(CALL(9));
     });
-    await act(async () => {});
+    await act(() => new Promise((resolve) => setTimeout(resolve, AUTO_PLAY_HOLD_MS + 50)));
 
     expect(plays).toHaveBeenCalled();
     expect(usePlayerStore.getState().playing).toBe(true);

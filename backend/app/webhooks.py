@@ -68,6 +68,7 @@ from sqlalchemy.orm import Session
 from app.alerts import call_pages, scrub_secrets
 from app.config import Settings, get_settings
 from app.db import SessionLocal
+from app.ingest.flow import priority_class
 from app.models import WEBHOOK_EVENTS, Call, ExternalLink, Radio, Talkgroup, WebhookDelivery
 from app.runtime_settings import effective_settings
 
@@ -191,9 +192,11 @@ def call_in_scope(
     """
     if scope == "all":
         return True
+    # The class, not the word: ``urgent`` and a bare queue number are live traffic too.
+    live = priority_class(priority) == "live"
     if scope == "live":
-        return priority == "live"
-    if scope == "live+linked" and priority == "live":
+        return live
+    if scope == "live+linked" and live:
         return True
     return _has_link(session, call_id)
 

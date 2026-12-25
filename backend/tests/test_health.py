@@ -272,6 +272,62 @@ def test_stt_backlog_counts_live_and_parked_jobs_and_never_the_backlog_band(sess
     assert raised[0].observation.value == pytest.approx(45.0, abs=0.2)
 
 
+def test_an_audio_backup_that_stopped_is_raised_once_one_has_run(session, tmp_path) -> None:  # noqa: ANN001
+    """Most installs have no second disk to copy to, so only a copy that stopped is news."""
+    from app.health import check
+    from app.models import HealthCondition
+
+    now = datetime.now(UTC)
+    settings = make_settings(tmp_path, health_backup_max_age_hours=30)
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    (backups / "keyup-20260923T021500Z.json").write_text("{}")
+    assert check(session, settings, now=now) == []
+    assert session.get(HealthCondition, "audio_backup_stale") is None
+
+    marker = backups / "audio-backup.json"
+    marker.write_text("{}")
+    assert check(session, settings, now=now) == []
+
+    stamp = (now - timedelta(hours=40)).timestamp()
+    os.utime(marker, (stamp, stamp))
+    raised = check(session, settings, now=now)
+    assert [(t.observation.check, t.state) for t in raised] == [("audio_backup_stale", "raised")]
+    assert "40 h old" in raised[0].observation.message
+
+
+def test_the_audio_backup_script_marks_only_a_finished_copy(tmp_path) -> None:  # noqa: ANN001
+    import shutil
+    import subprocess
+
+    if shutil.which("rsync") is None:
+        pytest.skip("rsync is not installed")
+    script = Path(__file__).resolve().parents[2] / "deploy/backup/keyup-audio-backup.sh"
+    root, target, marks = tmp_path / "audio", tmp_path / "copy", tmp_path / "marks"
+    (root / "day").mkdir(parents=True)
+    marks.mkdir()
+    (root / "day" / "a.mp3").write_bytes(b"original")
+    (root / "day" / "a.proc.mp3").write_bytes(b"processed")
+    env = {
+        **os.environ,
+        "KEYUP_AUDIO_ROOT": str(root),
+        "KEYUP_AUDIO_BACKUP_TARGET": str(target),
+        "KEYUP_BACKUP_DIR": str(marks),
+        "KEYUP_AUDIO_BACKUP_LOCK": str(tmp_path / "lock"),
+    }
+
+    def run(*args: str, **extra: str) -> int:
+        command = ["bash", str(script), *args]
+        return subprocess.run(command, env={**env, **extra}, capture_output=True, check=False).returncode
+
+    assert run("--dry-run") == 0
+    assert run(KEYUP_AUDIO_BACKUP_TARGET="/proc/nowhere") != 0
+    assert list(marks.iterdir()) == []
+    assert run() == 0
+    assert [p.name for p in (target / "day").iterdir()] == ["a.mp3"]
+    assert "finished_at" in json.loads((marks / "audio-backup.json").read_text())
+
+
 def test_backup_age_comes_from_the_newest_manifest(session, tmp_path) -> None:  # noqa: ANN001
     from app.health import check
     from app.models import HealthCondition

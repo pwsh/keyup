@@ -14,6 +14,7 @@ import { compareNewestFirst, isOlderCopy } from "../components/calls/liveCalls";
 import { mergeByTgid } from "../components/calls/SelectedTalkgroups";
 import { useFreshIds } from "../components/calls/useFreshIds";
 import { PageHeader } from "../components/layout/PageHeader";
+import { scannerParamsOf, useScannerHandOff } from "../components/player/scannerFeed";
 import { Button } from "../components/ui/Button";
 import { Card, CardHeader } from "../components/ui/Card";
 import { Chip } from "../components/ui/Chip";
@@ -104,8 +105,6 @@ export function Live() {
   const autoPlayNew = usePlayerStore((state) => state.autoPlayNew);
   const setLive = usePlayerStore((state) => state.setLive);
   const setAutoPlayNew = usePlayerStore((state) => state.setAutoPlayNew);
-  const liveArrived = usePlayerStore((state) => state.liveArrived);
-  const supersededInPlayer = usePlayerStore((state) => state.superseded);
   const select = usePlayerStore((state) => state.select);
   const togglePlay = usePlayerStore((state) => state.toggle);
   const currentId = usePlayerStore((state) => state.current?.id ?? null);
@@ -129,7 +128,8 @@ export function Live() {
   // search starts an empty list, while a rolling window re-read on resume keeps it. The
   // categories ride along because a changed default listen leaves the URL clean, and the
   // day because Today is another question once midnight passes.
-  const feed = useLiveFeed(params, live && !paused, `${query}#${filters.category.join(",")}#${day}`);
+  const question = `${query}#${filters.category.join(",")}`;
+  const feed = useLiveFeed(params, live && !paused, `${question}#${day}`);
 
   /**
    * What the stream missed while the page was asleep.
@@ -183,12 +183,6 @@ export function Live() {
     return ids;
   }, [feed.events]);
 
-  // Out of the player's queue too, so previous/next and continuous play never reach a
-  // copy. The call actually loaded is left where it is — the store refuses that one.
-  useEffect(() => {
-    for (const id of superseded) supersededInPlayer(id);
-  }, [superseded, supersededInPlayer]);
-
   const calls = useMemo(() => {
     const seen = new Set<number>();
     const result: Call[] = [];
@@ -228,11 +222,24 @@ export function Live() {
     return result;
   }, [feed.events, backfillItems, superseded, currentId]);
 
-  // Hand every arrival to the player, which decides whether to queue or play it.
-  // Only a genuinely new head counts: a backfill after a suspension re-sorts the list
-  // without anything having *arrived*, and must not auto-play a call from ten minutes
-  // ago as though it had just come over the air.
-  const announcedId = useRef<number | null>(null);
+  // Hand every arrival to the player, which decides whether to queue or play it. While this
+  // page is open its own feed does that; when it is left, the one at the app root carries on
+  // with the same filters, unless the feed was paused here.
+  useScannerHandOff(feed.events);
+  const setScanner = usePlayerStore((state) => state.setScanner);
+  const following = useRef({ params, paused });
+  following.current = { params, paused };
+  useEffect(() => {
+    setScanner(null, true);
+    return () => setScanner(scannerParamsOf(following.current.params), following.current.paused);
+  }, [setScanner]);
+  // Calls still waiting under the old filters are not what was just asked for.
+  const askedFor = useRef(question);
+  useEffect(() => {
+    if (askedFor.current === question) return;
+    askedFor.current = question;
+    usePlayerStore.setState({ waiting: [] });
+  }, [question]);
   const streamedIds = useMemo(() => {
     const ids = new Set<number>();
     for (const event of feed.events) if ("call" in event) ids.add(event.call.id);
@@ -252,15 +259,6 @@ export function Live() {
     for (const id of arrived) heard.add(id);
     markFresh(arrived);
   }, [streamedIds, markFresh]);
-
-  useEffect(() => {
-    const newest = calls[0];
-    if (!newest || newest.id === announcedId.current) return;
-    announcedId.current = newest.id;
-    // A head the archive supplied (the arrival or resume backfill) is history, not news.
-    if (!streamedIds.has(newest.id)) return;
-    liveArrived(newest);
-  }, [calls, streamedIds, liveArrived]);
 
   const seedItems = activeSeed.isPlaceholderData ? undefined : activeSeed.data?.items;
   const active = useMemo(() => {

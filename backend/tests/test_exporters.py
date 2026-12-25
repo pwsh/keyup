@@ -4570,3 +4570,30 @@ def test_repoint_does_not_move_a_row_the_worker_just_uploaded(session, tmp_path)
         (loser_id, "uploaded", None),
         (winner_id, "skipped", ledger.duplicate_upload_reason(loser_id)),
     }
+
+
+@pytest.mark.parametrize("sent", ["uploaded", "ambiguous"])
+def test_a_sent_copy_takes_back_the_new_primarys_place_in_the_queue(session, tmp_path, sent) -> None:  # noqa: ANN001
+    """Both copies had a row: the one already sent must stop the other from being sent too."""
+    from app.exporters.ledger import AMBIGUOUS_PREFIX, duplicate_upload_reason, repoint_exports
+
+    loser = seed_call(session, root=tmp_path)
+    winner = seed_call(session, root=tmp_path)
+    now = datetime.now(UTC)
+    mine = CallExport(call_id=loser.id, service="broadcastify", status="uploaded", next_attempt_at=now)
+    if sent == "ambiguous":
+        mine.status, mine.last_error = "pending", f"{AMBIGUOUS_PREFIX}no answer"
+    theirs = CallExport(call_id=winner.id, service="broadcastify", status="pending", next_attempt_at=now)
+    other = CallExport(call_id=winner.id, service="openmhz", status="pending", next_attempt_at=now)
+    session.add_all([mine, theirs, other])
+    session.commit()
+
+    repoint_exports(session, winner_id=winner.id, loser_id=loser.id)
+    session.commit()
+
+    for row in (mine, theirs, other):
+        session.refresh(row)
+    assert (theirs.status, theirs.skip_reason) == ("skipped", duplicate_upload_reason(loser.id))
+    assert mine.status == ("uploaded" if sent == "uploaded" else "pending")
+    assert mine.call_id == loser.id
+    assert other.status == "pending", "another service is none of its business"

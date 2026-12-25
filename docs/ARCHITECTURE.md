@@ -495,7 +495,7 @@ filters repeated (`talkgroup=1101&talkgroup=1102`), `X-Total-Count` header, ETag
 - `GET /calls/{id}/transcripts`, `POST /calls/{id}/transcribe` (enqueue, optional backend/model), `PATCH /calls/{id}`
   (notes, tags, starred, transcript text correction), `DELETE /calls/{id}` (admin).
 - `GET /calls/export?format=csv|json|ndjson` — streamed, **uncapped**; `POST /exports` — async job that zips audio +
-  metadata for a filter, `GET /exports/{id}` status/download.
+  metadata for a filter, `GET /exports/{id}` status/download (both need `read`, even with guest reads open).
 - `GET /calls/transcript?format=txt|html` — a readable transcript of the filtered calls (`app/transcript_export.py`):
   oldest first whatever `sort` says, every talkgroup interleaved, one line per call
   (`HH:MM:SS  talkgroup  radio  (6.2 s)  text`, dated when the window crosses midnight). A call without text keeps

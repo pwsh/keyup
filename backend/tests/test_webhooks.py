@@ -761,3 +761,17 @@ def test_backoff_widens_and_is_capped() -> None:
     assert webhooks.backoff_seconds(1) == 60
     assert webhooks.backoff_seconds(2) == 120
     assert webhooks.backoff_seconds(99) == webhooks.MAX_BACKOFF_S
+
+
+@pytest.mark.parametrize("scope", ["live", "live+linked"])
+def test_live_means_the_class_not_the_word(session, scope: str) -> None:  # noqa: ANN001
+    """``urgent`` and a bare queue number below the backlog band are live traffic too."""
+    _configure(session, events="call.transcribed", scope=scope)
+    sent = {
+        priority: webhooks.enqueue_call_event(
+            session, "call.transcribed", _call(session, index=i, priority=priority).id
+        )
+        is not None
+        for i, priority in enumerate(["urgent", "40", "600", "bulk"], start=1)
+    }
+    assert sent == {"urgent": True, "40": True, "600": False, "bulk": False}

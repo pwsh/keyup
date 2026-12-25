@@ -7,6 +7,49 @@ defaults or the API; such changes are listed under **Changed**.
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-25
+
+### Security
+
+- Export bundles (`/api/exports`) can only be listed, read and downloaded with the `read` scope. While
+  guests could read the archive they could also reach bundles, which hold what the signed-in creator
+  sees: radio names, notes and hidden talkgroups.
+
+### Fixed
+
+- Auto-play of new calls plays every call. One that arrived while another was playing was never
+  played, and with continuous playback on the player went back to older calls instead. Up to 20 calls
+  wait their turn; encrypted calls and backlog uploads are skipped.
+- Auto-play carries on when you leave the Live page, with the same filters.
+- A new call is played with leveled audio and softened tones. Auto-play waits one second for that copy,
+  and browsers no longer keep the original recording in its place for up to a year.
+- Choosing another call while one is still loading no longer stops playback.
+- A slow audio or export download no longer holds a database connection that uploads need, and at most
+  four guest exports stream at once.
+- An export bundle cut short by a restart is marked failed and its partial file deleted. It stayed
+  "running" for ever.
+- A call recorded twice is no longer uploaded twice to Broadcastify or OpenMHz when the better copy
+  arrives after the first was sent and is itself already waiting to be sent.
+- A page is no longer lost to a passing database error: matching the tones to a department is tried
+  a second time, and a page that still cannot be stored is reported under Activity.
+- A watched file that fails on a database rule is recorded as failed, and can be retried. It was
+  recorded as already ingested.
+- `webhook_call_scope = live` also sends calls pushed as `urgent` or with a numeric priority in the
+  live range.
+- Scheduled work that starts a few seconds late on a busy machine runs instead of being skipped.
+
+### Added
+
+- `keyup-audio-backup.timer` copies the recordings to another disk or machine every night, and the
+  `audio_backup_stale` health alert says when it stops (`docs/OPERATIONS.md` §7.2).
+- `npm run e2e:phone` tests listening in the browser engines phones use, with their autoplay rules
+  on. It needs no running archive and is part of CI.
+
+### Changed
+
+- The worker's log no longer has two lines for every scheduled run, about nine tenths of it.
+- The database connection pool grows with `STT_WORKERS`.
+
 ## [0.3.4] - 2026-12-23
 
 ### Fixed

@@ -5592,7 +5592,7 @@
           "calls"
         ],
         "summary": "Download a finished export bundle",
-        "description": "The zip, once the job is `done`. Bundles are deleted by a nightly vacuum after `EXPORT_KEEP_DAYS`, after which this answers 410. Downloading needs a credential exactly when reading the archive does — the bundle holds the same recordings the rest of the API serves, no more.",
+        "description": "The zip, once the job is `done`. Bundles are deleted by a nightly vacuum after `EXPORT_KEEP_DAYS`, after which this answers 410. Listing, reading and downloading bundles always need the `read` scope, even where guests may read the archive: a bundle holds what its creator could see, radio names, notes and hidden talkgroups included.",
         "operationId": "export_download_api_exports__export_id__download_get",
         "parameters": [
           {
@@ -29892,6 +29892,7 @@
               "ingest_lag",
               "stt_backlog",
               "backup_stale",
+              "audio_backup_stale",
               "stt_failed",
               "audio_failed",
               "webhook_failed",

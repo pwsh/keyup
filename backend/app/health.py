@@ -21,6 +21,10 @@ subject, whether each is wrong (``health_conditions``):
     the newest database-backup manifest ``deploy/backup/keyup-db-backup.sh`` wrote into
     ``BACKUP_DIR`` is older than ``health_backup_max_age_hours``.  Skipped when the
     directory is not mounted into the worker;
+``audio_backup_stale``
+    ``deploy/backup/keyup-audio-backup.sh`` last finished longer ago than the same limit.
+    Only once it has finished at least one copy: it needs a second place to copy to, which
+    most installs do not have, and never having had one is not a fault;
 ``stt_failed``, ``audio_failed``, ``webhook_failed``, ``export_failed``
     ``health_failed_jobs`` or more transcription jobs, audio passes, webhook deliveries or
     exports have failed for good in the last ``health_failed_window_hours``.  Only recent
@@ -103,6 +107,7 @@ CHECKS = (
     "ingest_lag",
     "stt_backlog",
     "backup_stale",
+    "audio_backup_stale",
     "stt_failed",
     "audio_failed",
     "webhook_failed",
@@ -131,6 +136,7 @@ RAISE_LEVEL = {
     "ingest_lag": "error",
     "stt_backlog": "warn",
     "backup_stale": "warn",
+    "audio_backup_stale": "warn",
     "stt_failed": "warn",
     "audio_failed": "warn",
     "webhook_failed": "warn",
@@ -142,6 +148,7 @@ TITLES = {
     "ingest_lag": "no new calls",
     "stt_backlog": "transcription stalled",
     "backup_stale": "database backup overdue",
+    "audio_backup_stale": "audio backup overdue",
     "stt_failed": "transcriptions failing",
     "audio_failed": "audio processing failing",
     "webhook_failed": "webhook deliveries failing",
@@ -156,7 +163,7 @@ class Observation:
     key: str
     check: str
     bad: bool
-    #: minutes (hours for ``backup_stale``, a count for ``*_failed``); ``None`` when there is
+    #: minutes (hours for the backup checks, a count for ``*_failed``); ``None`` when there is
     #: nothing to measure
     value: float | None
     message: str
@@ -454,6 +461,32 @@ def _failed(session: Session, settings: Settings, now: datetime) -> list[Observa
     return out
 
 
+#: What ``keyup-audio-backup.sh`` writes beside the database manifests when a copy finishes.
+AUDIO_BACKUP_MARKER = "audio-backup.json"
+
+
+def _audio_backup(directory: Path, threshold: int, now: datetime) -> list[Observation]:
+    try:
+        finished = datetime.fromtimestamp((directory / AUDIO_BACKUP_MARKER).stat().st_mtime, UTC)
+    except OSError:
+        return []  # never run here; a directory that cannot be read is `backup_stale`'s to report
+    age = round((now - finished).total_seconds() / 3600, 1)
+    bad = age > threshold
+    return [
+        Observation(
+            key="audio_backup_stale",
+            check="audio_backup_stale",
+            bad=bad,
+            value=age,
+            message=(
+                f"the last finished audio backup is {age:.0f} h old (threshold {threshold} h)"
+                if bad
+                else f"the last finished audio backup is {age:.1f} h old"
+            ),
+        )
+    ]
+
+
 def observe(session: Session, settings: Settings, now: datetime) -> list[Observation]:
     """Every subject every switched-on check watches, measured now."""
     out: list[Observation] = []
@@ -465,6 +498,7 @@ def observe(session: Session, settings: Settings, now: datetime) -> list[Observa
         out += _stt(session, settings.health_stt_backlog_minutes, now)
     if settings.health_backup_max_age_hours > 0:
         out += _backup(Path(settings.backup_dir), settings.health_backup_max_age_hours, now)
+        out += _audio_backup(Path(settings.backup_dir), settings.health_backup_max_age_hours, now)
     if settings.health_failed_jobs > 0:
         out += _failed(session, settings, now)
     return out

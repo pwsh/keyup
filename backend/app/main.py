@@ -275,6 +275,21 @@ def _apply_edge_configuration() -> None:
         session.close()
 
 
+def _fail_interrupted_exports() -> None:
+    """Say so on the export bundles the last shutdown cut short; never raises."""
+    from app import exports  # noqa: PLC0415
+    from app.db import SessionLocal  # noqa: PLC0415
+
+    session = SessionLocal()
+    try:
+        exports.fail_interrupted(session)
+    except Exception:  # noqa: BLE001 - a stale export row is not worth the API for
+        log.warning("api.startup could not check for interrupted exports", exc_info=True)
+        session.rollback()
+    finally:
+        session.close()
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> Any:
     configure_logging()
@@ -292,6 +307,7 @@ async def lifespan(application: FastAPI) -> Any:
     # and nothing else.
     bus.start()
     _apply_edge_configuration()
+    _fail_interrupted_exports()
     try:
         yield
     finally:

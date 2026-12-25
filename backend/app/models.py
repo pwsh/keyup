@@ -2914,7 +2914,7 @@ class HealthCondition(Base):
     """One thing the worker's health check watches, and whether it is wrong right now.
 
     :mod:`app.health` keeps one row per subject — ``ingest_lag``, ``stt_backlog``,
-    ``backup_stale``, the four ``*_failed`` checks, and ``recorder_silent:<instance_id>`` per hot recorder — and this row
+    ``backup_stale``, ``audio_backup_stale``, the four ``*_failed`` checks, and ``recorder_silent:<instance_id>`` per hot recorder — and this row
     is the alert's memory: an alert is raised when ``active`` goes false → true and cleared
     when it goes back, so a worker restart neither repeats nor forgets an alert.
     ``good_since`` is when the subject was first seen healthy again while still active; it

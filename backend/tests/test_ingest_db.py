@@ -676,3 +676,20 @@ def test_two_workers_racing_one_recording_write_one_call(session, settings, fixt
     calls = session.execute(select(Call)).scalars().all()
     assert len(calls) == 1, [r.status for r in results]
     assert sorted(r.status for r in results) == ["ingested", "skipped"]
+
+
+def test_an_integrity_error_that_is_not_a_race_is_a_failure(session, settings, fixture_audio, monkeypatch) -> None:  # noqa: ANN001
+    """Only a row that is really there means "another worker did it"; the rest must be retryable."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.ingest import service
+
+    def violates(*_args, **_kwargs):  # noqa: ANN002, ANN003, ANN202
+        raise IntegrityError("INSERT INTO calls", {}, Exception("some other constraint"))
+
+    monkeypatch.setattr(service, "_ingest_new", violates)
+    result = ingest_file(session, fixture_audio / LONGEST, settings=settings, audio_root=fixture_audio)
+    assert result.status == "failed"
+    assert "IntegrityError" in result.error
+    row = session.scalars(select(IngestFile)).one()
+    assert row.status == "failed"

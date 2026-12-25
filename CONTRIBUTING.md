@@ -35,8 +35,8 @@ make test                    # backend suite against the test Postgres
 cd frontend && npm run lint && npm test && npm run build
 ```
 
-The Playwright suite (`make e2e`) reads a live archive and is not part of CI; run it when you change
-the UI. See `frontend/README.md`.
+The phone listening test (`npm run e2e:phone`) runs in CI. The other Playwright suite (`make e2e`)
+reads a live archive and is not part of CI; run it when you change the UI. See `frontend/README.md`.
 
 ## Conventions
 

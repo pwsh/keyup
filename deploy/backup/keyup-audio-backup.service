@@ -1,0 +1,22 @@
+# The nightly copy of the recordings to another disk or machine (docs/OPERATIONS.md §7.2).
+# Install on the Docker host, from the checkout:
+#   install -m 644 deploy/backup/keyup-audio-backup.{service,timer} /etc/systemd/system/
+#   echo 'KEYUP_AUDIO_BACKUP_TARGET=user@host:/path' > /etc/keyup-audio-backup.env
+#   systemctl daemon-reload && systemctl enable --now keyup-audio-backup.timer
+# KEYUP_DIR is the keyup checkout the script runs from.  The target must not be on the disk
+# the archive is on.
+[Unit]
+Description=Keyup audio backup (rsync of the original recordings)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+Environment=KEYUP_DIR=/opt/keyup
+Environment=KEYUP_BACKUP_DIR=/srv/keyup/backups/db
+EnvironmentFile=/etc/keyup-audio-backup.env
+ExecStart=/bin/bash ${KEYUP_DIR}/deploy/backup/keyup-audio-backup.sh
+# The first copy of a large archive takes many hours; later ones take minutes.
+TimeoutStartSec=infinity

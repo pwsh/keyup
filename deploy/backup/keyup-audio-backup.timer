@@ -1,0 +1,12 @@
+[Unit]
+Description=Nightly Keyup audio backup
+
+[Timer]
+# 04:30 local: after the database backup (02:30) and the worker's nightly passes, so files the
+# retention pass is removing are not copied half way through it.
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

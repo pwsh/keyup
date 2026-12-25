@@ -449,6 +449,20 @@ journalctl -u keyup-db-backup.service -n 20        # last run
 By hand: `deploy/backup/keyup-db-backup.sh` from the checkout, as root (same environment
 knobs).
 
+**The recordings, once you have somewhere to put them.** `keyup-audio-backup.timer` (04:30 host
+time) runs `keyup-audio-backup.sh`, which copies the originals with rsync and never deletes at
+the target:
+
+```bash
+install -m 644 deploy/backup/keyup-audio-backup.{service,timer} /etc/systemd/system/
+echo 'KEYUP_AUDIO_BACKUP_TARGET=user@host:/path' > /etc/keyup-audio-backup.env
+systemctl daemon-reload && systemctl enable --now keyup-audio-backup.timer
+systemctl start --no-block keyup-audio-backup.service   # the first copy takes hours
+```
+
+It runs as root, so for `user@host:` root needs a key that host accepts. A finished copy writes
+`audio-backup.json` beside the database manifests, and `audio_backup_stale` (§7.4) watches it.
+
 ### 7.3 The restore drill
 
 `deploy/backup/keyup-restore-drill.sh [DUMP]` proves a dump restores. With no argument it
@@ -527,6 +541,7 @@ runtime settings (Admin → Settings → Health); 0 switches a check off.
 | `ingest_lag` | no call at all recorded (longest real quiet in 14 days: 13.5 min) | 20 min |
 | `stt_backlog` | the oldest live-band transcription job — queued and due, or parked by an STT outage — has waited this long; backlog-band work never counts | 30 min |
 | `backup_stale` | the newest manifest in `BACKUP_DIR` is older than this (skipped if the directory is not mounted into the worker; compose mounts `.env`'s `BACKUP_DIR`, default `/srv/keyup/backups/db`, read-only — §7.2) | 30 h |
+| `audio_backup_stale` | the last finished audio copy is older than the same limit; watched only after the first one finishes (§7.2) | 30 h |
 | `stt_failed`, `audio_failed`, `webhook_failed`, `export_failed` | at least `health_failed_jobs` transcription jobs, audio passes, webhook deliveries or exports (each counted alone) failed for good in the last `health_failed_window_hours` | 10 in 24 h |
 
 The `*_failed` checks count recent failures only, so rows parked long ago do not keep an alarm

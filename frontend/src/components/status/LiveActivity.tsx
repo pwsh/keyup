@@ -452,6 +452,7 @@ const HEALTH_TITLE: Record<HealthCondition["check"], string> = {
   ingest_lag: "No new calls",
   stt_backlog: "Transcription stalled",
   backup_stale: "Backup overdue",
+  audio_backup_stale: "Audio backup overdue",
   stt_failed: "Transcriptions failing",
   audio_failed: "Audio processing failing",
   webhook_failed: "Webhook deliveries failing",

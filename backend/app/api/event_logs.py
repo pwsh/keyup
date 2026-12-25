@@ -264,11 +264,9 @@ def download_event_log(archive_id: int, db: DbSession, principal: AdminPrincipal
     path = Path(archive.path)
     if not path.is_file():
         raise HTTPException(status_code=410, detail="that event log is no longer on disk")
-    return FileResponse(
-        path,
-        media_type="application/gzip",
-        filename=f"{archive.instance}-{archive.date.isoformat()}{SUFFIX}",
-    )
+    filename = f"{archive.instance}-{archive.date.isoformat()}{SUFFIX}"
+    db.close()  # not held while the body is sent, see app.api.calls.call_audio
+    return FileResponse(path, media_type="application/gzip", filename=filename)
 
 
 __all__ = ["admin_router", "router"]

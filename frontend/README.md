@@ -78,6 +78,13 @@ worth knowing about: `src/help/help.test.ts` asserts every `Button`, `Chip`,
 `Switch` and `InfoDot` in the app carries an explanation and that every id it
 references exists, and `src/api/types.test.ts` is the contract test above.
 
+### On a phone
+
+`npm run build && npm run e2e:phone` opens the build in WebKit (the engine of every iPhone browser)
+and mobile Chromium, taps auto-play once, and checks that every call that arrives plays, in order
+and processed. `e2e-phone/server.mjs` stands in for the API, so it runs in CI. It is not an iPhone:
+a locked screen and the silent switch still need one.
+
 ### End to end
 
 `npm run e2e` starts a dev server with `VITE_MOCK=0`, points it at

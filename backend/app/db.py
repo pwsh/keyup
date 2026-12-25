@@ -21,11 +21,22 @@ from app.config import get_settings
 #: Postgres channel the ingest worker notifies and the API listens on (§5.1 step 6).
 EVENT_CHANNEL = "keyup_events"
 
+
+def pool_overflow(stt_workers: int) -> int:
+    """Connections past the first five: ten, or enough for every transcription thread.
+
+    The worker runs its audio, alert, export and webhook passes beside those threads, and a
+    pass that finds the pool empty waits up to 30 s and then fails.  They are opened on
+    demand, so an API process given the same number does not use it.
+    """
+    return max(10, stt_workers + 5)
+
+
 engine = create_engine(
     get_settings().database_url,
     pool_pre_ping=True,
     pool_size=5,
-    max_overflow=10,
+    max_overflow=pool_overflow(get_settings().stt_workers),
     future=True,
 )
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)

@@ -126,6 +126,7 @@ export function Player() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    let superseded = false;
     if (playing) {
       // A context suspended by the browser (or by us, on close) would feed a
       // claimed element into silence; waking it is free when there is no graph.
@@ -142,11 +143,20 @@ export function Player() {
             if (audioGraphSilent(audio)) noteAudioBlocked();
           },
           (error: unknown) => {
-            usePlayerStore.setState({ playing: false });
+            // Another call was chosen while this one was loading, which aborts it. The new
+            // one has its own play(); stopping here would stop that.
+            if (superseded) return;
             // A phone that has not been tapped yet refuses, by name. Every other
             // reason — a decode failure, a call whose file has gone — is the
             // element's own problem and must not put a "tap here" prompt on screen.
             const name = error instanceof Error ? error.name : "";
+            const { autoPlayNew: scanner, waiting, ended } = usePlayerStore.getState();
+            // In scanner mode a call that will not play must not hold up the ones behind it.
+            if (name !== "NotAllowedError" && scanner && waiting.length > 0) {
+              ended();
+              return;
+            }
+            usePlayerStore.setState({ playing: false });
             if (name === "NotAllowedError") noteAudioBlocked();
           },
         );
@@ -154,6 +164,9 @@ export function Player() {
     } else {
       audio.pause();
     }
+    return () => {
+      superseded = true;
+    };
   }, [playing, current?.id]);
 
   useEffect(() => {

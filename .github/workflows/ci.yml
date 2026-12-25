@@ -79,6 +79,25 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  phone:
+    name: phone (Playwright, WebKit and mobile Chromium, stand-in API)
+    runs-on: ubuntu-latest
+    # The same image as `e2e` below: browsers pinned to the @playwright/test version.
+    container: mcr.microsoft.com/playwright:v1.66.1-noble
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      CI: "1"
+      # WebKit will not start as root in a home that belongs to someone else.
+      HOME: /root
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci
+      - run: npm run build
+      - run: npm run e2e:phone
+
   e2e:
     name: e2e (Playwright, read-only, against a live API)
     if: github.event_name == 'workflow_dispatch' && inputs.e2e_api != ''

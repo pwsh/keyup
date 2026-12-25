@@ -5,8 +5,8 @@ Two shapes, because two different jobs:
 * ``GET /api/calls/export?format=csv|json|ndjson`` streams *metadata* for the current
   filter with no row cap.  It opens its own session and iterates a server-side cursor, so
   a 8 000-row export costs a constant amount of memory and starts sending immediately.
-  (A ``StreamingResponse`` body runs after FastAPI has torn down the request's
-  dependencies, so borrowing the request session would be a use-after-close.)
+  (FastAPI keeps the request's session until the body has been sent, so the route closes
+  that one first: a download must not hold two pooled connections.)
 * ``POST /api/exports`` queues a bundle: a background thread zips every matching MP3
   together with ``calls.csv`` and ``transcripts.json`` into ``EXPORT_DIR``.  Progress and
   the result live in ``export_jobs`` so the job survives the request that started it.
@@ -230,6 +230,48 @@ def stream_json(f: CallFilters, settings: Settings | None = None) -> Iterator[by
         yield b"]"
     finally:
         session.close()
+
+
+#: How many guest downloads may stream at once.  Each holds a pooled connection until its
+#: client has read the last row, and the pool is the one recorder uploads use.
+GUEST_STREAMS = 4
+_guest_streams = threading.BoundedSemaphore(GUEST_STREAMS)
+
+
+class TooManyGuestStreams(Exception):
+    """:data:`GUEST_STREAMS` guest downloads are already running."""
+
+
+class GuestStream:
+    """``chunks``, holding one guest place until it ends, fails or is dropped.
+
+    An object rather than a generator: a generator that is never started never runs its
+    ``finally``, and a client can go away before the first chunk is asked for.
+    """
+
+    def __init__(self, chunks: Iterator[bytes | str]) -> None:
+        self._held = _guest_streams.acquire(blocking=False)
+        self._chunks = chunks
+        if not self._held:
+            raise TooManyGuestStreams
+
+    def __iter__(self) -> GuestStream:
+        return self
+
+    def __next__(self) -> bytes | str:
+        try:
+            return next(self._chunks)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._held:
+            self._held = False
+            _guest_streams.release()
+
+    def __del__(self) -> None:
+        self.close()
 
 
 STREAMERS = {"csv": stream_csv, "ndjson": stream_ndjson, "json": stream_json}
@@ -457,6 +499,29 @@ def start_job(job_id: str) -> threading.Thread:
     return thread
 
 
+def fail_interrupted(session: Session, settings: Settings | None = None) -> int:
+    """Fail the bundles a restart cut short and delete their partial zips.  Returns how many.
+
+    The build runs in a thread of the API process, so at start-up nothing is building: a job
+    still ``queued`` or ``running`` belongs to a process that has gone, and would say so for
+    ever.  The nightly vacuum never sees its file either, because only a finished job names one.
+    """
+    settings = effective_settings(session, base=settings)
+    jobs = session.scalars(select(ExportJob).where(ExportJob.status.in_(("queued", "running")))).all()
+    for job in jobs:
+        job.status = "failed"
+        job.error = "Keyup restarted before the bundle was finished. Start it again."
+        job.finished_at = datetime.now(UTC)
+        try:
+            (export_dir(settings) / f"keyup-export-{job.id}.zip").unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("export: could not remove the partial bundle of job %s: %s", job.id, exc)
+    if jobs:
+        session.commit()
+        log.info("export: %d bundle(s) were cut short by a restart", len(jobs))
+    return len(jobs)
+
+
 def vacuum_bundles(session: Session, settings: Settings | None = None) -> int:
     """Delete finished bundles older than ``EXPORT_KEEP_DAYS``.  Returns how many went.
 
@@ -514,10 +579,13 @@ def job_out(job: ExportJob) -> dict[str, Any]:
 __all__ = [
     "EXPORT_HEADER",
     "ExportTooLarge",
+    "GuestStream",
+    "TooManyGuestStreams",
     "bundle_audio_name",
     "MEDIA_TYPES",
     "STREAMERS",
     "create_job",
+    "fail_interrupted",
     "export_dir",
     "export_filename",
     "export_object",

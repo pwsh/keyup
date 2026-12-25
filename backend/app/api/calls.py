@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import Iterator
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,7 +37,7 @@ from app.audio import (
     prune_empty_dirs,
     resolve_playback,
 )
-from app.auth import AdminPrincipal, OptionalPrincipal, Principal, WritePrincipal
+from app.auth import AdminPrincipal, OptionalPrincipal, Principal, ReadPrincipal, WritePrincipal
 from app.config import get_settings
 from app.db import get_session, lock_calls, notify
 from app.ingest.reconcile import make_primary
@@ -67,9 +68,13 @@ DbSession = Annotated[Session, Depends(get_session)]
 #: never ask for more, and a multipart response would need a different content type.
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
-#: Audio never changes once written, so it may be cached hard — but privately: an export
-#: of somebody's radio traffic should not sit in a shared proxy.
-AUDIO_CACHE_CONTROL = "private, max-age=31536000, immutable"
+#: The original never changes once written, so ``?raw=1`` may be cached hard — but privately:
+#: an export of somebody's radio traffic should not sit in a shared proxy.
+RAW_AUDIO_CACHE_CONTROL = "private, max-age=31536000, immutable"
+#: The plain address does change what it serves: the original until the audio pass finishes,
+#: then the processed copy, and a new one after a reprocess.  So a browser keeps it but asks
+#: each time, and the ETag makes that a 304.
+AUDIO_CACHE_CONTROL = "private, no-cache"
 
 
 #: Everything a filename may contain in a ``Content-Disposition``.  The recorder's own
@@ -182,6 +187,20 @@ def call_facets(
 # --------------------------------------------------------------------------------------
 
 
+def _guest_limited(principal: Principal | None, chunks: Iterator[bytes | str]) -> Iterator[bytes | str]:
+    """``chunks``, or a 503 for a guest when enough guest downloads are already streaming."""
+    if principal is not None:
+        return chunks
+    try:
+        return export_service.GuestStream(chunks)
+    except export_service.TooManyGuestStreams as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Too many downloads are running. Try again in a minute.",
+            headers={"Retry-After": "30"},
+        ) from exc
+
+
 @router.get(
     "/export",
     summary="Stream the filtered calls as CSV, JSON or NDJSON",
@@ -195,14 +214,17 @@ def call_facets(
 )
 def export_calls(
     f: Filters,
+    db: DbSession,
+    principal: OptionalPrincipal,
     fmt: Annotated[
         Literal["csv", "json", "ndjson"], Query(alias="format", description="Output format")
     ] = "csv",
 ) -> StreamingResponse:
     streamer = export_service.STREAMERS[fmt]
     filename = export_service.export_filename(f, "csv" if fmt == "csv" else fmt)
+    db.close()  # the rows stream on their own session
     return StreamingResponse(
-        streamer(f),
+        _guest_limited(principal, streamer(f)),
         media_type=export_service.MEDIA_TYPES[fmt],
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -225,6 +247,7 @@ def call_transcript(
     f: Filters,
     request: Request,
     db: DbSession,
+    principal: OptionalPrincipal,
     fmt: Annotated[Literal["txt", "html"], Query(alias="format", description="Output format")] = "txt",
 ) -> StreamingResponse:
     # The header is one aggregate query, run here before the response starts: a failure is
@@ -232,8 +255,11 @@ def call_transcript(
     pinned, header, limit = transcript_export.prepare(db, f)
     filename = export_service.export_filename(f, f"transcript.{fmt}")
     kind = "inline" if fmt == "html" else "attachment"
+    db.close()
     return StreamingResponse(
-        transcript_export.stream_lines(pinned, header, limit, fmt, str(request.base_url)),
+        _guest_limited(
+            principal, transcript_export.stream_lines(pinned, header, limit, fmt, str(request.base_url))
+        ),
         media_type="text/html; charset=utf-8" if fmt == "html" else "text/plain; charset=utf-8",
         headers={"Content-Disposition": f'{kind}; filename="{filename}"', **_sandbox(fmt)},
     )
@@ -308,7 +334,7 @@ def create_export(f: Filters, db: DbSession, principal: WritePrincipal) -> Expor
 
 
 @exports_router.get("/{export_id}", response_model=ExportJobOut, summary="Export job status")
-def export_status(export_id: str, db: DbSession) -> ExportJobOut:
+def export_status(export_id: str, db: DbSession, _principal: ReadPrincipal) -> ExportJobOut:
     job = db.get(ExportJob, export_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no export job {export_id!r}")
@@ -320,9 +346,9 @@ def export_status(export_id: str, db: DbSession) -> ExportJobOut:
     summary="Download a finished export bundle",
     description=(
         "The zip, once the job is `done`. Bundles are deleted by a nightly vacuum after "
-        "`EXPORT_KEEP_DAYS`, after which this answers 410. Downloading needs a credential "
-        "exactly when reading the archive does — the bundle holds the same recordings the "
-        "rest of the API serves, no more."
+        "`EXPORT_KEEP_DAYS`, after which this answers 410. Listing, reading and downloading "
+        "bundles always need the `read` scope, even where guests may read the archive: a bundle "
+        "holds what its creator could see, radio names, notes and hidden talkgroups included."
     ),
     response_class=FileResponse,
     responses={
@@ -330,7 +356,7 @@ def export_status(export_id: str, db: DbSession) -> ExportJobOut:
         410: {"description": "The bundle has been vacuumed or removed"},
     },
 )
-def export_download(export_id: str, db: DbSession) -> FileResponse:
+def export_download(export_id: str, db: DbSession, _principal: ReadPrincipal) -> FileResponse:
     job = db.get(ExportJob, export_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no export job {export_id!r}")
@@ -340,6 +366,7 @@ def export_download(export_id: str, db: DbSession) -> FileResponse:
     path = Path(job.file_path) if job.file_path else None
     if path is None or not path.is_file():
         raise HTTPException(status_code=410, detail="the export bundle has been removed from disk")
+    db.close()  # not held while the body is sent, see call_audio
     return FileResponse(
         path, media_type="application/zip", filename=f"keyup-export-{export_id}.zip"
     )
@@ -348,6 +375,7 @@ def export_download(export_id: str, db: DbSession) -> FileResponse:
 @exports_router.get("", response_model=Page[ExportJobOut], summary="Recent export jobs")
 def list_exports(
     db: DbSession,
+    _principal: ReadPrincipal,
     response: Response,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -551,12 +579,16 @@ def call_audio(
     headers = {
         "ETag": etag,
         "Accept-Ranges": "bytes",
-        "Cache-Control": AUDIO_CACHE_CONTROL,
+        "Cache-Control": RAW_AUDIO_CACHE_CONTROL if raw else AUDIO_CACHE_CONTROL,
         "Content-Disposition": disposition,
         # So a caller (and a log) can tell the two bodies apart without parsing the URL.
         # `?raw=1` is already part of the cache key, so no `Vary` is needed for it.
         "X-Keyup-Audio": "processed" if processed else "raw",
     }
+    # Everything the answer needs has been read.  FastAPI closes the request's session only
+    # after the body has gone out, so a slow listener held a pooled connection for the whole
+    # download; give it back now.
+    db.close()
 
     if request.headers.get("if-none-match", "").strip() == etag:
         return Response(status_code=304, headers=headers)
@@ -570,7 +602,10 @@ def call_audio(
         )
 
     range_header = request.headers.get("range")
-    if not range_header:
+    # ``If-Range``: the rest of a file only if it is still the same file.  The processed copy
+    # can replace the original between two requests for one call.
+    if_range = request.headers.get("if-range", "").strip()
+    if not range_header or (if_range and if_range != etag):
         return FileResponse(path, media_type=media_type, headers=headers)
 
     span = _parse_range(range_header, size)

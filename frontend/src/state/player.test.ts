@@ -1,6 +1,15 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Call } from "../api/types";
-import { clampSpeed, currentIndex, MAX_SPEED, MIN_SPEED, resetPlayer, usePlayerStore } from "./player";
+import {
+  AUTO_PLAY_HOLD_MS,
+  clampSpeed,
+  currentIndex,
+  MAX_SPEED,
+  MIN_SPEED,
+  resetPlayer,
+  usePlayerStore,
+  WAITING_CAP,
+} from "./player";
 
 const call = (id: number): Call =>
   ({
@@ -118,13 +127,6 @@ describe("the live toggles", () => {
     expect(store().queue.filter((entry) => entry.id === 9)).toHaveLength(1);
   });
 
-  it("plays an arrival when auto-play-new is on and nothing is playing", () => {
-    store().setAutoPlayNew(true);
-    store().liveArrived(call(9));
-    expect(store().current?.id).toBe(9);
-    expect(store().playing).toBe(true);
-  });
-
   it("does not interrupt what is already playing", () => {
     store().setAutoPlayNew(true);
     store().select(QUEUE[0] as Call);
@@ -142,6 +144,133 @@ describe("the live toggles", () => {
     store().setAutoPlayNew(true);
     store().setLive(false);
     expect(store().autoPlayNew).toBe(false);
+  });
+});
+
+describe("scanner mode", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    store().setAutoPlayNew(true);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const hold = () => vi.advanceTimersByTime(AUTO_PLAY_HOLD_MS);
+
+  it("plays an arrival after a moment, so the processed copy is the one fetched", () => {
+    store().liveArrived(call(9));
+    expect(store().playing).toBe(false);
+    hold();
+    expect(store().current?.id).toBe(9);
+    expect(store().playing).toBe(true);
+  });
+
+  it("plays every call that arrived while another was playing, oldest first", () => {
+    store().liveArrived(call(9));
+    hold();
+    store().liveArrived(call(8));
+    store().liveArrived(call(7));
+    vi.advanceTimersByTime(4000);
+    expect(store().current?.id).toBe(9);
+    store().ended();
+    expect(store().current?.id).toBe(8);
+    store().ended();
+    expect(store().current?.id).toBe(7);
+    expect(store().playing).toBe(true);
+    store().ended();
+    expect(store().playing).toBe(false);
+  });
+
+  it("still holds a call that arrived as the last one ended", () => {
+    store().liveArrived(call(9));
+    hold();
+    store().liveArrived(call(8));
+    store().ended();
+    expect(store().playing).toBe(false);
+    hold();
+    expect(store().current?.id).toBe(8);
+    expect(store().playing).toBe(true);
+  });
+
+  it("goes back to the arrivals after a call the listener chose", () => {
+    store().select(QUEUE[0] as Call);
+    store().liveArrived(call(9));
+    vi.advanceTimersByTime(4000);
+    expect(store().current?.id).toBe(1);
+    store().ended();
+    expect(store().current?.id).toBe(9);
+  });
+
+  it("waits for the next call instead of walking back to older ones", () => {
+    store().setContinuous(true);
+    store().liveArrived(call(9));
+    hold();
+    store().ended();
+    expect(store().current?.id).toBe(9);
+    expect(store().playing).toBe(false);
+  });
+
+  it("does not play a call twice", () => {
+    store().liveArrived(call(9));
+    hold();
+    store().liveArrived(call(9));
+    store().ended();
+    expect(store().playing).toBe(false);
+    store().liveArrived(call(9));
+    hold();
+    expect(store().playing).toBe(false);
+  });
+
+  it("does not play a waiting call again after the listener chose it", () => {
+    store().liveArrived(call(9));
+    hold();
+    store().liveArrived(call(8));
+    store().select(call(8));
+    vi.advanceTimersByTime(4000);
+    store().ended();
+    expect(store().playing).toBe(false);
+  });
+
+  it("drops the oldest waiting calls rather than fall ever further behind", () => {
+    store().select(QUEUE[0] as Call);
+    for (let id = 100; id < 100 + WAITING_CAP + 5; id++) store().liveArrived(call(id));
+    vi.advanceTimersByTime(4000);
+    store().ended();
+    expect(store().current?.id).toBe(105);
+  });
+
+  it("skips a call reconciliation has ruled a copy, and one with no recording", () => {
+    store().select(QUEUE[0] as Call);
+    store().liveArrived(call(9));
+    store().liveArrived({ ...call(8), audio_state: "purged" });
+    store().liveArrived(call(7));
+    store().superseded(9);
+    vi.advanceTimersByTime(4000);
+    store().ended();
+    expect(store().current?.id).toBe(7);
+  });
+
+  it("plays the fresher copy of a waiting call", () => {
+    store().select(QUEUE[0] as Call);
+    store().liveArrived(call(9));
+    store().liveArrived({ ...call(9), transcript_text: "copy" });
+    vi.advanceTimersByTime(4000);
+    store().ended();
+    expect(store().current?.transcript_text).toBe("copy");
+  });
+
+  it.each([
+    ["auto-play is switched off", () => store().setAutoPlayNew(false)],
+    ["the feed is switched off", () => store().setLive(false)],
+    ["the player is closed", () => store().clear()],
+  ])("forgets what was waiting when %s", (_when, act) => {
+    store().select(QUEUE[0] as Call);
+    store().liveArrived(call(9));
+    act();
+    vi.advanceTimersByTime(4000);
+    store().ended();
+    expect(store().playing).toBe(false);
   });
 });
 

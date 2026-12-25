@@ -140,13 +140,13 @@ def test_bundle_job_zips_audio_and_metadata(client, archive, write_token, tmp_pa
     settle(job_id)
     exports.run_job(job_id, settings)  # the inline run is the one whose settings are under test
 
-    status = client.get(f"/api/exports/{job_id}").json()
+    status = client.get(f"/api/exports/{job_id}", headers=bearer(write_token)).json()
     assert status["status"] == "done"
     assert status["call_count"] == 3
     assert status["download_url"] == f"/api/exports/{job_id}/download"
     assert status["created_by"].startswith("token:")
 
-    download = client.get(f"/api/exports/{job_id}/download")
+    download = client.get(f"/api/exports/{job_id}/download", headers=bearer(write_token))
     assert download.status_code == 200
     assert download.headers["content-type"] == "application/zip"
 
@@ -163,13 +163,13 @@ def test_bundle_job_zips_audio_and_metadata(client, archive, write_token, tmp_pa
 
 
 def test_bundle_status_404s_and_download_409s_while_queued(client, archive, write_token) -> None:
-    assert client.get("/api/exports/nope").status_code == 404
+    assert client.get("/api/exports/nope", headers=bearer(write_token)).status_code == 404
     created = client.post("/api/exports", params={"talkgroup": 1701}, headers=bearer(write_token))
     job_id = created.json()["id"]
     # The worker thread may already have finished; only assert the queued case when it has not.
-    status = client.get(f"/api/exports/{job_id}").json()["status"]
+    status = client.get(f"/api/exports/{job_id}", headers=bearer(write_token)).json()["status"]
     if status != "done":
-        assert client.get(f"/api/exports/{job_id}/download").status_code == 409
+        assert client.get(f"/api/exports/{job_id}/download", headers=bearer(write_token)).status_code == 409
 
 
 def test_bundle_records_a_failure_on_the_job(client, archive, write_token, monkeypatch) -> None:
@@ -180,13 +180,75 @@ def test_bundle_records_a_failure_on_the_job(client, archive, write_token, monke
     job_id = created.json()["id"]
     settle(job_id)
     exports.run_job(job_id)
-    body = client.get(f"/api/exports/{job_id}").json()
+    body = client.get(f"/api/exports/{job_id}", headers=bearer(write_token)).json()
     assert body["status"] == "failed"
     assert body["error"]
 
 
 def test_creating_a_bundle_needs_a_credential(client, archive) -> None:
     assert client.post("/api/exports", headers={"X-Requested-With": "keyup", "Origin": "http://testserver"}).status_code == 401
+
+
+def test_a_guest_can_neither_list_nor_read_a_bundle(client, archive, write_token) -> None:
+    """A bundle is built with its creator's view: radio names, notes, hidden talkgroups."""
+    job_id = client.post("/api/exports", params={"talkgroup": 1701}, headers=bearer(write_token)).json()["id"]
+    settle(job_id)
+
+    for path in ("/api/exports", f"/api/exports/{job_id}", f"/api/exports/{job_id}/download", "/api/exports/nope"):
+        assert client.get(path).status_code == 401, path
+
+
+def test_a_recorder_token_cannot_read_a_bundle(client, archive, write_token, session) -> None:
+    from app.auth import create_api_token
+
+    _, upload_token = create_api_token(session, "tests-recorder", ["upload"], created_by="tests")
+    job_id = client.post("/api/exports", params={"talkgroup": 1701}, headers=bearer(write_token)).json()["id"]
+    settle(job_id)
+
+    for path in ("/api/exports", f"/api/exports/{job_id}", f"/api/exports/{job_id}/download"):
+        assert client.get(path, headers=bearer(upload_token)).status_code == 403, path
+
+
+def test_guest_downloads_are_limited_and_give_their_place_back(client, archive, read_token) -> None:
+    """Each one holds a pooled connection for as long as the client takes to read it."""
+    from app import exports
+
+    held = [exports.GuestStream(iter([b"x"])) for _ in range(exports.GUEST_STREAMS)]
+    for path in ("/api/calls/export", "/api/calls/transcript"):
+        refused = client.get(path)
+        assert refused.status_code == 503 and refused.headers["retry-after"]
+        assert client.get(path, headers=bearer(read_token)).status_code == 200
+
+    assert list(held.pop()) == [b"x"]  # read to the end
+    held.pop()  # dropped without a byte read
+    for _ in range(exports.GUEST_STREAMS + 1):
+        assert client.get("/api/calls/export").status_code == 200
+
+
+def test_bundles_cut_short_by_a_restart_are_failed_and_cleaned_up(session, tmp_path, monkeypatch) -> None:
+    """The build runs in a thread of the API process, so a restart ends it with nobody left to say so."""
+    from app import exports
+    from app.models import ExportJob
+
+    monkeypatch.setattr(exports, "export_dir", lambda s=None: tmp_path)
+    for job_id, status in (("cut", "running"), ("waiting", "queued"), ("kept", "done")):
+        path = tmp_path / f"keyup-export-{job_id}.zip"
+        path.write_bytes(b"zip")
+        session.add(
+            ExportJob(id=job_id, status=status, filters={}, file_path=str(path) if status == "done" else None)
+        )
+    (tmp_path / "someone-elses.zip").write_bytes(b"zip")
+    session.commit()
+
+    assert exports.fail_interrupted(session) == 2
+
+    session.expire_all()
+    cut = session.get(ExportJob, "cut")
+    assert cut.status == "failed" and "restarted" in cut.error and cut.finished_at is not None
+    assert session.get(ExportJob, "waiting").status == "failed"
+    assert session.get(ExportJob, "kept").status == "done"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["keyup-export-kept.zip", "someone-elses.zip"]
+    assert exports.fail_interrupted(session) == 0
 
 
 def test_a_bundle_is_capped_on_the_number_of_calls(client, archive, write_token, tmp_path, monkeypatch) -> None:
@@ -201,7 +263,7 @@ def test_a_bundle_is_capped_on_the_number_of_calls(client, archive, write_token,
     settle(job_id)
     exports.run_job(job_id, settings)
 
-    body = client.get(f"/api/exports/{job_id}").json()
+    body = client.get(f"/api/exports/{job_id}", headers=bearer(write_token)).json()
     assert body["status"] == "failed"
     assert "more than 2 calls" in body["error"]
     assert not list(tmp_path.glob("*.zip"))  # the half-built zip is not left behind
@@ -218,7 +280,7 @@ def test_a_bundle_is_capped_on_the_bytes_of_audio(client, archive, write_token, 
     settle(job_id)
     exports.run_job(job_id, settings)
 
-    body = client.get(f"/api/exports/{job_id}").json()
+    body = client.get(f"/api/exports/{job_id}", headers=bearer(write_token)).json()
     assert body["status"] == "failed"
     assert "bytes of audio" in body["error"]
 
@@ -252,9 +314,9 @@ def test_the_nightly_vacuum_removes_old_bundles(client, archive, session, write_
     assert exports.vacuum_bundles(session, settings) == 1
     assert not bundle.exists()
 
-    body = client.get(f"/api/exports/{job_id}").json()
+    body = client.get(f"/api/exports/{job_id}", headers=bearer(write_token)).json()
     assert body["status"] == "done" and body["download_url"] is None
-    assert client.get(f"/api/exports/{job_id}/download").status_code == 410
+    assert client.get(f"/api/exports/{job_id}/download", headers=bearer(write_token)).status_code == 410
 
 
 def _out_of_id_order(session, archive) -> list[int]:
@@ -285,8 +347,8 @@ def _bundle(client, write_token, tmp_path, monkeypatch) -> zipfile.ZipFile:
     job_id = client.post("/api/exports", params={"talkgroup": 1701}, headers=bearer(write_token)).json()["id"]
     settle(job_id)
     exports.run_job(job_id, get_settings())
-    assert client.get(f"/api/exports/{job_id}").json()["status"] == "done"
-    return zipfile.ZipFile(io.BytesIO(client.get(f"/api/exports/{job_id}/download").content))
+    assert client.get(f"/api/exports/{job_id}", headers=bearer(write_token)).json()["status"] == "done"
+    return zipfile.ZipFile(io.BytesIO(client.get(f"/api/exports/{job_id}/download", headers=bearer(write_token)).content))
 
 
 def test_bundle_names_audio_in_incident_order(

@@ -1168,9 +1168,28 @@ def test_the_grouper_has_an_index_for_the_whole_question_it_asks(session) -> Non
     assert indexes["ix_conversations_talkgroup_ended"] == ["talkgroup_id", "ended_at"]
 
 
+@pytest.fixture
+def no_autoanalyze(session):  # noqa: ANN001, ANN201
+    """Leave ``conversations`` with only the statistics the regroup itself gathers.
+
+    An autovacuum worker that analyzes the table between two batches moves the end of the
+    planner's histogram onto the frontier.  Next to no thread is newer than that, so
+    ``ix_conversations_ended_at`` becomes as cheap as the index under test and may be chosen.
+    """
+    from sqlalchemy import text
+
+    session.execute(text("ALTER TABLE conversations SET (autovacuum_enabled = false)"))
+    session.commit()
+    yield
+    session.rollback()
+    session.execute(text("ALTER TABLE conversations RESET (autovacuum_enabled)"))
+    session.commit()
+
+
 def test_a_regroup_batch_costs_the_same_whatever_the_archive_behind_it_weighs(  # noqa: ANN201
     session,  # noqa: ANN001
     settings,  # noqa: ANN001
+    no_autoanalyze,  # noqa: ANN001, ARG001
 ):
     """Double the archive, and a batch must do the same work — not twice as much.
 

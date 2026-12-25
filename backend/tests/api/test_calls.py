@@ -340,7 +340,11 @@ def test_audio_serves_ranges_and_an_etag(client, archive) -> None:
     full = client.get(f"/api/calls/{call_id}/audio")
     assert full.status_code == 200
     assert full.headers["accept-ranges"] == "bytes"
-    assert full.headers["cache-control"] == "private, max-age=31536000, immutable"
+    # The same address serves the original first and the processed copy a second later, so
+    # it is checked every time; the original on its own address never changes.
+    assert full.headers["cache-control"] == "private, no-cache"
+    raw = client.get(f"/api/calls/{call_id}/audio", params={"raw": 1})
+    assert raw.headers["cache-control"] == "private, max-age=31536000, immutable"
     etag = full.headers["etag"]
     assert etag.startswith('"') and len(etag) == 66  # a quoted sha256
     size = int(full.headers["content-length"])
@@ -359,6 +363,45 @@ def test_audio_serves_ranges_and_an_etag(client, archive) -> None:
     unsatisfiable = client.get(f"/api/calls/{call_id}/audio", headers={"Range": f"bytes={size + 1}-"})
     assert unsatisfiable.status_code == 416
     assert unsatisfiable.headers["content-range"] == f"bytes */{size}"
+
+
+def test_a_range_of_a_file_that_has_changed_is_answered_with_the_whole_new_file(client, archive) -> None:
+    """``If-Range``: half of the original must not be joined to half of the processed copy."""
+    url = f"/api/calls/{archive.call_ids[0]}/audio"
+    etag = client.get(url).headers["etag"]
+
+    same = client.get(url, headers={"Range": "bytes=0-1023", "If-Range": etag})
+    assert same.status_code == 206
+    changed = client.get(url, headers={"Range": "bytes=0-1023", "If-Range": '"another-file"'})
+    assert changed.status_code == 200
+    assert len(changed.content) == int(changed.headers["content-length"]) > 1024
+
+
+def test_no_database_connection_is_held_while_a_body_is_sent(client, archive, monkeypatch) -> None:
+    """A slow listener must not sit on a connection a recorder upload is waiting for."""
+    from starlette.responses import FileResponse, StreamingResponse
+
+    from app.db import engine
+
+    held: list[tuple[str, int]] = []
+    for kind in (FileResponse, StreamingResponse):
+        original = kind.__call__
+
+        async def sending(self, scope, receive, send, _original=original):  # noqa: ANN001, ANN202
+            held.append((scope["path"], engine.pool.checkedout()))
+            await _original(self, scope, receive, send)
+
+        monkeypatch.setattr(kind, "__call__", sending)
+
+    call_id = archive.call_ids[0]
+    before = engine.pool.checkedout()
+    assert client.get(f"/api/calls/{call_id}/audio").status_code == 200
+    assert client.get(f"/api/calls/{call_id}/audio", headers={"Range": "bytes=0-9"}).status_code == 206
+    assert client.get("/api/calls/transcript").status_code == 200
+    assert client.get("/api/calls/export").status_code == 200
+
+    assert len(held) == 4
+    assert [entry for entry in held if entry[1] > before] == []
 
 
 def test_audio_download_flag_sets_a_filename(client, archive) -> None:

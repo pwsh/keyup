@@ -80,6 +80,10 @@ def install(loggers: tuple[str, ...] = UVICORN_LOGGERS) -> None:
 #: The HTTP client's own loggers: one INFO line per request, with the whole URL in it.
 HTTP_LOGGERS = ("httpx", "httpcore")
 
+#: Two INFO lines per run of every scheduled job, some of them each few seconds: nine tenths
+#: of the worker's log.  A missed or failed run is a warning and is still written.
+SCHEDULER_LOGGER = "apscheduler.executors"
+
 #: A login in the query of a URL we requested.  Not part of :func:`redact`: no route of ours
 #: takes one, and that pattern is shared with nginx and Caddy.
 _LOGIN = re.compile(r"([?&](?:u|p|pw|user|username|password)=)[^&#\s\"]*", re.IGNORECASE)
@@ -99,7 +103,7 @@ def configure(level: int | str, *, stream: TextIO | None = None, force: bool = F
     handler = logging.StreamHandler(stream)
     handler.setFormatter(RedactingFormatter(FORMAT))
     logging.basicConfig(level=level, handlers=[handler], force=force)
-    for name in HTTP_LOGGERS:
+    for name in (*HTTP_LOGGERS, SCHEDULER_LOGGER):
         logging.getLogger(name).setLevel(logging.WARNING)
     install()
 

@@ -32,7 +32,7 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app import wake
+from app import activity, wake
 from app.audio import (
     PRESENT_STATES,
     AudioUnavailable,
@@ -589,11 +589,25 @@ def _record_pages(session: Session, call: Call, settings: Settings, *, retried: 
     hence the fresh ``duplicate_of``) and adds only what the first did not hear.
     """
     session.refresh(call, attribute_names=["duplicate_of"])
-    try:
-        with session.begin_nested():
-            pages = page_service.record_pages(session, call, settings)
-    except Exception:  # noqa: BLE001 - the page step must never fail the audio pass
-        log.exception("audioproc: could not store the pages of call %s", call.id)
+    # Tried twice: a page is never looked for again once this pass has committed, and a
+    # passing database fault (a deadlock, a unique race with the twin) is gone the second time.
+    for attempt in (1, 2):
+        try:
+            with session.begin_nested():
+                pages = page_service.record_pages(session, call, settings)
+            break
+        except Exception as exc:  # noqa: BLE001 - the page step must never fail the audio pass
+            log.exception("audioproc: could not store the pages of call %s (try %s)", call.id, attempt)
+            error = type(exc).__name__
+    else:
+        activity.record(
+            session,
+            source="audioproc",
+            level="error",
+            kind="page.failed",
+            message=f"could not work out who was paged ({error}); no page was announced",
+            call_id=call.id,
+        )
         return
     if page_service.should_announce(call, pages, retried=retried):
         notify(

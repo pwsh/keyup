@@ -380,7 +380,9 @@ def repoint_exports(session: Session, *, winner_id: int, loser_id: int) -> None:
         stays where it is, on the copy that was actually published, and the *winner* gets a
         ``skipped`` row reasoned :data:`DUPLICATE_UPLOAD_REASON` so discovery never picks
         it up.  A recorder-direct Broadcastify upload is this case too: the recorder
-        registered and PUT the call itself and the row carries its ``uploaded_by``.
+        registered and PUT the call itself and the row carries its ``uploaded_by``.  A
+        winner that is itself still ``pending`` gives up its place the same way, or the
+        service would be sent the transmission twice.
     ``pending``
         nothing has been sent yet, and the winner is by definition the better recording —
         so the row itself moves (``call_id = winner``), keeping its attempt count and its
@@ -402,25 +404,27 @@ def repoint_exports(session: Session, *, winner_id: int, loser_id: int) -> None:
     rows = list(
         session.scalars(
             select(CallExport)
-            .where(CallExport.call_id == loser_id)
+            .where(CallExport.call_id.in_((loser_id, winner_id)))
             .order_by(CallExport.id)
             .with_for_update()
             .execution_options(populate_existing=True)
         )
     )
-    rows.sort(key=lambda row: str(row.service))
+    winners = {str(row.service): row for row in rows if row.call_id == winner_id}
+    rows = sorted((row for row in rows if row.call_id == loser_id), key=lambda row: str(row.service))
     if not rows:
         return
-    taken = {
-        str(service)
-        for service in session.scalars(
-            select(CallExport.service).where(CallExport.call_id == winner_id)
-        )
-    }
+    taken = set(winners)
     now = datetime.now(UTC)
     for row in rows:
         service = str(row.service)
         maybe_sent = row.status == "pending" and (row.last_error or "").startswith(AMBIGUOUS_PREFIX)
+        theirs = winners.get(service)
+        if (row.status == "uploaded" or maybe_sent) and theirs is not None and theirs.status == "pending":
+            theirs.status = "skipped"
+            theirs.skip_reason = duplicate_upload_reason(loser_id)
+            theirs.updated_at = now
+            continue
         if row.status == "uploaded" or (maybe_sent and service not in taken):
             if service in taken:
                 continue

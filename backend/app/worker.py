@@ -68,6 +68,10 @@ from app.worker_presence import Presence, dead_owners
 
 log = logging.getLogger("app.worker")
 
+#: How late a scheduled run may start and still run.  APScheduler's own answer is one second,
+#: which a busy machine misses about once an hour, and the run is then dropped.
+SCHEDULER_DEFAULTS = {"misfire_grace_time": 30}
+
 __all__ = ["Worker", "main"]
 
 #: how long the LISTEN loop blocks before re-checking the stop flag
@@ -895,7 +899,9 @@ class Worker:
             session.close()
 
     def start_scheduler(self, *, maintenance: bool = True) -> None:
-        self.scheduler = BackgroundScheduler(timezone=self.settings.tz)
+        self.scheduler = BackgroundScheduler(
+            timezone=self.settings.tz, job_defaults=SCHEDULER_DEFAULTS
+        )
         self.scheduler.add_job(
             self.run_requeue_stale,
             "interval",

@@ -636,6 +636,7 @@ def require_admin(principal: OptionalPrincipal) -> Principal:
 
 
 AdminPrincipal = Annotated[Principal, Depends(require_admin)]
+ReadPrincipal = Annotated[Principal, Depends(require_scope("read"))]
 WritePrincipal = Annotated[Principal, Depends(require_scope("write"))]
 
 
@@ -782,6 +783,7 @@ __all__ = [
     "CurrentUser",
     "OptionalPrincipal",
     "Principal",
+    "ReadPrincipal",
     "RequiredPrincipal",
     "WritePrincipal",
     "allowed_hosts",
