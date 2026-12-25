@@ -102,4 +102,6 @@ jobs:
         with:
           name: playwright-results
           path: frontend/e2e/.results
+          # The folder name starts with a dot, and hidden folders are skipped by default.
+          include-hidden-files: true
           retention-days: 7
